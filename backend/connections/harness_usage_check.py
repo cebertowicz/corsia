@@ -1,12 +1,17 @@
 """Usage-only recovery checks for CLI harness accounts.
 
 The model picker triggers these checks when it opens, and a Turn that ends on
-the expired-login text awaits one through ``check_login``. A Claude account is
+the expired-login text awaits one through ``check_login``. A Turn that ends in
+any other error asks for one without waiting. The verdict is readiness evidence:
+a check that reached its vendor and did not prove the login leaves the account
+not ready until a check passes, and a check that never reached it says nothing.
+A Claude account is
 checked through its own usage-only control read, with no catalog discovery or
 model turn, in its captured source home. A Codex account is read by its own
 account refresh, in its own home and login. Each account has one in-memory check
-at a time; scheduled checks start no more than once per five minutes, and a
-login check skips that throttle.
+at a time; scheduled reads of one account start at most once per five minutes, and a
+login check skips that throttle. A check that stored a failure then asks the vendor's status
+command, outside the check itself, whether the login is signed in at all.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ import time
 from datetime import datetime, timezone
 
 from connections import harness_usage
+from connections.account_evidence import check_verdict, discovery_view, mark_check
 from connections.usage_windows import parse_time
 from connections.vendor_accounts import VENDORS
 from infra.db_async import run_in_db
@@ -42,8 +48,30 @@ def is_checking(account_id: str) -> bool:
     return task is not None and not task.done()
 
 
-def limited_accounts(*, db=None) -> list[tuple[str, str]]:
-    """(provider, account id) of every current login that needs the canonical control read."""
+def _no_reset_limit(usage) -> bool:
+    """Whether a stored limit has no reset time: nothing would ever make it due."""
+    from connections.usage_verdicts import verdicts
+
+    return isinstance(usage, dict) and any(
+        verdict.get("state") == "limited" and parse_time(verdict.get("resets_at")) is None
+        for verdict in verdicts(usage).values()
+    )
+
+
+def _limits_a_model(usage, account: dict) -> bool:
+    """Whether a model the account lists is limited now, which the account's own projection does not show."""
+    models = discovery_view(account)['discovery'].get('models') or {}
+    return any(
+        not harness_usage.project_for_model(usage, model=model, provider=account['provider'])["usable"]
+        for model in models
+    )
+
+
+def limited_accounts(*, no_reset_only: bool = False, db=None) -> list[tuple[str, str]]:
+    """(provider, account id) of every current login that needs the canonical control read.
+
+    ``no_reset_only`` keeps only logins held by a limit with no reset time.
+    """
     from connections.account_receipts import account_receipt
     from connections.vendor_accounts import list_accounts
     from infra.database import get_db
@@ -54,7 +82,17 @@ def limited_accounts(*, db=None) -> list[tuple[str, str]]:
         for account in list_accounts(db=connection):
             if account['provider'] not in VENDORS or account_receipt(account) is None:
                 continue
+            # A login this process has not checked, or whose last check did not prove it, needs the
+            # canonical read: the same sweep and throttle that already recheck a limit.
+            verdict = check_verdict(account)
             usage = harness_usage.stored_usage(provider=account['provider'], account_id=account['id'], db=connection)
+            if no_reset_only:
+                if verdict is False or _no_reset_limit(usage):
+                    limited.append((account['provider'], account['id']))
+                continue
+            if verdict is not True:
+                limited.append((account['provider'], account['id']))
+                continue
             projection = harness_usage.account_usage(usage, provider=account['provider'])
             reset_passed = any(
                 isinstance(window, dict)
@@ -62,7 +100,7 @@ def limited_accounts(*, db=None) -> list[tuple[str, str]]:
                 and reset <= datetime.now(timezone.utc)
                 for window in projection.get("windows", ())
             )
-            if not projection.get("usable", True) or reset_passed:
+            if not projection.get("usable", True) or reset_passed or _limits_a_model(usage, account):
                 limited.append((account['provider'], account['id']))
         return limited
     finally:
@@ -73,6 +111,18 @@ def limited_accounts(*, db=None) -> list[tuple[str, str]]:
 async def schedule_limited_usage_rechecks() -> None:
     """Schedule one control read per limited or expired visible account when the picker opens."""
     for provider, account_id in await run_in_db(limited_accounts):
+        _schedule(provider, account_id)
+
+
+async def schedule_no_reset_rechecks() -> None:
+    """The release sweep's bounded probe for a limit with no reset time.
+
+    Such a limit is never due (``usage_verdicts.release_due`` needs a reset),
+    so the sweep asks each held login's own usage read instead, at that read's
+    throttle. An allowed answer releases the scope's held heads through
+    ``record_usage``; a still-limited one changes nothing.
+    """
+    for provider, account_id in await run_in_db(limited_accounts, no_reset_only=True):
         _schedule(provider, account_id)
 
 
@@ -108,7 +158,16 @@ def _schedule(provider: str, account_id: str) -> None:
     if now - _LAST_STARTED.get(account_id, float("-inf")) < RECHECK_SECONDS:
         return
     _LAST_STARTED[account_id] = now
-    _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+    _start_check(provider, account_id)
+
+
+def _start_check(provider: str, account_id: str) -> asyncio.Task:
+    """Start the account's one control read, kept by the process keeper so shutdown ends it."""
+    from infra.background_tasks import track_background_task
+
+    task = _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+    track_background_task(task)
+    return task
 
 
 def _capture(provider: str, account_id: str, *, db=None):
@@ -122,13 +181,13 @@ def _login_check_task(provider: str, account_id: str) -> asyncio.Task:
     task = _CHECKS.get(account_id)
     if task is None or task.done():
         _LAST_STARTED[account_id] = time.monotonic()
-        task = _CHECKS[account_id] = asyncio.create_task(_check(provider, account_id))
+        task = _start_check(provider, account_id)
     return task
 
 
 def schedule_login_check(provider: str, receipt) -> None:
     """Submit an explicit receipt check on the ingress loop without waiting on control I/O."""
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     # Establish the canonical single flight now; the tracked waiter owns its bound.
     task = _login_check_task(provider, receipt.account_id)
@@ -163,26 +222,92 @@ async def _wait_for_login(provider: str, receipt, task: asyncio.Task) -> str:
 
 
 async def _read(provider: str, account_id: str) -> tuple[str, object]:
-    """``(verdict, the login receipt it read)``; the receipt is None when no login was read."""
+    """``(verdict, the login receipt it read)``; the receipt is None when no login was read.
+
+    A verdict the vendor answered becomes the account's readiness evidence. A check that never
+    reached its vendor answers nothing about the login, so it is stored as nothing.
+    """
     receipt = None
+    verdict = "error"
+    store = None  # What the check stores: nothing until the vendor has answered.
     try:
         context = await run_in_db(_capture, provider, account_id)
         if context is None or context.receipt is None:
             return "fail", None  # No current login to read for: the next sign-in schedules its own check.
         receipt = context.receipt
         if provider != "claude-code":
-            return ("pass" if await _check_codex(provider, receipt) else "fail"), receipt
-        binary = await _binary_for(provider)
-        if binary is None:
-            await _check_failed(provider, receipt, "Harness connection is unavailable")
-            return "error", receipt
-        verdict = await _check_claude(binary, receipt, context=context)
-        # Only plan usage read through the login proves it answered; an unknown read proves nothing.
-        return ("pass" if verdict["verdict"] in ("allowed", "limited") else "fail"), receipt
+            verdict = await _check_codex(provider, receipt)
+            store = True if verdict == "pass" else None
+        else:
+            binary = await _binary_for(provider)
+            if binary is None:
+                await _check_failed(provider, receipt, "Harness connection is unavailable")
+            else:
+                answer = await _check_claude(binary, receipt, context=context)
+                # Only plan usage read through the login proves it answered; an unknown read proves nothing.
+                # A pass is already stored by _check_claude, ahead of the usage it let through.
+                verdict = "pass" if answer["verdict"] in ("allowed", "limited") else "fail"
+                store = False if verdict == "fail" else None
+        return verdict, receipt
     except Exception as exc:
         log.warning("%s usage recheck failed for account %s: %s", provider, account_id, exc)
         await _check_failed(provider, receipt, f"{provider} usage read failed: {exc}")
-        return "error", receipt
+        verdict, store = "error", None
+        return verdict, receipt
+    finally:
+        # An unfinished check (raised, timed out, cancelled, never started) is not an answer: it stores
+        # nothing and leaves the account with the verdict it had, so a loaded host invents no unready account.
+        if receipt is not None and store is not None:
+            await _settle_check(provider, receipt, ok=store)
+            if store is False:
+                _detach_sign_in_verify(provider, receipt)
+
+
+def _detach_sign_in_verify(provider: str, receipt) -> None:
+    """Start the sign-in verify after the check answers, so callers joined on the check never wait on it."""
+    from infra.background_tasks import track_background_task
+
+    track_background_task(asyncio.create_task(_verify_sign_in(provider, receipt)))
+
+
+async def _verify_sign_in(provider: str, receipt) -> None:
+    """A check that did not prove the login asks the vendor whether it is signed in at all.
+
+    The vendor's definite "not signed in" moves the account to signed out, so its row shows Sign in.
+    It starts once per check that stored a failure, so it keeps the check's five-minute throttle.
+    """
+    from connections import account_controls
+
+    try:
+        await account_controls.verify_login(receipt)
+    except Exception as exc:  # the check already stored its verdict; a failed verify changes nothing
+        log.warning("%s sign-in verify failed for account %s: %s", provider, receipt.account_id, exc)
+
+
+async def _settle_check(provider: str, receipt, *, ok: bool) -> None:
+    """Let the account's readiness answer, its holds, and any head it can now take follow the check."""
+    await run_in_db(_commit_check, provider, receipt, ok)
+
+
+def _commit_check(provider: str, receipt, ok: bool) -> None:
+    """One writer for the verdict and the durable state that reads it.
+
+    The catalog publish stays where it already is: ``_check`` owns it for every call here.
+    """
+    from connections.account_holds import refresh_account_holds
+    from infra.database import write_transaction
+    from infra.db_hold_spans import span
+
+    with write_transaction(None, scope='account_login_check') as connection:
+        if not mark_check(receipt.account_id, receipt, ok=ok, db=connection):
+            return
+        with span('account_holds'):
+            refresh_account_holds(receipt.account_id, db=connection)
+        if ok:
+            # A login that answered is a destination again, for every scope waiting on one.
+            from connections.account_rollover import offer_destination
+
+            offer_destination(provider, receipt.account_id, db=connection)
 
 
 async def _check(provider: str, account_id: str) -> tuple[str, object]:
@@ -212,8 +337,14 @@ async def _check_failed(provider: str, receipt, error: str) -> None:
     await run_in_db(harness_usage.record_check_failed, error=error, provider=provider, receipt=receipt)
 
 
-async def _check_codex(provider: str, receipt) -> bool:
-    """A Codex account's usage is read by its own refresh, in its own home and login; whether it read."""
+async def _check_codex(provider: str, receipt) -> str:
+    """A Codex account's usage is read by its own refresh, in its own home and login: ``pass`` or ``error``.
+
+    A refresh that did not finish cannot say whether the vendor refused the login or the host never asked
+    (a version read that timed out, a missing home, a cut-off adapter all read the same), so it is no
+    answer and stores no check. Discovery has already recorded the failure on the account, which is
+    what keeps that account out of ready.
+    """
     from connections import harness_models
 
     result = await harness_models.refresh_provider(provider, reason="usage-recheck", account_id=receipt.account_id,
@@ -223,9 +354,11 @@ async def _check_codex(provider: str, receipt) -> bool:
         failed, cause = not result.get("ok"), result.get("error")
     else:
         failed, cause = result.status != "ready", result.cause
-    if failed and cause != "account_refresh_superseded":
+    if not failed:
+        return "pass"
+    if cause != "account_refresh_superseded":
         await _check_failed(provider, receipt, f"{provider} usage read failed: {cause or 'refresh did not finish'}")
-    return not failed
+    return "error"
 
 
 async def _check_claude(binary: str, receipt, *, context=None) -> dict:
@@ -243,5 +376,12 @@ async def _check_claude(binary: str, receipt, *, context=None) -> dict:
         **({'context': context} if context is not None else {}),
     )
     response = _control_responses(stdout).get("corsia-usage")
+    if response is None:
+        # The control process was cut off before it answered: the vendor was not heard from at all.
+        raise RuntimeError("Claude Code usage read returned no reply")
     report = response.get("response") if response and response.get("subtype") == "success" else None
+    if claude_usage.usage_verdict(report)["verdict"] in ("allowed", "limited"):
+        # The login answered: clear its failed check before the usage lands, so a limit that lifts on this
+        # same read still releases the heads it held (usage effects run only for a ready account).
+        await _settle_check("claude-code", receipt, ok=True)
     return await run_in_db(claude_usage.apply_usage_response, report, receipt=receipt)

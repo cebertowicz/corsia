@@ -136,6 +136,9 @@ async def test_tool_uses_real_context_schema_and_approved_description(review_env
     monkeypatch.setattr(public, "drive_threads", quiet_drive)
     tool = DocReviewRequestTool()
     assert tool.description == TOOL_DESCRIPTION
+    assert TOOL_DESCRIPTION.startswith(
+        "Ask an agent whose scope this document touches to review it. It runs as a short private review, "
+        "or, if the reviewer is already working on this document, as part of that work. ")
     assert set(tool.parameters["required"]) == {"reviewer", "client_id"}
     result = json.loads(await tool.execute(artifact_id=aid, reviewer="reviewer", client_id="tool-key", _thread_id="requester"))
     assert result["request"]["requester_id"] == "requester"

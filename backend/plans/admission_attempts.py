@@ -45,9 +45,9 @@ def executor_start(db, node_id: str) -> tuple[str, str] | None:
 
     None, with a warning, when any of the executor's attempts has a start that
     cannot be read as a time: the first start is then unknown, and a later
-    attempt must never stand in for it. ``latest_accepted_starts`` applies the
-    same rule. Malformed legacy or foreign rows are rejected safely by this
-    guard: they are skipped and logged rather than treated as a known start.
+    attempt must never stand in for it. Malformed legacy or foreign rows are
+    rejected safely by this guard: they are skipped and logged rather than
+    treated as a known start.
     """
     from plans.admission_projection import executor_of
 
@@ -68,55 +68,6 @@ def executor_start(db, node_id: str) -> tuple[str, str] | None:
     if first["selected_at"] is None:
         return None
     return executor, str(first["selected_at"])
-
-
-def latest_accepted_starts(db) -> dict[str, str]:
-    """Return, per thread, the latest first start among the tasks it ran to acceptance.
-
-    The same executor rule as ``executor_start``, over every accepted task.
-    A task with any attempt whose start cannot be read as a time has no known
-    first start, so it is left out whole and logged: one bad row must not fail
-    the pass for every thread, and a later attempt must never stand in for a
-    first start that could not be read. Malformed legacy or foreign rows are
-    safely skipped and logged rather than treated as known starts.
-    """
-    from plans.admission_projection import executor_of
-
-    accepted = sorted(service._ACCEPTED_STATES)
-    marks = ",".join("?" for _ in accepted)
-    rows = db.execute(
-        f"""SELECT a.executor_thread_id AS attempt_executor, a.node_id,
-                   a.selected_at, julianday(a.selected_at) AS selected_day,
-                   n.executor_thread_id, n.owner_thread_id, p.owner_kind, p.owner_id
-              FROM plan_node_attempts AS a
-              JOIN plan_nodes AS n ON n.id=a.node_id
-              JOIN plans AS p ON p.id=n.plan_id
-             WHERE n.state IN ({marks})""",
-        accepted,
-    ).fetchall()
-    first: dict[tuple[str, str], tuple[float, str]] = {}
-    unknown: set[tuple[str, str]] = set()
-    for row in rows:
-        executor = str(row["attempt_executor"])
-        if executor != executor_of(row, row):
-            continue
-        task = (executor, str(row["node_id"]))
-        if row["selected_day"] is None:
-            logger.warning(
-                "attempt on task %s has an unreadable start %r; task not counted",
-                row["node_id"], row["selected_at"],
-            )
-            unknown.add(task)
-            continue
-        start = (float(row["selected_day"]), str(row["selected_at"]))
-        first[task] = min(first.get(task, start), start)
-    latest: dict[str, tuple[float, str]] = {}
-    for task, start in first.items():
-        if task in unknown:
-            continue
-        executor = task[0]
-        latest[executor] = max(latest.get(executor, start), start)
-    return {executor: start[1] for executor, start in sorted(latest.items())}
 
 
 def effects_in_flight(db, attempt_ids) -> dict[str, int]:
@@ -260,6 +211,7 @@ def insert(db, node, executor: str, *, actor_id: str | None, provenance: str):
             service._required_text(provenance, "provenance"), service._now(),
         ),
     )
+    _after_break(db, executor, str(node["id"]), "start")
     return db.execute(
         "SELECT * FROM plan_node_attempts WHERE id=?", (attempt_id,),
     ).fetchone()
@@ -306,4 +258,31 @@ def release(node_id: str, reason: str, *, db) -> bool:
            WHERE id=? AND released_at IS NULL""",
         (service._now(), service._required_text(reason, "release reason"), attempt["id"]),
     )
-    return changed.rowcount == 1
+    if changed.rowcount != 1:
+        return False
+    _after_break(db, str(attempt["executor_thread_id"]), node_id, "release")
+    return True
+
+
+def _after_break(db, executor: str, node_id: str, kind: str) -> None:
+    """The agent's break, as its page tasks see it, once this transition commits.
+
+    The one plans -> doceditor call: doceditor reads it in its own transaction, never inside this one.
+    A transition written in a transaction no ``write_transaction`` owns has no commit to wait for, so
+    its break is skipped with a warning, never the transition: claims and news rows wait for the next.
+    """
+
+    from infra.database import TransactionOwnershipError
+    from infra.write_effects import after_commit
+
+    def page_break() -> None:
+        from doceditor.page_breaks import on_break
+
+        on_break(executor, node_id, kind)
+
+    try:
+        after_commit(db, page_break)
+    except TransactionOwnershipError:
+        logging.getLogger(__name__).warning(
+            "page break not scheduled thread=%s node=%s kind=%s: no owned transaction", executor, node_id, kind,
+        )

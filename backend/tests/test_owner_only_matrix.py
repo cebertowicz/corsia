@@ -88,11 +88,11 @@ def test_the_user_saves_an_owned_document_and_the_owner_hears(ownership_scope, d
 @pytest.fixture
 def helpers(ownership_scope):
     """Temporary subagents of the conductor and of a non-owner agent."""
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     for key, parent in (("conductor_helper", "conductor"), ("other_helper", "other")):
-        scope[key] = make_session(scope["db"], project_id="project-alpha", title=key, prefix=key[:6])
+        scope[key] = make_thread(scope["db"], project_id="project-alpha", title=key, prefix=key[:6])
         scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (scope[parent], scope[key]))
     scope["db"].commit()
     return scope
@@ -228,19 +228,34 @@ def test_one_plain_write_decides_ownership_inside_a_fixed_statement_budget(owner
 
 def test_the_decision_cost_grows_by_one_read_per_spawn_hop(ownership_scope):
     """The one lineage walk reads one thread row per hop; nothing else repeats per hop."""
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     scope = ownership_scope
     path, _ = _scope_root_doc(scope)
     shallow = len(_decision_statements(scope, path, "worker"))
     parent = scope["worker"]
     for depth in range(4):
-        child = make_session(scope["db"], project_id="project-alpha", title=f"Depth {depth}", prefix="deep")
+        child = make_thread(scope["db"], project_id="project-alpha", title=f"Depth {depth}", prefix="deep")
         scope["db"].execute("UPDATE threads SET spawned_by=? WHERE id=?", (parent, child))
         parent = child
     scope["db"].commit()
     scope["deep"] = parent
     assert len(_decision_statements(scope, path, "deep")) == shallow + 4
+
+
+def test_plain_owner_write_adopts_legacy_with_one_owner_lookup(ownership_scope):
+    from doceditor import comments
+
+    scope = ownership_scope
+    path, artifact_id = _own_dir_doc(scope)
+    comments.create_with_status(artifact_id, body='note', client_id='legacy-owner',
+                                anchor_text='beta', from_off=6, to_off=10, db=scope['db'])
+    scope['db'].commit()
+    assert comments.get_comment('legacy-owner', db=scope['db'])['snapshot_id'] is None
+    statements = _statements(scope, lambda: _managed(scope, path, 'owner', 'changed\n'))
+    assert comments.get_comment('legacy-owner', db=scope['db'])['snapshot_id'] is not None
+    owner_lookups = [sql for sql in statements if 'relationship_state IN' in sql]
+    assert len(owner_lookups) == 1, owner_lookups
 
 
 def test_a_plain_owner_write_decides_once_and_reports_nothing(ownership_scope):

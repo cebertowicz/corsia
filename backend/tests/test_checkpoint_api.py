@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from core import fork_runtime
 from core.checkpoint_types import CheckpointProviderForkRequest
 from core.checkpoint_types import CheckpointRequest
+from infra.checkpoints import CheckpointConflict, CheckpointConflictKind
 from llm.resolution import ExecutionTarget
 
 
@@ -80,11 +82,10 @@ def _provider(thread_id: str, checkpoint_id: str) -> CheckpointProviderForkReque
 def _client(monkeypatch) -> TestClient:
     from api import checkpoints
 
-    monkeypatch.setattr(
-        checkpoints,
-        "authenticate",
-        lambda token: {"id": "user-1"} if token == "valid" else None,
-    )
+    async def _auth(token):
+        return {"id": "user-1"} if token == "valid" else None
+
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth)
     app = FastAPI()
     app.include_router(checkpoints.router, prefix="/api")
     return TestClient(app)
@@ -140,6 +141,29 @@ def test_manual_checkpoint_names_nothing_new_to_fold(isolated_db, monkeypatch):
         "message": "checkpoint already covers the sealed history",
         "reason": "no_new_history",
     }
+
+
+@pytest.mark.parametrize("kind", list(CheckpointConflictKind))
+def test_a_manual_request_that_loses_a_race_is_refused_with_its_reason(isolated_db, monkeypatch, kind):
+    from api import checkpoints
+    from core import checkpoint_runtime
+
+    _seed("thread-1")
+
+    async def prepare(_thread_id, _user_id):
+        return _request("thread-1", "cp-1"), _provider("thread-1", "cp-1")
+
+    async def lose(_request, _provider_request):
+        raise CheckpointConflict("internal words", kind)
+
+    monkeypatch.setattr(checkpoints, "_prepare_manual", prepare)
+    monkeypatch.setattr(checkpoint_runtime, "request_checkpoint", lose)
+    response = _client(monkeypatch).post(
+        "/api/threads/thread-1/checkpoints", params={"token": "valid"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == {"reason": kind.value}
 
 
 def test_manual_request_returns_the_durable_operation(isolated_db, monkeypatch):

@@ -8,7 +8,7 @@ refresh rotates the access and refresh token in that single write, so there is n
 half-written pair. Only a person's completed sign-in creates or replaces the
 entry (:func:`replace`); a refresh can only rewrite one that exists
 (:func:`rotate`). Every writer holds :func:`grant_lock`. Entries have no label, so
-Settings > Keys never lists them; they end with the app (:func:`end`). Errors
+Settings > Credentials never lists them; they end with the app (:func:`end`). Errors
 carry fixed text and never a value. Reading a grant never writes.
 """
 

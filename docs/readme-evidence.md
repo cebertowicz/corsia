@@ -1,6 +1,6 @@
 # README evidence and limits
 
-This record explains the limited benchmark and operational aggregates cited in the README. It is a public methods note, not a claim that the underlying private logs are reproducible from this repository.
+This record explains how the figures in the README are counted and what they cannot show: merged pull requests. It also keeps earlier dated readings that the README no longer shows: review and quality figures, token scale, a one-task harness comparison, a sample of one agent's actions, and lease counts that the security pages cite. It is a public methods note, not a claim that the underlying private logs are reproducible from this repository.
 
 ## One-task harness comparison
 
@@ -34,7 +34,7 @@ A separately sourced weekly ledger sample recorded 27.65 billion tokens. It is a
 
 ## Merged pull requests
 
-Work pull requests are counted once each when merged into the development branch or into a team's integration branch (`train/*`). Merges of an integration branch into the development branch, and promotions of the development branch to the release branch, are excluded. Counts include the project's earlier repository as well as the current one. Dates are merge times in Pacific time; weeks start on Monday. The 30-day figure covers 2026-09-03 through 2026-10-02, from data exported on 2026-10-02. The count shows throughput, not quality.
+Work pull requests are counted once each when merged into the development branch or into a team's integration branch (`train/*`). Merges of an integration branch into the development branch, and promotions of the development branch to the release branch, are excluded. Counts include the project's earlier repository as well as the current one. Dates are merge times in Pacific time; weeks run Monday to Sunday. The 30-day figure covers 2026-11-08 through 2026-12-07, counted from the repository's Git history on 2026-12-08; it starts on a Sunday and ends on a Monday, so it is not a sum of weekly bars. The last bar, the week of 2026-11-30, is complete. A pull request is identified by the number in its merge or squash commit; commits pushed without a pull request are not counted. Weekly bars through the week of September 28 (Monday to Friday) come from data exported from the earlier repository on 2026-10-02; bars from the week of October 12 come from this repository's history. The week of October 5 is left out because the move between repositories left no complete record of it. The count shows throughput, not quality.
 
 ## Review and quality
 
@@ -46,8 +46,20 @@ The two figures come from different windows and repositories, so they are not co
 
 **Anti-pattern coverage.** The reviewer receives the full anti-pattern catalogue. The blocking CI lint in `tools/antipatterns` automates only the patterns that can be detected mechanically, such as silently swallowed errors and hard-coded model names. Process and user-experience patterns are left to review.
 
+## Token scale
+
+The README's earlier scale line came from CORSIA's own usage records on the install that builds CORSIA, for 2026-11-16 00:00 to 2026-11-23 00:00 UTC, compared with 2026-10-19 00:00 to 2026-10-26 00:00 UTC. Both windows cover every agent and chat on the install, persistent agents and temporary workers alike, in every project and on every model.
+
+- An agent-hour is one agent in one clock hour (UTC) with at least one model call; one call counts the whole hour. "About 22 agents at work in any given hour" is the week's 3,620 agent-hours over its 168 hours (21.5).
+- Tokens are every token the models read or wrote: input, output, cache writes and cache reads. The week used 31.3 billion, about 4.5 billion a day.
+- The cache hit rate is cache reads over all input tokens (input, cache writes and cache reads): 97.4%.
+- Uncached tokens are all tokens except cache reads.
+- Per agent-hour, the November week used 8.65 million tokens against 10.84 million a month earlier (20% fewer), and 258,000 uncached tokens against 293,000 (12% fewer).
+
+The two weeks had about the same number of agent-hours (3,620 and 3,766), but different work, agents, models and accounts. The comparison does not separate the effect of changes to CORSIA from those differences. An agent-hour counts the whole hour however little of it the agent spent working, so tokens per agent-hour is not tokens per hour of continuous work.
+
 ## Lifetime estimate
 
 Including early experimentation and sessions outside CORSIA's accounting, total traffic is roughly estimated in the hundreds of billions of tokens. This is a retrospective estimate with incomplete ledger coverage, not an audited or independently reconstructable lifetime total or a measured bill. It includes cached context read repeatedly.
 
-Raw workspace logs and account-level details are not published. The README labels historical throughput separately and does not present it as a quality measure; review figures are reported on their own.
+Raw workspace logs and account-level details are not published. The README does not present historical throughput as a quality measure; review figures are reported on their own, in this record.

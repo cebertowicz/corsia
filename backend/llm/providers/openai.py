@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import openai
 from openai import AsyncOpenAI
@@ -21,6 +21,9 @@ from llm.providers.openai_translation import (
     _to_text,
     _tools_to_responses_format,
 )
+
+if TYPE_CHECKING:
+    from llm.router import LLMResponse
 
 __all__ = [
     "openai_completion",
@@ -136,8 +139,6 @@ async def _responses_with_retries(
     retry_transient_errors: bool,
 ) -> "LLMResponse":
     """Dispatch with transient retries and the I7 overflow discovery re-entry."""
-    from llm.router import LLMResponse
-
     transient_attempts = _MAX_RETRIES if retry_transient_errors else 1
     attempt = 0
     overflow_retried = False

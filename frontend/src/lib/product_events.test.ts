@@ -132,7 +132,7 @@ describe('emitProductEvent — happy path', () => {
 	it('defaults project to corsia when endpoint configuration is explicit', () => {
 		stubEnv({ PUBLIC_POSTHOG_API_KEY: TEST_API_KEY, PUBLIC_POSTHOG_HOST: TEST_HOST });
 
-		emitProductEvent('session', 'started');
+		emitProductEvent('thread', 'started');
 
 		const [, props] = captureSpy.mock.calls[0];
 		expect(props.project).toBe('corsia');

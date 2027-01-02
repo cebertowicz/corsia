@@ -12,6 +12,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from connections.usage_verdicts import LimitSubject
+from connections.usage_verdicts import (
+    ACCOUNT_SCOPE,
+    parse_time,
+    release_due,
+    scope_key,
+    scope_matches,
+    verdicts,
+)
 
 _CANDIDATE_PAGE = 128
 
@@ -59,15 +67,6 @@ class LimitProbe:
     source: str
 
 
-@dataclass(frozen=True, slots=True)
-class ExpiredScopeSettlement:
-    """What a terminal settlement derived for one expired scope: release or chain."""
-
-    subject: LimitSubject
-    resets_at: str
-    action: str
-
-
 def model_connection(model: str, db) -> str | None:
     """The harness connection (account key) that serves ``model``, if any."""
     from llm.model_status import harness_connection_for_model
@@ -77,7 +76,6 @@ def model_connection(model: str, db) -> str | None:
 
 def _matching_models(subject: LimitSubject, db) -> list[str]:
     """Resolve each distinct queued-head model once and keep those in ``subject``."""
-    from connections.usage_verdicts import scope_matches
 
     rows = db.execute(f"SELECT DISTINCT t.model AS model {_QUEUED_HEADS}").fetchall()
     return [
@@ -181,7 +179,6 @@ def limited_project_threads(project_id: str, provider: str, *, db) -> list[str]:
 
 def _scope_verdict(subject: LimitSubject, db) -> dict | None:
     from connections.harness_usage import stored_usage
-    from connections.usage_verdicts import verdicts
 
     from connections.account_receipts import subject_is_current
 
@@ -197,7 +194,6 @@ def probe_claim_allowed(probe: LimitProbe, model: str, *, thread_id: str | None 
     The model must be in the probed subject, the scope's verdict must still be
     the same expired limit, and no Turn on that subject may be running.
     """
-    from connections.usage_verdicts import parse_time, scope_matches
 
     subject = probe.subject
     if not scope_matches(model, subject.scope_key) or model_connection(model, db) != subject.provider:
@@ -218,7 +214,6 @@ def probe_claim_allowed(probe: LimitProbe, model: str, *, thread_id: str | None 
 
 def running_turns_on_scope(subject: LimitSubject, *, db) -> list[tuple[str, str]]:
     """(thread_id, turn_id) of every running Turn on ``subject``'s exact login, oldest first."""
-    from connections.usage_verdicts import scope_matches
     from connections.account_receipts import subject_is_current
     from infra.vendor_login import read_turn_receipt
 
@@ -251,7 +246,6 @@ def apply_plan_limit_effect(
     claim can read it. The verdict carries its own reset deadline, so nothing
     is armed here.
     """
-    from connections.usage_verdicts import scope_key
     from infra.connection_limit_drive import schedule_plan_limit_stops
     from infra.write_effects import after_commit
 
@@ -286,7 +280,6 @@ def startup_expired_admission(thread_id: str, model: str, *, db):
     window already settled (no eligible head, exhausted) admits normally.
     """
     from connections.harness_usage import stored_usage
-    from connections.usage_verdicts import ACCOUNT_SCOPE, release_due, scope_matches
     from infra.thread_input_types import HeldAdmission
 
     connection = model_connection(model, db)

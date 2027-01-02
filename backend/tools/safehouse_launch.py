@@ -6,7 +6,20 @@ from dataclasses import replace
 import os
 from pathlib import Path
 
+from infra.platform_paths import APP_FOLDER, LEGACY_FOLDER, SOURCE_STATE_DIRECTORY, STATE_DIRECTORY
+from tools.host_path_resolution import canonical, is_missing, links_followed
+from tools.host_sandbox_floor import PROCESS_INSPECTION_RULES
 from tools.private_runtime_files import MCP_ENVELOPE_DIR, private_runtime_dir
+from tools.protected_path_rules import ancestor_pins
+from tools.sandbox_git import sandbox_any_case
+
+# CORSIA's own folders outside the live state folder. Held equal to start_fresh.rs,
+# adoption.rs, state_move.rs, unfinished_setup.rs and scripts/corsia-backup-db by a test.
+START_FRESH_FOLDER = "CORSIA backups"
+ADOPTED_FOLDER = "adopted"
+EARLIER_APP_FOLDER = "earlier-app-folder"
+DISCARDED_STATE_FOLDER = "state.discarded"
+DATABASE_BACKUPS_FOLDER = "backups/corsia"
 
 
 def direct_safehouse_argv(
@@ -58,6 +71,43 @@ def write_no_proctitle_shim(cache_dir: Path) -> Path:
     return shim_path
 
 
+def _corsia_folder_rules(home: Path) -> list[str]:
+    """Close CORSIA's own folders to a local app, as the live state folder is.
+
+    In any letter case, because ``~/backups`` may already be there as ``~/Backups``.
+    A folder above them may be the person's own to fill, so only making, moving or deleting it
+    is refused. A link already on the way to one is kept as it is too.
+    A missing ``~/backups`` is the person's to have, so an app may make it, as a folder only.
+    """
+    support = home / "Library" / "Application Support"
+    written = (
+        home / START_FRESH_FOLDER,
+        home / DATABASE_BACKUPS_FOLDER,
+        support / APP_FOLDER / SOURCE_STATE_DIRECTORY,
+        support / APP_FOLDER / ADOPTED_FOLDER,
+        support / APP_FOLDER / EARLIER_APP_FOLDER,
+        support / APP_FOLDER / DISCARDED_STATE_FOLDER,
+        support / LEGACY_FOLDER / STATE_DIRECTORY,
+    )
+    folders = tuple(canonical(path) for path in written)
+    links = frozenset().union(*(links_followed(path) for path in written))
+    kept = {*links, *ancestor_pins((*folders, *links), (Path("/"),), (Path("/"),))}
+    backups = canonical((home / DATABASE_BACKUPS_FOLDER).parent)
+    may_be_made = {backups} if backups in kept and is_missing(backups) else set()
+
+    def named(path: Path) -> str:
+        return f'(regex #"^{sandbox_any_case(path)}$")'
+
+    return [
+        *(f'(deny file-read* file-write* (regex #"^{sandbox_any_case(path)}(/|$)"))' for path in folders),
+        *(f"(deny file-write-create file-write-unlink {named(path)})" for path in sorted(kept - may_be_made)),
+        *(rule for path in may_be_made for rule in (
+            f"(deny file-write-unlink {named(path)})",
+            f"(deny file-write-create (require-all (require-not (vnode-type DIRECTORY)) {named(path)}))",
+        )),
+    ]
+
+
 def mcp_private_state_profile(
     profile_path: Path,
     safehouse_path: Path,
@@ -80,19 +130,19 @@ def mcp_private_state_profile(
 
     lexical_state_root = Path(os.path.abspath(str(state_root.expanduser())))
     denied_roots = tuple(dict.fromkeys((lexical_state_root, policy.state_root, *policy.private_roots)))
-    path_rules = [
-        f'(deny file-read* file-write* (subpath "{sbpl_path(path)}"))'
-        for path in denied_roots
-    ]
-    path_rules.append(policy.hard_floor_sandbox_rules())
     # Local apps execute this cache but can never replace its verified runtime
     # siblings or parent. Reopen only the launched app's private cache directory.
+    # The last matching rule wins, so this grant comes before every private folder's
+    # refusal: a link that makes the two overlap closes the cache, never the reverse.
     from tools.managed_runtime import application_cache_root
 
-    path_rules.extend((
+    path_rules = [
         f'(deny file-write* (subpath "{sbpl_path(application_cache_root())}"))',
         f'(allow file-write* (subpath "{sbpl_path(cache_dir)}"))',
-    ))
+        *(f'(deny file-read* file-write* (subpath "{sbpl_path(path)}"))' for path in denied_roots),
+        *_corsia_folder_rules(Path.home()),
+        policy.hard_floor_sandbox_rules(),
+    ]
     if policy.generated_profile is not None:
         path_rules.append(
             f'(deny file-read* file-write* (literal "{sbpl_path(policy.generated_profile)}"))'
@@ -106,11 +156,6 @@ def mcp_private_state_profile(
             "(allow default)",
             ";; Temporary MCP private-state floor block; remove after #154.",
             *path_rules,
-            "(deny process-info*)",
-            "(deny signal)",
-            "(deny mach-priv-task-port)",
-            "(allow process-info* (target same-sandbox))",
-            "(allow signal (target same-sandbox))",
-            "(allow mach-priv-task-port (target same-sandbox))",
+            PROCESS_INSPECTION_RULES,
         ]
     ) + "\n"

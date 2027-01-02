@@ -5,6 +5,7 @@ from __future__ import annotations
 
 def notify(
     db, *, node_id: str, child_plan_id: str, worker_thread_id: str, reply: str = "",
+    note: str | None = None,
 ) -> str | None:
     """Tell the parent its delegated work has returned and name the result to judge.
 
@@ -18,17 +19,17 @@ def notify(
     ``omitted_count`` for the rest -- the child's plan is one read away.
 
     Returns the accepted input's id, or None when the parent could not take
-    it (no model, or nothing left to act on). The harvest is one unit with
+    it (no model, a paused plan, or nothing left to act on). The harvest is one unit with
     this wake: a return the parent cannot take is not harvested yet, and
     waits, whole, for a later sweep.
     """
     from plans import delegation_harvest, delegation_reply, plan_wake, review_evidence, service
-    from plans.close_next_bounds import bounded
+    from plans.close_next_bounds import bounded, title as bounded_title
     from prompts import plan_wakes as wakes
 
     node = plan_wake._node(db, node_id)
     plan = service._plan_row(db, node["plan_id"])
-    if plan["owner_kind"] != "thread":
+    if plan["owner_kind"] != "thread" or plan["state"] == "paused":
         return None
     leaves = delegation_harvest.return_rows(
         db, child_plan_id, delegation_harvest.attached_since(db, node_id),
@@ -41,7 +42,7 @@ def notify(
         said = _close_reason(db, leaf) if evidence is None else evidence["evidence"]
         steps.append({
             "id": leaf["id"],
-            "title": bounded(str(leaf["title"]), plan_wake.RETURNED_TITLE_MAX_BYTES),
+            "title": bounded_title(str(leaf["title"])),
             "state": leaf["state"],
             "evidence": None if said is None else bounded(
                 str(said), plan_wake.RETURNED_EVIDENCE_MAX_BYTES,
@@ -61,7 +62,8 @@ def notify(
         plan_id=str(plan["id"]),
         content=plan_wake.with_next(
             db, str(plan["id"]), owner,
-            wakes.WAKE_CHILD_RETURNED.format(title=str(node["title"])),
+            wakes.WAKE_CHILD_RETURNED.format(title=str(node["title"]))
+            + ("" if note is None else f" {note}"),
             returned={
                 "child_plan_id": child_plan_id,
                 "worker_thread_id": worker_thread_id,

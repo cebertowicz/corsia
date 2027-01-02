@@ -13,16 +13,21 @@ from loguru import logger
 from api.measurement_token_sql import FRESH_TOKEN_SQL
 from core.machinery_cost import DAY_EVENT, RECORD_EVENT
 from core.thread_lifecycle import LifecycleConfig
+from core.tool_row_metadata import readable_json_sql
 from infra.database import get_db, write_transaction
 from infra.outcome_events import record_outcome_event
 from tools.catalog import TOOL_CATALOG, normalize_tool_name
 
-TOOL_ROWS_SQL = """
-    SELECT id, COALESCE(json_extract(metadata, '$.tool_name'), json_extract(metadata, '$.name')) AS name,
-           json_extract(metadata, '$.mcp_app') AS mcp_app,
-           json_extract(metadata, '$.tool_result_byte_count') AS recorded_bytes,
+# Metadata the shared guard refuses would raise ``malformed JSON`` and stop the day's record,
+# so such a row reads as a tool row with no name, app or recorded size.
+_READABLE = readable_json_sql("metadata")
+TOOL_ROWS_SQL = f"""
+    SELECT id, CASE WHEN {_READABLE} THEN COALESCE(json_extract(metadata, '$.tool_name'),
+                json_extract(metadata, '$.name')) END AS name,
+           CASE WHEN {_READABLE} THEN json_extract(metadata, '$.mcp_app') END AS mcp_app,
+           CASE WHEN {_READABLE} THEN json_extract(metadata, '$.tool_result_byte_count') END AS recorded_bytes,
            length(CAST(content AS BLOB)) AS content_bytes
-    FROM messages INDEXED BY idx_messages_session
+    FROM messages INDEXED BY idx_messages_thread
     WHERE thread_id=? AND role='tool' AND created_at>=? AND created_at<?
 """
 

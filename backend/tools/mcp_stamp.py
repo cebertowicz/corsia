@@ -22,6 +22,8 @@ from pathlib import PurePath
 from typing import Any
 from urllib.parse import urlsplit
 
+from infra.tool_result_errors import reported_failure
+
 APP_FIELD = "mcp_app"
 TOOL_FIELD = "mcp_tool"
 
@@ -162,32 +164,39 @@ def build_stamp(config: dict, upstream_tool: str) -> dict[str, str]:
 
 
 class ConnectedAppResult(str):
-    """Tool-result text that carries the stamp of the connected-app tool that ran the call."""
+    """Tool-result text that carries the stamp of the connected-app tool that ran the call.
+
+    It also carries the tool's own verdict (``failed``, read by ``is_error_result``)
+    when the tool set one, so stamping a typed result does not drop it.
+    """
 
     mcp_stamp: dict[str, str]
+    failed: bool
 
-    def __new__(cls, value: str, stamp: dict[str, str]) -> "ConnectedAppResult":
+    def __new__(cls, value: str, stamp: dict[str, str], failed: bool | None = None) -> "ConnectedAppResult":
         instance = super().__new__(cls, value)
         instance.mcp_stamp = stamp
+        if isinstance(failed, bool):
+            instance.failed = failed
         return instance
 
-    def __getnewargs__(self) -> tuple[str, dict[str, str]]:  # type: ignore[override]
-        """Preserve the stamp across copy/pickle."""
-        return str(self), self.mcp_stamp
+    def __getnewargs__(self) -> tuple[str, dict[str, str], bool | None]:  # type: ignore[override]
+        """Preserve the stamp and the verdict across copy/pickle."""
+        return str(self), self.mcp_stamp, reported_failure(self)
 
 
 def with_connected_app_stamp(tool: object, result: Any) -> Any:
     """Stamp a string result with the tool that ran the call; any other result passes through."""
     stamp = getattr(tool, "mcp_stamp", None)
     if isinstance(result, str) and isinstance(stamp, dict) and stamp:
-        return ConnectedAppResult(result, stamp)
+        return ConnectedAppResult(result, stamp, reported_failure(result))
     return result
 
 
 def restamp(source: object, text: Any) -> Any:
-    """``text``, a transformed copy of ``source``, keeping the stamp ``source`` carried."""
+    """``text``, a transformed copy of ``source``, keeping the stamp and verdict ``source`` carried."""
     stamp = result_stamp(source)
-    return ConnectedAppResult(text, stamp) if stamp and isinstance(text, str) else text
+    return ConnectedAppResult(text, stamp, reported_failure(source)) if stamp and isinstance(text, str) else text
 
 
 def result_stamp(content: object) -> dict[str, str]:

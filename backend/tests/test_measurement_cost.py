@@ -58,9 +58,18 @@ def test_current_subscription_identities_price_at_their_published_rates():
     # Each bucket at one million tokens, so the result is the sum of the four published rates.
     million = (1_000_000,) * 4
     assert api_equivalent("claude-code/claude-fable-5-2", *million) == pytest.approx(8 + 40 + 10 + 0.20)
+    assert api_equivalent("claude-code/claude-opus-5-6", *million) == pytest.approx(4 + 20 + 5 + 0.20)
+    assert api_equivalent("claude-code/claude-sonnet-5-6", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("claude-code/claude-sonnet-5-5", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
     assert api_equivalent("codex/gpt-6.1-terra", *million) == pytest.approx(1 + 5 + 1.25 + 0.05)
     assert api_equivalent("codex/gpt-6.1-terra", *million, long_context=True) == pytest.approx(2 + 7.5 + 2.5 + 0.10)
+    assert api_equivalent("codex/gpt-6.2-sol", *million) == pytest.approx(2 + 10 + 2.5 + 0.10)
+    assert api_equivalent("codex/gpt-6.2-sol", *million, long_context=True) == pytest.approx(4 + 15 + 5 + 0.20)
+    assert api_equivalent("codex/gpt-6.3-astra", *million) == pytest.approx(8 + 40 + 10 + 0.40)
+    assert api_equivalent("codex/gpt-6.3-astra", *million, long_context=True) == pytest.approx(16 + 60 + 20 + 0.80)
+    assert api_equivalent("codex/gpt-5.6-sol", *million) == pytest.approx(5 + 30 + 6.25 + 0.50)
+    # Sonnet 4.6 bills its whole 1M window at one rate, so its [1m] selector prices flat.
+    assert api_equivalent("claude-code/claude-sonnet-4-6[1m]", *million) == pytest.approx(3 + 15 + 3.75 + 0.30)
     haiku = "claude-code/claude-haiku-5-5"
     assert api_equivalent(haiku, *million) == pytest.approx(0.10 + 0.50 + 0.125 + 0.01)
     assert api_equivalent(haiku, *million, long_context=True) == pytest.approx(0.50 + 2.50 + 0.625 + 0.05)
@@ -115,8 +124,13 @@ def test_api_equivalent_uses_the_public_per_call_input_tier_and_never_frees_an_a
     assert api_equivalent("codex/gpt-6.1-sol", 272_001, 0, 0, 0, long_context=True) == pytest.approx(
         272_001 * SOL.long_input_per_million / 1_000_000)
     assert api_equivalent("codex/gpt-5.4", 1, 0, 0, 0) is not None
-    assert api_equivalent("codex/gpt-5.4", 1, 0, 1, 0) is None
-    assert api_equivalent("codex/gpt-5.3-codex", 1, 0, 1, 0) is None
+    # Both predate OpenAI's separate cache-write charge: written tokens cost the input rate, short and long.
+    assert api_equivalent("codex/gpt-5.4", 1, 0, 1, 0) == pytest.approx(2 * 2.5 / 1_000_000)
+    assert api_equivalent("codex/gpt-5.4", 1, 0, 1, 0, long_context=True) == pytest.approx(2 * 5 / 1_000_000)
+    assert api_equivalent("codex/gpt-5.3-codex", 1, 0, 1, 0) == pytest.approx(2 * 1.75 / 1_000_000)
+    sg = ALIBABA_SINGAPORE
+    assert api_equivalent("external@ns/qwen3.8-flash", 1, 0, 0, 0, listing=sg) is not None
+    assert api_equivalent("external@ns/qwen3.8-flash", 1, 0, 1, 0, listing=sg) is None
 
 
 def _seed(db, rows):
@@ -179,19 +193,18 @@ def test_api_equivalent_prices_only_the_proven_short_context_bound_before_weekly
             # Together these exceed 272K, but each original row proves short.
             (model, CODEX, 200_000, 0, 0, 0, 200_000, None, "000000000000000000000003"),
             (model, CODEX, 200_000, 0, 0, 0, 200_000, None, "000000000000000000000004"),
-            # Cache-write price is absent for gpt-5.4, so positive usage is Unknown.
-            ("codex/gpt-5.4", CODEX, 1, 0, 1, 0, 2, None, "000000000000000000000005"),
+            # gpt-5.4 has no separate cache-write charge: its written tokens price at the input rate.
+            ("codex/gpt-5.4", CODEX, 100_000, 0, 100_000, 0, 200_000, None, "000000000000000000000005"),
         ])
         result = build_cost(db, PARAMS)
     finally:
         db.close()
     period = result["latest"]
     assert result["definition_version"] == 1
-    assert period["dollars"] == pytest.approx(10.544 + 0.8)
-    assert (period["priced_records"], period["usage_records"]) == (3, 5)
-    assert result["coverage"] == {"priced_records": 3, "usage_records": 5}
-    assert {item["kind"]: item["records"] for item in result["excluded"]} == {
-        "context_tier_unproven": 1, "cache_rate_unpublished": 1}
+    assert period["dollars"] == pytest.approx(10.544 + 0.8 + 0.5)
+    assert (period["priced_records"], period["usage_records"]) == (4, 5)
+    assert result["coverage"] == {"priced_records": 4, "usage_records": 5}
+    assert {item["kind"]: item["records"] for item in result["excluded"]} == {"context_tier_unproven": 1}
 
 
 def test_each_identity_prices_short_only_within_its_own_long_context_bound(isolated_db):
@@ -409,6 +422,15 @@ RECEIPT_ID = "0123456789abcdef01234567"  # the 24-hex shape of turn-usage and ch
         ("8f3a9c1e-b2d", "gpt-5", CODEX, 0, "contract_unproven"),  # a Codex-source row stays unproven whatever its model
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "host_access_action_review", 5, "ok"),  # reviewer copied disjoint buckets since its first row
         ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "host_access_application_review", 5, "ok"),  # a fully reported Codex reviewer row is from_codex
+        ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "thread_title", 5, "ok"),  # chat naming shares the reviewer's capture
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "thread_title", 5, "ok"),
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "thread_title", 0, "ok"),
+        (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "artifact_review", 5, "ok"),  # document reviews are proven beside checkpoint
+        (RECEIPT_ID, "codex/gpt-6.1-sol", "artifact_review", 5, "ok"),  # the review-fork writer gives every call a 24-hex id
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "artifact_review", 5, "contract_unproven"),  # an id the writer never makes proves nothing
+        (RECEIPT_ID, "claude-code/claude-sonnet-5-5", "comment_side_run", 5, "ok"),  # comment side runs share that writer
+        (RECEIPT_ID, "codex/gpt-6.1-sol", "comment_side_run", 5, "ok"),
+        ("8f3a9c1e-b2d", "codex/gpt-6.1-sol", "comment_side_run", 5, "contract_unproven"),
         ("8f3a9c1e-b2d", "claude-code/claude-sonnet-5-5", "conversation", 5, "contract_unproven"),
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", CODEX, 0, "contract_unproven"),  # not a lowercase hex digest
         ("0123456789ABCDEF01234567", "codex/gpt-6.1-sol", "checkpoint", 0, "contract_unproven"),

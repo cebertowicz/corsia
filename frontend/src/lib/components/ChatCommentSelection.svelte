@@ -3,8 +3,10 @@
 	import { messages } from '$lib/stores/threads';
 	import { chatPickKey, pickedComments } from '$lib/stores/docComments';
 	import { needsAttention, replySending } from '$lib/chatCommentDelivery';
-	import { chatCommentDrafts } from '$lib/chatCommentDrafts.svelte';
-	import { clipChatSelection, sendCommentReply, type ChatComment, type ChatCommentAnchor } from '$lib/chatCommentAnchors';
+	import { chatCommentDrafts, chatPress } from '$lib/chatCommentDrafts.svelte';
+	import { unsentComments } from '$lib/stores/unsentComments.svelte';
+	import { bodyOf, KeptResume, rangeRect } from './chatKeptResume';
+	import { clipChatSelection, chatTextPoint, sendCommentReply, type SendableChatComment, type ChatCommentAnchor } from '$lib/chatCommentAnchors';
 	import { commentIdsAt, keepingSelection, unpaint, wrapRange } from '$lib/cm/widget-paint';
 	import { chatCommentPlacement } from './chatCommentPlacement.svelte';
 	import { commentHighlight, commentLanding, quoteLabel, messageBody } from './chatUnreadTargets';
@@ -16,19 +18,21 @@
 	import { placeHighlightDot } from './comments/highlightDot';
 	import { createChatSheetReveal } from '$lib/chatSheetReveal.svelte';
 	import { keepAboveSheet, transcriptBounds } from './chatCommentViewport';
+	import { readerPlaced } from './messageListScrollControl';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import type { MarginComposer } from '$lib/docMarginSource';
 	import { coarsePointer, selectionButtonPlace } from '$lib/selectionButtonPlace';
 	import './commentAnchors.css';
 
-	let { threadId, onSendReply, surface, marginComments = false, selectedCommentId = $bindable(null), marginComposer = $bindable(null) }: { threadId: string | null; onSendReply: (reply: ChatComment) => Promise<void>; surface?: HTMLElement; /** The threads show as cards in the transcript's margin column, so a highlight picks its card instead of opening a popover. */ marginComments?: boolean; /** The thread whose margin card is picked, shared with the column. */ selectedCommentId?: string | null; /** The comment being written, drawn by the column as a card level with its text while the column is up. */ marginComposer?: MarginComposer | null } = $props();
+	let { threadId, onSendReply, surface, marginComments = false, selectedCommentId = $bindable(null), marginComposer = $bindable(null) }: { threadId: string | null; onSendReply: (reply: SendableChatComment) => Promise<void>; surface?: HTMLElement; /** The threads show as cards in the transcript's margin column, so a highlight picks its card instead of opening a popover. */ marginComments?: boolean; /** The thread whose margin card is picked, shared with the column. */ selectedCommentId?: string | null; /** The comment being written, drawn by the column as a card level with its text while the column is up. */ marginComposer?: MarginComposer | null } = $props();
 	function messageRoot(): HTMLElement | null {
 		return surface?.closest('.subagent-conversation')?.querySelector<HTMLElement>('.messages') ?? document.querySelector<HTMLElement>('.messages');
 	}
 	const threadBounds = () => transcriptBounds(messageRoot());
 	// On a phone the comment-writing sheet covers the lower part of the transcript, so the passage it is about scrolls into the space above it.
 	let sheet = $state<HTMLElement | null>(null);
-	type Pick = { messageId: string; seq: number; anchor: ChatCommentAnchor; rect: DOMRect; root_user_message_id?: string; root_cid?: string };
+	/** `unplaced`: a kept draft whose passage no longer reads as kept: its box opens at its message, on no text. */
+	type Pick = { messageId: string; seq: number; anchor: ChatCommentAnchor; rect: DOMRect; root_user_message_id?: string; root_cid?: string; unplaced?: boolean };
 	let pick = $state<Pick | null>(null);
 	let draft = $state<Pick | null>(null);
 	// `list` is every thread on the pressed text when there are two or more; `listed` says the list, not one of its threads, is showing.
@@ -46,6 +50,9 @@
 	// Text typed in the open popover, tied to its target; kept here because the narrow/wide branch remounts the composer.
 	let typed = $state<{ target: string | number; text: string } | null>(null);
 	const rootDraft = $derived(threadId && draft ? chatCommentDrafts.root(threadId, draft.messageId, draft.anchor) : undefined);
+	const draftKey = $derived(threadId && draft ? chatCommentDrafts.rootKey(threadId, draft.messageId, draft.anchor) : '');
+	// A box on a draft that posted on its own closes, as when its own press posts.
+	$effect(() => { if (draftKey && chatCommentDrafts.postedOnItsOwn(draftKey)) untrack(() => { chatCommentDrafts.closedOn(draftKey); requestClose(); }); });
 	let buttonWidth = $state(0);
 	let narrow = $state(false);
 	const coarse = coarsePointer();
@@ -68,9 +75,6 @@
 	$effect(() => { marginComposer = inMargin ? { id: 'composer', anchor: writingRect, body: marginBody } : null; });
 	$effect(() => { if (closing && inMargin) closed(); });
 
-	function bodyOf(row: Element | null): HTMLElement | null {
-		return messageBody(row);
-	}
 	function commentRect(commentId: string, messageId: string): DOMRect | null {
 		return commentLanding(document, messageId, { id: commentId })?.getBoundingClientRect() ?? null;
 	}
@@ -78,7 +82,7 @@
 	function writingRect(): DOMRect | null {
 		if (!draft) return null;
 		// The draft's highlight is not a control, so it carries no comment id: its wraps are the ones painted for it.
-		const body = bodyOf(document.querySelector(`[data-message-id="${CSS.escape(draft.messageId)}"]`));
+		const body = messageBody(document.querySelector(`[data-message-id="${CSS.escape(draft.messageId)}"]`));
 		const wraps = (body && painted.get(body)?.get('draft')?.wraps.filter(wrap => wrap.isConnected)) ?? [];
 		if (!wraps.length) return draft.rect;
 		const rects = wraps.map(wrap => wrap.getBoundingClientRect());
@@ -104,30 +108,16 @@
 		const element = start instanceof Element ? start : start.parentElement;
 		const row = element?.closest<HTMLElement>('.messages .message.assistant[data-message-id]');
 		const message = $messages.find(m => m.id === row?.dataset.messageId && m.thread_id === threadId);
-		const body = bodyOf(row ?? null);
+		const body = messageBody(row ?? null);
 		if (!body || !message || typeof message.seq !== 'number') { pick = null; return; }
 		const clipped = clipChatSelection(selection, body);
 		if (!clipped) { pick = null; return; }
 		if (!body.contains(selection.getRangeAt(0).endContainer)) {
 			selection.removeAllRanges(); selection.addRange(clipped.range);
 		}
-		const rects = [...clipped.range.getClientRects()];
-		if (!rects.length) { pick = null; return; }
-		const { top, bottom, left, right } = rects.reduce((box, rect) => ({
-			top: Math.min(box.top, rect.top), bottom: Math.max(box.bottom, rect.bottom),
-			left: Math.min(box.left, rect.left), right: Math.max(box.right, rect.right),
-		}), { top: Infinity, bottom: -Infinity, left: Infinity, right: -Infinity });
-		pick = { messageId: message.id, seq: message.seq, anchor: clipped.anchor, rect: new DOMRect(left, top, right - left, bottom - top) };
-	}
-	function point(body: HTMLElement, offset: number): [Node, number] {
-		const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-		let remaining = offset;
-		let last: Text | null = null;
-		for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-			if (remaining <= node.length) return [node, remaining];
-			remaining -= node.length; last = node;
-		}
-		return last ? [last, last.length] : [body, 0];
+		const rect = rangeRect(clipped.range);
+		if (!rect) { pick = null; return; }
+		pick = { messageId: message.id, seq: message.seq, anchor: clipped.anchor, rect };
 	}
 	type PaintedMark = { from: number; to: number; quote: string; wraps: HTMLElement[]; labels: string[] };
 	const painted = new WeakMap<HTMLElement, Map<string, PaintedMark>>();
@@ -158,9 +148,13 @@
 			for (const comment of message.chat_comments ?? []) if (comment.id === open && unreadNow(comment)) heldUnread.add(comment.id);
 		}
 	});
+	// A chat's kept comments come back the first time it is drawn (`KeptResume`): its one box opens, brought into view once painted.
+	const kept = new KeptResume();
 	function paint() {
 		const root = messageRoot();
 		if (!root) return;
+		const resumed = kept.run(root, threadId, $messages.filter(message => message.thread_id === threadId), !open && !viewing);
+		if (resumed) draft = resumed;
 		const focusedMark = document.activeElement instanceof HTMLElement && root.contains(document.activeElement)
 			? document.activeElement.closest<HTMLElement>('[data-comment-ids][role="button"]') : null;
 		const focusedId = focusedMark?.dataset.commentIds?.split(',')[0];
@@ -174,7 +168,7 @@
 			if (!byId.has(message.id)) byId.set(message.id, message);
 		}
 		for (const row of root.querySelectorAll<HTMLElement>('[data-message-id]')) {
-			const body = bodyOf(row);
+			const body = messageBody(row);
 			// With no body to measure there is no surface for a thread under this message either: show nothing rather than what an earlier pass found.
 			if (!body) { recordUnplaced(row.dataset.messageId, [], []); continue; }
 			let previous = painted.get(body);
@@ -186,7 +180,7 @@
 			const target = byId.get(row.dataset.messageId ?? '');
 			const sent = target?.chat_comments ?? [];
 			const marks = sent.map(comment => ({ ...comment, kind: replySending(comment) ? 'pending' as const : 'placed' as const }));
-			if (draft && draft.messageId === row.dataset.messageId) marks.push({ ...draft.anchor, id: 'draft', kind: 'pending' } as typeof marks[number]);
+			if (draft && !draft.unplaced && draft.messageId === row.dataset.messageId) marks.push({ ...draft.anchor, id: 'draft', kind: 'pending' } as typeof marks[number]);
 			const valid = marks.filter(comment => (body.textContent ?? '').slice(comment.from_off, comment.to_off) === comment.quote);
 			recordUnplaced(row.dataset.messageId, sent, valid);
 			for (const [id, old] of previous) {
@@ -206,7 +200,7 @@
 				if (!current) {
 					const priorWraps = new Set(body.querySelectorAll<HTMLElement>('.cm-comment-wrap'));
 					const range = document.createRange();
-					range.setStart(...point(body, comment.from_off)); range.setEnd(...point(body, comment.to_off));
+					range.setStart(...chatTextPoint(body, comment.from_off)); range.setEnd(...chatTextPoint(body, comment.to_off));
 					keepingSelection(body, () => wrapRange(range, { from: comment.from_off, to: comment.to_off, id: comment.id, kind: comment.kind }, comment.id !== 'draft'));
 					const wraps = [...body.querySelectorAll<HTMLElement>('.cm-comment-wrap')].filter(wrap => !priorWraps.has(wrap));
 					current = { from: comment.from_off, to: comment.to_off, quote: comment.quote, wraps, labels: wraps.map(wrap => wrap.getAttribute('aria-label') ?? '') };
@@ -238,6 +232,8 @@
 				}
 			}
 		}
+		const resumedBody = resumed && bodyOf(root, resumed.messageId);
+		if (resumedBody) { (painted.get(resumedBody)?.get('draft')?.wraps.find(wrap => wrap.isConnected) ?? resumedBody).scrollIntoView({ block: 'center', behavior: 'instant' }); readerPlaced(root); }
 		if (focusedId && focusedMessageId) {
 			const row = root.querySelector<HTMLElement>(`.message[data-message-id="${CSS.escape(focusedMessageId)}"]`);
 			const replacement = [...(row?.querySelectorAll<HTMLElement>('[data-comment-ids][role="button"]') ?? [])]
@@ -253,10 +249,12 @@
 		void tick().then(() => requestAnimationFrame(() => { queued = false; paint(); }));
 	}
 	$effect(() => { void draft; void $messages; void chatCommentDrafts.posting(); void marginComments; schedule(); });
-	// A picked card belongs to the transcript it was picked in, so changing thread drops the pick. Untracked: close() reads the open thread, and opening one must not close it.
-	$effect(() => { void threadId; untrack(() => { close(); selectedCommentId = null; }); chatCommentPlacement.forget(recorded); recorded = []; });
+	// Changing thread removes the open surface before its close callback can run, so discard that pending close along with the pick.
+	// Untracked: close() reads the open thread, and opening one must not close it.
+	$effect(() => { void threadId; untrack(() => { close(); afterClose = null; closing = false; selectedCommentId = null; }); chatCommentPlacement.forget(recorded); recorded = []; });
 	// The column coming up while a thread is open hands that thread to its card: picked there, with its unsent reply, so it is never open twice.
-	$effect(() => { if (marginComments) untrack(() => { if (viewing) { selectedCommentId = viewing.commentId; viewing = null; returnFocus = null; } }); });
+	// The popover is removed mid-exit, so a close it had begun is dropped with it: no exit will end to run it, and a later one would clear the next comment.
+	$effect(() => { if (marginComments) untrack(() => { if (viewing) { selectedCommentId = viewing.commentId; viewing = null; returnFocus = null; afterClose = null; closing = false; } }); });
 	onMount(() => {
 		const update = () => { narrow = window.innerWidth <= 768; };
 		update(); window.addEventListener('resize', update);
@@ -290,10 +288,14 @@
 				sheetReveal.notePress(source, row); returnFocus = source; viewing = { messageId: message.id, commentId: comment.id }; return;
 			}
 		};
+		let pressedAt: Element | null = null; const press = (event: PointerEvent) => { pressedAt = event.target as Element | null; };
 		const click = (event: MouseEvent) => {
 			const root = messageRoot();
 			const target = event.target as Element | null;
 			const hit = target?.closest<HTMLElement>('[data-comment-ids]');
+			// A press that began on the transcript away from any highlight or card lets the picked card go, as Escape does. Read where the pointer went down: a click lands on what the press and its release share, the transcript when the card moved under a still pointer between them.
+			const from = event.detail > 0 ? pressedAt ?? target : target; pressedAt = null;
+			if (!hit && marginComments && selectedCommentId && !open && (document.getSelection()?.isCollapsed ?? true) && from && root?.contains(from) && !from.closest('.chat-margin, [data-comment-ids]')) { selectedCommentId = null; returnFocus = null; return; }
 			if (!hit || !(document.getSelection()?.isCollapsed ?? true) || !root?.contains(hit)) return;
 			const row = Math.max(0, [...hit.getClientRects()].findIndex(rect => event.clientY >= rect.top && event.clientY <= rect.bottom));
 			// Highlights on overlapping text are nested spans: every comment on the pressed text is on the press's own span or one around it.
@@ -305,38 +307,40 @@
 			}
 			if (!open) openHighlight(ids, hit, row);
 		};
+		// In the column the thread is already on screen, so the first Escape no layer above has used lets the picked card go, as in a document's margin, and
+		// focus in the card goes back to its highlight. An unsent reply stays in the card. On the window, as the composer's sheet takes its Escape on the document.
+		const releaseOnEscape = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape' || event.defaultPrevented || !marginComments || open || !selectedCommentId) return;
+			const released = selectedCommentId, inCard = !!document.querySelector(`.chat-margin [data-comment-uuid="${CSS.escape(released)}"]`)?.contains(document.activeElement);
+			selectedCommentId = null; returnFocus = null;
+			if (inCard) commentHighlight(messageRoot(), released)?.focus({ preventScroll: true });
+		};
 		const keydown = (event: KeyboardEvent) => {
-			// In the column the thread is already on screen, so the first Escape lets the picked card go, as it does in a document's margin,
-			// and focus in the card goes back to the text it came from: its highlight. An unsent reply stays in the card.
-			if (event.key === 'Escape' && marginComments && !open && selectedCommentId) {
-				const released = selectedCommentId, inCard = !!document.querySelector(`.chat-margin [data-comment-uuid="${CSS.escape(released)}"]`)?.contains(document.activeElement);
-				selectedCommentId = null; returnFocus = null;
-				if (inCard) commentHighlight(messageRoot(), released)?.focus({ preventScroll: true });
-				return;
-			}
 			if ((event.key === 'Enter' || event.key === ' ') && (event.target as HTMLElement | null)?.matches('[data-comment-ids][role="button"]')) {
 				event.preventDefault(); (event.target as HTMLElement).click();
 			}
 		};
-		document.addEventListener('click', click);
-		document.addEventListener('keydown', keydown);
+		document.addEventListener('pointerdown', press, true); document.addEventListener('click', click);
+		document.addEventListener('keydown', keydown); window.addEventListener('keydown', releaseOnEscape);
 		document.addEventListener('chat-comment-reply', replyClick);
 		observer = new MutationObserver(records => {
 			if (!painting && transcriptTextChanged(records)) schedule();
 		});
 		const root = messageRoot();
 		if (root) observer.observe(root, { childList: true, subtree: true, characterData: true });
-		return () => { for (const cleanup of dotCleanups) cleanup(); chatCommentPlacement.forget(recorded); recorded = []; observer?.disconnect(); window.removeEventListener('resize', update); document.removeEventListener('selectionchange', readSelection); document.removeEventListener('click', click); document.removeEventListener('keydown', keydown); document.removeEventListener('chat-comment-reply', replyClick); };
+		return () => { for (const cleanup of dotCleanups) cleanup(); chatCommentPlacement.forget(recorded); recorded = []; observer?.disconnect(); window.removeEventListener('resize', update); document.removeEventListener('selectionchange', readSelection); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click); document.removeEventListener('keydown', keydown); window.removeEventListener('keydown', releaseOnEscape); document.removeEventListener('chat-comment-reply', replyClick); };
 	});
-	function replyInThread(note: string): Promise<void> {
+	function replyInThread(note: string, inputId: string): Promise<void> {
 		// The row this thread opened on may have been replaced or removed while the reply was being typed.
-		return sendCommentReply($messages.find(item => item.id === viewing?.messageId && item.thread_id === threadId), viewedComment, note, onSendReply);
+		return sendCommentReply($messages.find(item => item.id === viewing?.messageId && item.thread_id === threadId), viewedComment, note, onSendReply, inputId);
 	}
 	async function submit(note: string) {
 		const currentDraft = draft;
 		if (!currentDraft || !threadId) return;
 		// The box stays, read-only, until the server stores the comment, then closes; a refusal keeps it open with its cause.
-		const stored = await chatCommentDrafts.postRoot(threadId, currentDraft.messageId, currentDraft.anchor, note, () => onSendReply({ id: crypto.randomUUID(), messageId: currentDraft.messageId, seq: currentDraft.seq, ...currentDraft.anchor, note, root_user_message_id: currentDraft.root_user_message_id, root_cid: currentDraft.root_cid }));
+		// Pressed, it keeps where it goes, so a post that fails for a reason that passes goes on its own.
+		const press = chatPress({ threadId, messageId: currentDraft.messageId, seq: currentDraft.seq, ...currentDraft.anchor });
+		const stored = await chatCommentDrafts.postRoot(threadId, currentDraft.messageId, currentDraft.anchor, note, (inputId) => onSendReply({ id: crypto.randomUUID(), input_id: inputId, messageId: currentDraft.messageId, seq: currentDraft.seq, ...currentDraft.anchor, note, root_user_message_id: currentDraft.root_user_message_id, root_cid: currentDraft.root_cid }), press);
 		if (stored && draft === currentDraft && !closing) {
 			afterClose = () => { close(); focusPosted(currentDraft, note); };
 			closing = true;
@@ -362,7 +366,7 @@
 </script>
 
 {#if pick && !open}
-	<button bind:offsetWidth={buttonWidth} class="sel-comment" class:above={place?.above} class:below={!place?.above} style="top:{place?.top}px; left:{left}px" onmousedown={event => event.preventDefault()} onclick={() => { draft = pick; }}>
+	<button bind:offsetWidth={buttonWidth} class="sel-comment" class:above={place?.above} class:below={!place?.above} style="top:{place?.top}px; left:{left}px" onmousedown={event => event.preventDefault()} onclick={() => { draft = pick; if (draftKey) chatCommentDrafts.closedOn(draftKey); }}>
 		<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>Comment
 	</button>
 {/if}
@@ -370,7 +374,7 @@
 	<ChatThreadSheet bind:panel={sheetPanel} bind:dialog={sheetDialog} messageId={viewing.messageId} {threadId} comments={viewing.listed ? listedComments : [viewedComment!]} listed={!!viewing.listed} {fromList} {closing} {narrow} anchor={threadAnchor} bounds={threadBounds} onReply={replyInThread} onBack={() => { if (viewing) viewing = { ...viewing, listed: true }; }} onClose={requestClose} onClosed={closed} />
 {/if}
 {#snippet composerBody()}
-	<CommentComposer mentions={false} quote={draft?.anchor.quote ?? ''} body={typed && typed.target === target ? typed.text : rootDraft?.text ?? ''} onBody={text => { if (target !== undefined) typed = { target, text }; if (draft && threadId) chatCommentDrafts.setRoot(threadId, draft.messageId, draft.anchor, text); }} fieldLabel={isReply ? 'Reply' : 'Comment'} placeholder={isReply ? 'Reply…' : 'Comment…'} submitLabel={isReply ? 'Reply' : 'Comment'} submittingLabel={isReply ? 'Replying…' : 'Posting…'} pending={!!rootDraft?.posting} error={rootDraft?.error ?? ''} retryable={!rootDraft?.final} retainText={!!draft} onSubmit={submit} onCancel={cancel} onEscape={requestClose} />
+	<CommentComposer mentions={false} quote={draft?.anchor.quote ?? ''} body={typed && typed.target === target ? typed.text : rootDraft?.text ?? ''} onBody={text => { if (target !== undefined) typed = { target, text }; if (draft && threadId) chatCommentDrafts.setRoot(threadId, draft.messageId, draft.anchor, text); }} fieldLabel={isReply ? 'Reply' : 'Comment'} placeholder={isReply ? 'Reply…' : 'Comment…'} submitLabel={isReply ? 'Reply' : 'Comment'} submittingLabel={isReply ? 'Replying…' : 'Posting…'} pending={!!rootDraft?.posting} sending={!!draftKey && unsentComments.sending(draftKey)} error={rootDraft?.error ?? ''} shownKey={threadId && draft ? chatCommentDrafts.rootKey(threadId, draft.messageId, draft.anchor) : ''} retryable={!rootDraft?.final} retainText={!!draft} onSubmit={submit} onCancel={cancel} onEscape={requestClose} />
 {/snippet}
 {#snippet marginBody()}
 	{#key target}<div role="dialog" aria-label={heading}>{@render composerBody()}</div>{/key}
@@ -378,7 +382,7 @@
 {#if open && !inMargin}
 	{#key target}
 		{#if narrow}
-			<AdaptiveDrawer bind:panel={sheet} keepsText fill ariaLabel={heading} {heading} doneLabel="Close" doneIcon compact opaque followKeyboard open={!closing} onClose={requestClose} onClosed={closed}>
+			<AdaptiveDrawer bind:panel={sheet} keepsText fill ariaLabel={heading} {heading} doneLabel="Close" opaque followKeyboard open={!closing} onClose={requestClose} onClosed={closed}>
 				{@render composerBody()}
 			</AdaptiveDrawer>
 		{:else}

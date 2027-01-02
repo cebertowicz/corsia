@@ -1,4 +1,4 @@
-"""Ordered project account policy and durable per-vendor execution holds."""
+"""Project account policy and durable per-vendor execution holds."""
 from __future__ import annotations
 
 from infra.vendor_account_schema import VENDOR_ACCOUNT_SCHEMA_SQL

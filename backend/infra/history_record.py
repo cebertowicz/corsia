@@ -9,12 +9,18 @@ documents alike, so nothing sits between a save's write and its commit.
 from __future__ import annotations
 
 import hashlib
+import os
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
+from loguru import logger
+
+from core.document_history_paths import is_history_text
 from infra.guidance_cas import stale_result
-from infra.guidance_history_paths import read_regular, write_bytes
+from infra.guidance_history_paths import keep_copy, read_regular, write_bytes
 from infra.guidance_messages import REASON_PREFIX, UNRECORDED_REASON
 from infra.guidance_save_types import KnownHead, _Commit
 from infra.guidance_states import GitFault
@@ -40,6 +46,72 @@ def write_checked(writes: dict[Path, bytes | None], expected, write: Callable[[P
     for path, data in writes.items():
         path.unlink(missing_ok=True) if data is None else write(path, data)
     return prior
+
+
+def write_whole(writes: dict[Path, bytes | None], expected):
+    """:func:`write_checked` for guidance bytes, where a failure leaves every file as it was.
+
+    Files are written in place, so each keeps all the system holds with it, once a copy of every old one is
+    on disk. A delete moves the file aside until the rest is done. A stale save touches nothing."""
+    if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
+        return stale
+    copies: dict[Path, Path | None] = {}
+    try:
+        for path, data in writes.items():
+            if data is not None:
+                copies[path] = keep_copy(path)
+        if (stale := stale_result(expected, read_bytes=read_regular)) is not None:
+            return stale
+        prior = {path: read_regular(path) for path in writes}
+        for path, data in writes.items():
+            try:
+                if data is not None:
+                    write_bytes(path, data)
+                elif prior[path] is not None:
+                    aside = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+                    os.replace(path, aside)
+                    copies[path] = aside
+            except Exception:
+                _undo(prior, writes, copies, path)
+                raise
+        return prior
+    finally:
+        for copy in filter(None, copies.values()):
+            try:
+                copy.unlink(missing_ok=True)
+            except OSError:
+                logger.opt(exception=True).warning("a guidance save left its copy {} behind", copy)
+
+
+def _undo(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None], copies: dict[Path, Path | None], failed: Path) -> None:
+    """Give every file a failed write changed its old state back. One that can't be is logged and stops no
+    other; its copy is taken out of ``copies``, so it stays on disk."""
+    for path, old in prior.items():
+        copy = copies.get(path)
+        try:
+            now = read_regular(path)
+            if now == old or (now != writes[path] and path != failed):
+                continue  # not changed yet, or changed since by someone else
+            if old is None:
+                path.unlink(missing_ok=True)
+            elif writes[path] is None and copy is not None:
+                os.replace(copy, path)
+            else:
+                _write_back(path, old, copy)
+        except Exception:
+            copies.pop(path, None)
+            logger.opt(exception=True).error("a failed guidance save could not put {} back; copy of its old content: {}",
+                                             path, copy or "none")
+
+
+def _write_back(path: Path, old: bytes, copy: Path | None) -> None:
+    """Write a file's old bytes into it or, when that fails too, put its copy in its place."""
+    try:
+        path.write_bytes(old)
+    except Exception:
+        if copy is None or read_regular(copy) != old:
+            raise
+        os.replace(copy, path)
 
 
 def put_back(prior: dict[Path, bytes | None], writes: dict[Path, bytes | None]) -> None:
@@ -77,8 +149,10 @@ def record(repo: Path, versions: list[Version], git_dir: Path) -> tuple[list[_Co
 
 
 def sweep(repo: Path, rels: list[str], kind: str) -> list[str]:
-    """Commit outside edits at ``rels`` from disk in one commit by an unknown editor."""
-    return _sweep(repo, {rel: read_regular(repo / rel) for rel in rels}, kind)
+    """Commit outside edits at ``rels`` from disk in one commit by an unknown editor, leaving out any
+    whose bytes are no longer history text. The bytes checked here are the bytes committed."""
+    files = {rel: data for rel in rels if is_history_text(data := read_regular(repo / rel))}
+    return _sweep(repo, files, kind) if files else []
 
 
 def _sweep(repo: Path, files: dict[str, bytes | None], kind: str, known: KnownHead | None = None) -> list[str]:
@@ -97,7 +171,11 @@ def _sweep(repo: Path, files: dict[str, bytes | None], kind: str, known: KnownHe
 
 def _read_head(repo: Path, rels: list[str], git_dir: Path):
     """One ``rev-parse`` for the repository, its object format, HEAD and HEAD's tree, and one ``ls-tree``
-    for the files' modes and blobs (an unborn HEAD has none); with the blob-id function for that format."""
+    for the files' modes and blobs (an unborn HEAD has none); with the blob-id function for that format.
+
+    Modes and blobs are kept under the path that was asked for. Git on macOS prints its own composed form of a
+    name the disk may hold decomposed. That form is not always NFC, so a name nobody asked for answers the path
+    with the same NFC. Where Git keeps such names apart, as on Linux, every name it prints was asked for."""
     from infra.guidance_git import _git
 
     lines = _git(repo, "rev-parse", "--show-toplevel", "--show-object-format", "HEAD", "HEAD^{tree}",
@@ -108,12 +186,14 @@ def _read_head(repo: Path, rels: list[str], git_dir: Path):
     known = KnownHead(git_dir, lines[2] if born else None, lines[3] if born else None, {})
     blobs: dict[str, str] = {}
     if born and rels:
+        asked, by_nfc = set(rels), {unicodedata.normalize("NFC", rel): rel for rel in rels}
         raw = _git(repo, "ls-tree", "-z", "HEAD", "--", *(f":(literal){rel}" for rel in rels))
         for entry in filter(None, raw.split("\0")):
             metadata, name = entry.split("\t", 1)
             mode, kind, blob = metadata.split()
             if kind == "blob":
-                known.modes[name], blobs[name] = mode, blob
+                rel = name if name in asked else by_nfc.get(unicodedata.normalize("NFC", name), name)
+                known.modes[rel], blobs[rel] = mode, blob
     digest = hashlib.sha256 if lines[1] == "sha256" else hashlib.sha1
 
     def blob_id(data: bytes | None) -> str | None:

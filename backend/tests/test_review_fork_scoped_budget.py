@@ -11,7 +11,7 @@ import pytest
 from core.artifact_review_capture import ReviewForkFailure
 from history.types import HistoryBoundary
 from test_doc_review_requests import request, review_env, stored, text_document
-from test_review_fork_cold_request import TARGET
+from test_review_fork_cold_request import TARGET, _copies, _start_review
 
 
 _LEGACY_META = '{"turn_unbound_reason":"legacy_import"}'
@@ -95,7 +95,7 @@ async def test_checkpointed_long_history_starts_disposable_review_pass(review_en
     _prepare_cold_target(monkeypatch)
     entered = asyncio.Event()
 
-    async def run(_request_id, _cold_request, cancelled):
+    async def run(_request_id, _cold_request, cancelled, _no_cold):
         entered.set()
         await cancelled.wait()
 
@@ -154,7 +154,7 @@ async def test_checkpoint_inside_running_turn_starts_review_pass(review_env, mon
     _prepare_cold_target(monkeypatch)
     entered = asyncio.Event()
 
-    async def run(_request_id, _cold_request, cancelled):
+    async def run(_request_id, _cold_request, cancelled, _no_cold):
         entered.set()
         await cancelled.wait()
 
@@ -170,26 +170,23 @@ async def test_checkpoint_inside_running_turn_starts_review_pass(review_env, mon
 
 
 @pytest.mark.asyncio
-async def test_scoped_overflow_hands_review_to_continuation_without_launch(review_env, monkeypatch):
-    from core import artifact_review_runtime as runtime
+async def test_scoped_overflow_with_no_copy_hands_review_to_continuation_without_launch(
+        review_env, monkeypatch, tmp_path):
+    """Over the scoped cap a review has no cold start; with no copy of the reviewer's last send either, it fails
+    back under the cap's reason and nothing launches."""
     from core.fork_runtime import handles
     from plans import public
 
     db, artifact_id = review_env
+    text_document(db, artifact_id, tmp_path)
     _append_legacy_rows(db, 1, 1023)
     anchor_seq = _append_legacy_segment(db, 1024)
     _append_legacy_rows(db, 1026, 1022)
     _install_checkpoint(db, anchor_seq, f"segment-{anchor_seq}")
     row = request(db, artifact_id)
-    _prepare_cold_target(monkeypatch)
-    launched: list[str] = []
+    launched, _ended = _copies(monkeypatch, "tool_calls_outstanding")
 
-    async def run(request_id, _cold_request, _cancelled):
-        launched.append(request_id)
-
-    monkeypatch.setattr(runtime, "_run", run)
-    await runtime.start(row["id"])
-    await asyncio.sleep(0)
+    await _start_review(row["id"], row["fork_id"])
 
     result = stored(db, row["id"])
     assert (result["state"], result["reason"]) == ("failed", "history_tail_bound")

@@ -16,24 +16,42 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# What a model gets for a fact neither the cost map nor its stored row gives. The
+# output limit isn't here: its column defaults to 8192, so a stored one may be no fact.
+_FACT_DEFAULTS: dict[str, Any] = {
+    "input_cost_per_1m": 0,
+    "output_cost_per_1m": 0,
+    "context_window": None,
+    "supports_vision": False,
+    "supports_tools": True,
+    "supports_reasoning": False,
+}
+
+
+def _per_1m(cost_per_token: float | None) -> float | None:
+    return None if cost_per_token is None else round(cost_per_token * 1e6, 2)
+
+
 def _enrich_from_litellm(model_id: str, provider: str) -> dict:
+    """The facts LiteLLM's cost map gives for a model; None marks one it doesn't give."""
+    unknown = dict.fromkeys(_FACT_DEFAULTS)
     try:
         import litellm
-        mc = litellm.model_cost.get(model_id, {})
-        if not mc:
-            mc = litellm.model_cost.get(f"{provider}/{model_id}", {})
-        ctx = mc.get("max_input_tokens") or mc.get("max_tokens")
+        mc = litellm.model_cost.get(model_id) or litellm.model_cost.get(f"{provider}/{model_id}")
+        ctx = (mc.get("max_input_tokens") or mc.get("max_tokens")) if mc else None
         if ctx is None:
             log.warning(
                 f"litellm.model_cost has no context window for "
-                f"{provider}/{model_id} — DB will store NULL and the "
-                f"resolver will raise. Fix: extend litellm's model_cost "
-                f"table OR use the provider's native SDK to discover "
+                f"{provider}/{model_id} — a window already stored is kept; "
+                f"without one the resolver will raise. Fix: extend litellm's "
+                f"model_cost table OR use the provider's native SDK to discover "
                 f"per-model max_input_tokens directly."
             )
+        if not mc:
+            return unknown
         return {
-            "input_cost_per_1m": round((mc.get("input_cost_per_token", 0) or 0) * 1e6, 2),
-            "output_cost_per_1m": round((mc.get("output_cost_per_token", 0) or 0) * 1e6, 2),
+            "input_cost_per_1m": _per_1m(mc.get("input_cost_per_token")),
+            "output_cost_per_1m": _per_1m(mc.get("output_cost_per_token")),
             "context_window": ctx,
             "max_output_tokens": mc.get("max_output_tokens") or mc.get("max_tokens"),
             "supports_vision": bool(mc.get("supports_vision")),
@@ -43,17 +61,10 @@ def _enrich_from_litellm(model_id: str, provider: str) -> dict:
     except Exception as exc:
         log.warning(
             f"_enrich_from_litellm raised for {provider}/{model_id}: {exc}. "
-            f"DB will store NULL context_window; resolver will raise."
+            f"Facts already stored are kept; without a stored context window "
+            f"the resolver will raise."
         )
-        return {
-            "input_cost_per_1m": 0,
-            "output_cost_per_1m": 0,
-            "context_window": None,
-            "max_output_tokens": None,
-            "supports_vision": False,
-            "supports_tools": True,
-            "supports_reasoning": False,
-        }
+        return unknown
 
 
 def _is_chat_model_openai(model_id: str) -> bool:
@@ -102,13 +113,23 @@ def _openai_discovered(api_models: list[dict]) -> list[dict]:
     return discovered
 
 
+def _anthropic_second_names() -> list[str]:
+    """Names the price list gives only as ``alias_of`` a listed model: no window, no price, no row of their own."""
+    import litellm
+
+    return [key for key, entry in litellm.model_cost.items()
+            if key.startswith("claude-") and "alias_of" in entry]
+
+
 def _anthropic_discovered() -> list[dict]:
     import litellm
 
     discovered: list[dict] = []
+    second_names = set(_anthropic_second_names())
     for key in litellm.model_cost:
         if (
             not key.startswith("claude-")
+            or key in second_names
             or "-202" in key
             or "instant" in key
             or "claude-2" in key
@@ -143,13 +164,43 @@ def _cloud_model_metadata(
     return json.dumps(metadata)
 
 
+def _flag(stored: int | None) -> bool | None:
+    return None if stored is None else bool(stored)
+
+
+def _stored_facts(existing) -> dict[str, Any]:
+    metadata = json.loads(existing["metadata_json"] or "{}")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    return {
+        "input_cost_per_1m": metadata.get("input_cost_per_1m"),
+        "output_cost_per_1m": metadata.get("output_cost_per_1m"),
+        "context_window": existing["context_window"],
+        "supports_vision": _flag(existing["supports_vision"]),
+        "supports_tools": _flag(existing["supports_tools"]),
+        "supports_reasoning": _flag(existing["supports_reasoning"]),
+    }
+
+
+def _with_known_facts(model: dict, existing) -> dict:
+    """Fill each fact discovery didn't give from the stored row, then from the defaults."""
+    stored = _stored_facts(existing) if existing else {}
+    facts = {}
+    for name, default in _FACT_DEFAULTS.items():
+        candidates = (model.get(name), stored.get(name), default)
+        facts[name] = next((value for value in candidates if value is not None), None)
+    return {**model, **facts}
+
+
 def _upsert_cloud_model(db, provider: str, model: dict, now: str, fallback) -> dict:
     short_id = f"{provider}-{model['provider_model_id']}"
     existing = db.execute(
-        "SELECT id, enabled, metadata_json FROM models "
+        "SELECT id, enabled, metadata_json, context_window, "
+        "supports_vision, supports_tools, supports_reasoning FROM models "
         "WHERE provider = ? AND provider_model_id = ?",
         (provider, model["provider_model_id"]),
     ).fetchone()
+    model = _with_known_facts(model, existing)
     metadata = _cloud_model_metadata(model, existing["metadata_json"] if existing else None, fallback)
     max_output_tokens = model.get("max_output_tokens")
     if existing:
@@ -209,6 +260,14 @@ def _persist_cloud_models(provider: str, discovered: list[dict], now: str) -> li
             _upsert_cloud_model(db, provider, model, now, shape)
             for model, shape in zip(discovered, shapes)
         ]
+        if provider == "anthropic":
+            # Earlier versions saved these as models of their own.
+            for name in _anthropic_second_names():
+                db.execute(
+                    "UPDATE models SET available = 0, updated_at = ? "
+                    "WHERE provider = ? AND provider_model_id = ? AND available = 1",
+                    (now, provider, name),
+                )
     log.info("Refreshed cloud catalog: %s (%d models)", provider, len(models))
     return models
 

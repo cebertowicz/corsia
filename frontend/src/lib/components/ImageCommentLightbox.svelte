@@ -3,16 +3,20 @@
 	// numbered tags over the image, a Comment button and the comments pill in its
 	// bar, and the document's own cards, composer and drawer beside it. An image
 	// inside a document shows the document's comments on that one image.
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import ImageLightbox from './ImageLightbox.svelte';
 	import ImageRegionLayer from './ImageRegionLayer.svelte';
 	import ImageCommentBar from './ImageCommentBar.svelte';
 	import DocCommentSurface from './DocCommentSurface.svelte';
 	import DocFeedbackControls from './DocFeedbackControls.svelte';
 	import type { DocFeedback } from '$lib/docFeedback.svelte';
+	import type { ReviewBarState } from '$lib/reviewBarState.svelte';
 	import type { DocViewerTarget } from '$lib/docViewerTarget';
 	import type { ImageViewportPlace } from '$lib/artifactTabs';
 	import { createImageComments } from '$lib/imageComments.svelte';
+	import { imageDraftKey, keptCommentDrafts } from '$lib/stores/keptCommentDrafts.svelte';
+	import { unsentComments } from '$lib/stores/unsentComments.svelte';
+	import { replyOf } from '$lib/unsentCommentSend';
 	import { commentsAtImage, type ImageOccurrence } from '$lib/docImageComments';
 	import type { ImageRegion } from '$lib/imageRegions';
 	import { regionColor, revealCentre } from '$lib/imageRegions';
@@ -26,7 +30,8 @@
 
 	const COMMENT_IMAGE_MARGIN = 40;
 
-	let { src, alt, readableScale, diagramElements, diagramSource, refreshDiagram, artifactId, target = null, projectId = null, readOnly = false, docName = '', docPath = null, onBack, inDocument = null, focus = null, feedback = null, draftOpen = $bindable(false), hasDraft = $bindable(false), sheetUp = $bindable(false), selectedThread = $bindable<string | null>(null), place = null, visibleBottom = null, onPlace, onLoaded, onFailed, onRetry }: {
+	let { commentTaskBar, src, alt, readableScale, diagramElements, diagramSource, refreshDiagram, artifactId, target = null, projectId = null, readOnly = false, docName = '', docPath = null, onBack, inDocument = null, focus = null, feedback = null, draftOpen = $bindable(false), hasDraft = $bindable(false), sheetUp = $bindable(false), selectedThread = $bindable<string | null>(null), place = null, visibleBottom = null, onPlace, onLoaded, onFailed, onRetry }: {
+		commentTaskBar?: ReviewBarState;
 		src: string;
 		alt: string;
 		/** A diagram's labels are body size at this scale; it opens there rather than at Fit. */
@@ -46,8 +51,10 @@
 		/** An image inside a document: where its markdown is, and how a comment anchors on it. */
 		inDocument?: {
 			occurrence: ImageOccurrence;
-			post: (region: ImageRegion, text: string, taggedAgentIds: string[], mentions: import('$lib/components/comments/mentionSelection').MentionOccurrence[]) => Promise<string>;
+			post: (region: ImageRegion, text: string, taggedAgentIds: string[], mentions: import('$lib/components/comments/mentionSelection').MentionOccurrence[], press: import('$lib/stores/imageRegionComments').ImagePress) => Promise<string>;
 			failure?: (error: unknown) => string;
+			/** The image's markdown as a kept draft's place, when it can be told apart; a draft without one is not sent on its own. */
+			place?: () => import('$lib/keptPlace').KeptPlace | null;
 		} | null;
 		/** Opened on this comment: its card shows at its tag, or with `move` its pin is placed again. */
 		focus?: { id: string; move?: boolean } | null;
@@ -87,8 +94,11 @@
 	export function refresh() {
 		if (artifactId) return reload(artifactId);
 	}
+	// An image inside a document keeps its own drafts (a new comment's and its replies'), apart from the document's and its other images'.
+	const draftKey = $derived(imageDraftKey(artifactId, inDocument ? src : ''));
 	const image = createImageComments({
 		artifactId: () => artifactId,
+		draftKey: () => draftKey,
 		threadId: () => target?.threadId ?? null,
 		readOnly: () => !canComment,
 		diagramSource: () => diagramSource,
@@ -107,6 +117,10 @@
 			revealed = true;
 		},
 		post: () => (inDocument ? { create: inDocument.post, failure: inDocument.failure } : null),
+		where: () => artifactId ? {
+			send: { artifactId, threadId: target?.threadId ?? null, ...(diagramSource !== undefined ? { diagramSource } : {}), name: docPath?.split('/').pop() || docName || alt },
+			place: inDocument ? inDocument.place?.() ?? null : undefined,
+		} : null,
 		onCreated: () => {
 			feedback?.commentCreated();
 			if (artifactId) reload(artifactId);
@@ -154,6 +168,27 @@
 		else if (initialLoadDone) revealed = true;
 	});
 
+	// Resend this image's pressed replies when it opens, independently of a new comment's draft.
+	$effect(() => {
+		const key = draftKey;
+		if (!loaded || !key) return;
+		untrack(() => {
+			for (const reply of keptCommentDrafts.pressed()) if (replyOf(reply)?.scope === key) unsentComments.open(reply);
+		});
+	});
+	// A kept draft drawn on this image comes back in its box on its area once the image has drawn: sending if it was
+	// pressed (`unsentComments`), else with its words. Opened on a comment, that comment's card shows instead.
+	let resumed = '';
+	$effect(() => {
+		const key = draftKey, kept = keptCommentDrafts.get(key), region = kept?.region;
+		if (!loaded || !canComment || focus || !layer || resumed === key || !region || !kept.body.trim()) return;
+		untrack(() => {
+			if (image.ui.state) return;
+			resumed = key;
+			void image.draw(region, layer!.anchorFor(region));
+			unsentComments.open(key);
+		});
+	});
 	$effect(() => { draftOpen = image.hasDraftText; hasDraft = !!image.draftRegion; });
 	$effect(() => { selectedThread = image.ui.state?.kind === 'thread' ? image.ui.state.id : null; });
 	$effect(() => {
@@ -281,6 +316,7 @@
 		<!-- The drawer lists this one image's comments while the image itself is on screen above or beside it, so it has no thumbnail group header repeating the image. -->
 		<DocCommentSurface
 			bind:this={surface}
+			{commentTaskBar}
 			state={image.ui.state}
 			anchor={image.ui.anchor}
 			bounds={root}
@@ -290,7 +326,7 @@
 			focusedIds={image.listCandidates}
 			draft={image.draft}
 			onDraftBody={image.setDraftBody}
-			onCancelDraft={image.close}
+			onCancelDraft={image.cancel}
 			onClose={image.close}
 			restoreFocus={image.ui.restoreFocus}
 			onFocus={focusFromCard}
@@ -304,6 +340,7 @@
 			{target}
 			{docPath}
 			{artifactId}
+			draftScope={draftKey}
 			readOnly={!canComment}
 			onDrawerShown={(shown) => drawerShown = shown}
 			onSheetModalChange={(up) => { sheetUp = up; if (!up) lightbox?.clearSheet(); }}

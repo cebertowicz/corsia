@@ -12,6 +12,8 @@ import pytest
 from fastapi import HTTPException
 from infra.account_validation import AccountError
 
+from tests.background_tasks_helpers import release_detached_tasks
+
 pytestmark = pytest.mark.usefixtures("newer_build_available")
 
 
@@ -191,9 +193,12 @@ async def test_update_log_attachment_rejected_does_not_launch(isolated_db, monke
 
 
 def test_update_precheck_credits_prunable_backups(tmp_path, monkeypatch):
-    """The preflight accepts room the migration will make by pruning stale backups."""
+    """Where only a copy is possible, the preflight accepts room the migration will make by pruning."""
     from api import update_preflight
     from infra import database, database_migrations
+
+    monkeypatch.setattr(database_migrations, "can_clone_beside", lambda _source: False)
+    monkeypatch.setattr(database_migrations, "bytes_freed_by_deleting", lambda path: path.stat().st_size)
 
     source = tmp_path / "corsia.db"
     source.write_bytes(b"database")
@@ -224,6 +229,7 @@ def test_update_precheck_credits_prunable_backups(tmp_path, monkeypatch):
     with pytest.raises(database_migrations.BackupRoomError) as refused:
         update_preflight._check_update_backup_room()
     assert refused.value.free_bytes == 3
+    assert refused.value.needed_bytes == len(b"database")
 
 
 @pytest.mark.asyncio
@@ -450,7 +456,9 @@ async def test_release_returns_while_the_conductor_notice_is_pending(isolated_db
     assert order == ["clear", "resume", "notice"]
     assert not finish_notice.is_set()
     finish_notice.set()
-    await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    assert release_tasks, "the keeper holds no release-detached tasks for this loop"
+    await asyncio.gather(*release_tasks)
 
 
 @pytest.mark.asyncio
@@ -477,7 +485,7 @@ async def test_conductor_notice_failure_never_skips_resume(isolated_db, monkeypa
     released = await restart.abort_restart_control(
         operation_id, error="build summary", failure_code="build_failed"
     )
-    await asyncio.gather(*tuple(restart._RESUME_TASKS), return_exceptions=True)
+    await asyncio.gather(*release_detached_tasks(), return_exceptions=True)
 
     assert released is True
     assert cleared == [True]

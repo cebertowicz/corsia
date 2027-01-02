@@ -286,7 +286,10 @@ def test_the_registry_keeps_the_stamp_through_the_reminder_and_hands_it_on(monke
         return None
 
     async def reminder(result, _name, _params):
-        assert type(result) is str  # a stamped result still earns the reminder as plain text
+        from infra.tool_result_errors import ToolResultText, reported_failure
+
+        # A stamped result still earns the reminder as text, keeping its tool's verdict.
+        assert type(result) is ToolResultText and reported_failure(result) is False
         return f"{result}\n\nreminder"
 
     monkeypatch.setattr(registry, "_load_thread_context", context)

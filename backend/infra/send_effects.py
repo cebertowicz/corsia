@@ -9,10 +9,10 @@ from typing import Any
 from loguru import logger
 
 from infra import db_async
+from infra.background_tasks import track_background_task
 from infra.send_types import SendRejected
 
 
-_ACCEPTED_EFFECT_TASKS: set[asyncio.Task] = set()
 _ACCEPTED_TITLE_TASKS: dict[str, asyncio.Task] = {}
 
 
@@ -70,16 +70,12 @@ def validate_accepted_effects(accepted_effects: dict | None) -> dict | None:
     return normalized
 
 
-def _log_title_effect_result(task: asyncio.Task, thread_id: str) -> None:
-    _ACCEPTED_EFFECT_TASKS.discard(task)
+def _release_title_task(task: asyncio.Task, thread_id: str) -> None:
+    """Free the thread's title-task slot and warn on cancel; the keeper logs failures."""
     if _ACCEPTED_TITLE_TASKS.get(thread_id) is task:
         _ACCEPTED_TITLE_TASKS.pop(thread_id, None)
     if task.cancelled():
         logger.warning("accepted send title effect was cancelled for {}", thread_id)
-        return
-    error = task.exception()
-    if error is not None:
-        logger.error("accepted send title effect failed for {}: {}", thread_id, error)
 
 
 async def _register_upload_effect(
@@ -115,12 +111,13 @@ def _schedule_title_effect(
         title_task = _ACCEPTED_TITLE_TASKS.get(thread_id)
         if title_task is None or title_task.done():
             title_task = asyncio.create_task(
-                start_title_early(thread_id, str(thread_row["user_id"]))
+                start_title_early(thread_id, str(thread_row["user_id"])),
+                name=f"send_effects:title:{thread_id}",
             )
             _ACCEPTED_TITLE_TASKS[thread_id] = title_task
-            _ACCEPTED_EFFECT_TASKS.add(title_task)
+            track_background_task(title_task)
             title_task.add_done_callback(
-                lambda task: _log_title_effect_result(task, thread_id)
+                lambda task: _release_title_task(task, thread_id)
             )
     except Exception:
         logger.exception(

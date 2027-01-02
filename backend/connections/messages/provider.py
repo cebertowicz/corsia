@@ -2,7 +2,7 @@
 
 A row means "agents may read and send texts on this Mac". There is no sign-in and no credential:
 the tools read the local Messages database and ask the Messages app to send, so the row only
-carries Where it works. Sign out and Remove are local and the audit records ``manual_only``.
+carries Access. Sign out and Remove are local and the audit records ``manual_only``.
 """
 
 from __future__ import annotations

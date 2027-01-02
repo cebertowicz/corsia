@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 
 import plans.delegation_adoption as delegation_adoption
 import plans.errors as errors
-import plans.notifications as notifications
-import plans.plan_wake as plan_wake
+import plans.handover_seed as handover_seed
 import plans.service as service
 
 _OPEN_PARENT_STATES = ("pending", "active", "review_requested")
@@ -37,7 +35,7 @@ def _live_attachment(states=_OPEN_PARENT_STATES, alias: str = "") -> tuple[str, 
     return f"{prefix}archived_at IS NULL AND {prefix}state IN ({placeholders})", tuple(states)
 
 
-def _harvest_candidates(db, worker_thread_id: str | None, node_ids=None) -> list:
+def _harvest_candidates(db, worker_thread_id: str | None, node_ids=None, plan_ids=None) -> list:
     """The live delegated attachments a harvest considers, in id order."""
     live, params = _live_attachment(_HARVESTABLE_STATES)
     if worker_thread_id is not None:
@@ -45,6 +43,8 @@ def _harvest_candidates(db, worker_thread_id: str | None, node_ids=None) -> list
     if node_ids is not None:
         live = f"{live} AND id IN ({','.join('?' * len(node_ids))})"
         params = (*params, *node_ids)
+    if plan_ids is not None:
+        live, params = f"{live} AND plan_id IN (SELECT value FROM json_each(?))", (*params, json.dumps(plan_ids))
     return db.execute(
         f"SELECT * FROM plan_nodes WHERE spawned_thread_id IS NOT NULL AND {live} ORDER BY id",
         params,
@@ -199,6 +199,7 @@ def attach_spawned_thread(
     actor_id: str | None = None,
     provenance: str = "plan_mutation",
     db=None,
+    version: str | None = None,
 ):
     """Attach a direct child plan with one durable delegation epoch floor.
 
@@ -207,6 +208,13 @@ def attach_spawned_thread(
     worker's open steps, which is ``replace_spawned_thread``. A worker whose
     delegator was replaced off this plan's step is adopted first
     (``delegation_adoption``).
+
+    ``version`` names what a review of this step is of, carried on the epoch for
+    its settle script to check. Who must name one is decided by the caller that
+    starts the review (``review_settle_script.require_step_version``), not here:
+    every operation that puts a script-settled step in front of a reviewer calls
+    it, while a write that re-attaches a worker without starting a review has no
+    version to name and is not refused for want of one.
     """
     with service._connection(db) as connection, service._write(connection):
         node = service._live_node_row(connection, node_id)
@@ -220,9 +228,10 @@ def attach_spawned_thread(
             )
         plan = service._plan_row(connection, node["plan_id"])
         _require_spawned_by_owner(connection, plan, spawned_thread_id)
-        from core.thread_lifecycle import reactivate_settled_worker
+        from core.thread_lifecycle import reactivate_retired_worker
+        from plans import review_settle_script
 
-        reactivate_settled_worker(connection, spawned_thread_id)
+        reactivate_retired_worker(connection, spawned_thread_id)
         _reject_other_open_attachment(spawned_thread_id, node_id, db=connection)
         delegation_adoption.adopt_orphan(connection, plan, spawned_thread_id)
         child_plan = service.ensure_plan("thread", spawned_thread_id, db=connection)
@@ -230,7 +239,9 @@ def attach_spawned_thread(
             node["spawned_thread_id"] == spawned_thread_id
             and _valid_structured_epoch(node, connection) is not None
         ):
-            return service._node_from_row(connection, node)
+            if not review_settle_script.awaits_new_hand_over(connection, node):
+                return service._node_from_row(connection, node)
+            handover_seed.close_unsettled_return(connection, node, actor_id=actor_id, provenance=provenance)
         if (
             node["spawned_thread_id"] != spawned_thread_id
             or node["spawn_kind"] is None
@@ -248,21 +259,29 @@ def attach_spawned_thread(
             provenance=provenance,
             db=connection,
         )
-        if node["state"] == "review_requested":
-            # The worker takes the step over, so it is in work again; left in
-            # review, the worker's return would never be harvested.
-            service._transition(
-                connection, node_id, "active", actor_id=actor_id, provenance=provenance,
-                verification_result=None, verified_by=None,
-            )
-        _release_delegated_selection(connection, node, actor_id, provenance)
-        _attachment_event(
-            connection, node_id, spawned_thread_id, child_plan.id,
-            actor_id=actor_id, provenance=provenance,
-        )
+        _finish_attach(connection, node, node_id, child_plan, spawned_thread_id,
+                       actor_id=actor_id, provenance=provenance, version=version)
+        handover_seed.seed_review_hand_over(connection, node, spawned_thread_id,
+                                            actor_id=actor_id, provenance=provenance)
         return service._node_from_row(
             connection, service._node_row(connection, node_id)
         )
+
+
+def _finish_attach(connection, node, node_id, child_plan, spawned_thread_id, *, actor_id, provenance, version):
+    """The attach's follow-through in the same write: the step back in work, the slot handed on, the epoch opened."""
+    if node["state"] == "review_requested":
+        # The worker takes the step over, so it is in work again; left in
+        # review, the worker's return would never be harvested.
+        service._transition(
+            connection, node_id, "active", actor_id=actor_id, provenance=provenance,
+            verification_result=None, verified_by=None,
+        )
+    _release_delegated_selection(connection, node, actor_id, provenance)
+    _attachment_event(
+        connection, node_id, spawned_thread_id, child_plan.id,
+        actor_id=actor_id, provenance=provenance, version=version,
+    )
 
 
 def detach_spawned_thread(
@@ -318,27 +337,35 @@ def detach_spawned_thread(
 
 def _attachment_event(
     connection, node_id: str, child_id: str, child_plan_id: str, *, actor_id, provenance,
+    version: str | None = None,
 ) -> None:
-    """Open one attachment epoch, floored at the child plan's current revision."""
+    """Open one attachment epoch, floored at the child plan's current revision.
+
+    ``version`` is the version a review of this step is of, carried for the
+    step's settle script to check; it rides the epoch payload and reaches the
+    harvest with it.
+    """
+    payload: dict = {
+        "spawned_thread_id": child_id,
+        "child_plan_id": child_plan_id,
+        "event_floor_revision": service._plan_row(connection, child_plan_id)["revision"],
+    }
+    if version is not None:
+        payload["version"] = version
     service._event(
         connection, node_id, "spawned_thread_attached",
-        actor_id=actor_id, provenance=provenance,
-        payload={
-            "spawned_thread_id": child_id,
-            "child_plan_id": child_plan_id,
-            "event_floor_revision": service._plan_row(connection, child_plan_id)["revision"],
-        },
+        actor_id=actor_id, provenance=provenance, payload=payload,
     )
 
 
-def has_open_structured_attachment(child_thread_id: str, *, db=None) -> bool:
-    """Return whether structured delegation owns completion for a validated open epoch."""
+def has_open_structured_attachment(child_thread_id: str, *, besides: str = "", db=None) -> bool:
+    """Whether structured delegation owns completion for a validated open epoch, on a node other than ``besides``."""
     with service._connection(db) as connection:
         live, states = _live_attachment()
         rows = connection.execute(
             f"""SELECT * FROM plan_nodes
-                WHERE spawned_thread_id=? AND {live} ORDER BY id""",
-            (child_thread_id, *states),
+                WHERE spawned_thread_id=? AND id<>? AND {live} ORDER BY id""",
+            (child_thread_id, besides, *states),
         ).fetchall()
         return any(
             _valid_structured_epoch(node, connection) is not None for node in rows
@@ -360,14 +387,13 @@ def harvest_ready_children(
     drives: list[str],
     changed_plan_ids: list[str],
     worker_thread_id: str | None = None,
+    plan_ids: list[str] | None = None,
 ) -> list[str]:
     """Move returned child epochs to parent review through the one harvest owner."""
 
     from plans.delegation_harvest import harvest_ready_children as harvest
 
     return harvest(
-        db=db,
-        drives=drives,
-        worker_thread_id=worker_thread_id,
-        changed_plan_ids=changed_plan_ids,
+        db=db, drives=drives, changed_plan_ids=changed_plan_ids,
+        worker_thread_id=worker_thread_id, plan_ids=plan_ids,
     )

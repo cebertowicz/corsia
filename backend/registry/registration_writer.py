@@ -17,12 +17,10 @@ from registry.registration_events import _append_registration_event, _now, resol
 from registry.retention import (
     RETENTION_DURABLE,
     RETENTION_EPHEMERAL,
-    RetentionChangeDenied,
     authorize_and_promote_explicit_durable_retention,
 )
 from registry.registration_origin import (
     RegistrationOrigin,
-    origin_from_tool_context,
     resolve_rebind,
 )
 

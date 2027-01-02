@@ -1,4 +1,8 @@
-"""Host-access lease DDL, kept beside the other domain schema modules."""
+"""Host-access lease DDL, kept beside the other domain schema modules.
+
+``saved_items`` lists the saved items a host command may use, as sorted JSON ``[{name, label}]``;
+NULL lists none.
+"""
 from __future__ import annotations
 
 HOST_ACCESS_LEASE_DDL = (
@@ -52,7 +56,8 @@ HOST_ACCESS_LEASE_DDL = (
         expires_at TEXT,
         terminal_reason TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        saved_items TEXT
     )
     """,
     """
@@ -94,6 +99,14 @@ HOST_ACCESS_LEASE_DDL = (
         )
         OR NOT (NEW.application_hash IS OLD.application_hash)
         OR NOT (NEW.created_at IS OLD.created_at)
+    BEGIN
+        SELECT RAISE(ABORT, 'host-access lease application is immutable');
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_host_access_lease_saved_items_immutable
+    BEFORE UPDATE OF saved_items ON host_access_leases
+    WHEN NOT (NEW.saved_items IS OLD.saved_items)
     BEGIN
         SELECT RAISE(ABORT, 'host-access lease application is immutable');
     END

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from host_access import browser_cli as cli, browser_reporting, browser_sessions as sessions
+from host_access import browser_cli as cli, browser_sessions as sessions
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
 
 
@@ -17,8 +17,6 @@ async def _version(output):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('case', ['version', 'missing', 'launcher', 'mode'])
 async def test_setup_refusal_names_cause_without_cleanup_state(synthetic_browser, monkeypatch, tmp_path, case):
-    report = AsyncMock()
-    monkeypatch.setattr(browser_reporting, 'report_cleanup', report)
     fake, args = synthetic_browser, ['snapshot']
     if case == 'version':
         original = fake.invoke
@@ -45,7 +43,6 @@ async def test_setup_refusal_names_cause_without_cleanup_state(synthetic_browser
     assert ('npm install -g agent-browser@0.31' in message) == (case != 'mode')
     assert 'operator investigation' not in message and 'blocked' not in message
     assert fake.owner.live_count() == 0 and not fake.calls
-    report.assert_not_awaited()
     await fake.owner.shutdown()  # No residual cleanup responsibility.
 
 

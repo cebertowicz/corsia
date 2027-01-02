@@ -12,7 +12,7 @@ from connections.connected_accounts import (
 )
 from infra.database import get_db
 from infra.time import utc_now_iso
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 ALL = {"mode": "all", "project_ids": [], "outside_projects": False}
 
@@ -42,8 +42,8 @@ def test_where_it_works_reaches_only_chosen_projects(isolated_db) -> None:
         now = utc_now_iso()
         db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,?,?)", ("project-a", "A", now, now))
         db.commit()
-        inside = make_session(db, project_id="project-a", prefix="in")
-        outside = make_session(db, prefix="out")
+        inside = make_thread(db, project_id="project-a", prefix="in")
+        outside = make_thread(db, prefix="out")
         account = create_account_for_thread(
             MESSAGES_PROVIDER, "This computer", actor_thread_id=inside, created_by=("agent", inside), db=db,
         )
@@ -77,7 +77,7 @@ async def test_connect_adds_one_row_at_the_adding_scope_and_never_a_second(isola
 
     db = get_db()
     try:
-        thread = make_session(db, prefix="corsia")
+        thread = make_thread(db, prefix="corsia")
         first, created = await account.connect(thread)
         again, created_again = await account.connect(thread)
         assert created and not created_again and again["id"] == first["id"]
@@ -99,7 +99,7 @@ async def test_only_the_corsia_thread_can_call_messages_connect(isolated_db, mon
     monkeypatch.setattr(messages_db, "is_mac", lambda: True)
     db = get_db()
     try:
-        thread = make_session(db, prefix="plain")
+        thread = make_thread(db, prefix="plain")
     finally:
         db.close()
     assert await MessagesConnectTool().execute(_thread_id=thread) == messages_texts.ONLY_CORSIA

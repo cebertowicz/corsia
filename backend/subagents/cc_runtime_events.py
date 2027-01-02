@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-from core.turn_core import TurnIdentity
 from infra.db_async import run_in_db
 from infra.turn_usage_receipts import UsageReceiptError
 from subagents.cc_event_context import (
@@ -13,6 +12,7 @@ from subagents.cc_event_context import (
 )
 from subagents.cc_event_result import (
     on_result,
+    result_is_error,
 )
 from subagents.cc_event_simple import (
     on_final_call_usage,
@@ -40,12 +40,17 @@ log = logging.getLogger(__name__)
 
 async def _on_rate_limit(ctx: CCEventContext, event: dict) -> None:
     """Persist a vendor limit signal on the session's own login, never breaking the pump."""
-    from connections.claude_usage import apply_rate_limit_event
+    from connections.claude_usage import apply_rate_limit_event, refused_reset_at
     from subagents.vendor_write_admission import session_receipt
 
+    info = event.get("rate_limit_info")
     try:
+        # A refusal is held for the Turn first, so a failed usage write cannot
+        # lose it: a blank closing result then ends as the errored cap.
+        if (reset_at := refused_reset_at(info)) is not None:
+            ctx.live.provider_refused_reset_at = reset_at
         needs_control_read = await run_in_db(
-            apply_rate_limit_event, event.get("rate_limit_info"),
+            apply_rate_limit_event, info,
             receipt=session_receipt(ctx.live.session),
         )
         if needs_control_read and ctx.live.session is not None:
@@ -139,7 +144,6 @@ def _make_on_event(live: _Live, child_id: str, bcast: Broadcast, db):
 
             if not await quiesce_result_tools(child_id, live, event.get("_corsia_turn_identity")):
                 return None
-            from subagents.cc_event_result import result_is_error
             from subagents.turn_account_error import claude_login_verdict
 
             # The login check can take its full bound; Stop and accept take event_lock, so it runs first.

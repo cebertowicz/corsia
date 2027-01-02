@@ -20,6 +20,9 @@ from pathlib import Path
 import os
 import subprocess
 
+from infra.backend_git import git_argv
+from infra.repo_branch_identity import branch_from_head_ref
+
 # Operator-set, per-instance, agent-immune restart-authorization flag.
 RESTART_FLAG_ENV = "CORSIA_AGENT_RESTART_ALLOWED"
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -56,7 +59,7 @@ def _git(args: list[str], cwd: Path) -> str:
     """Run one git command in ``cwd``; return stripped stdout, empty on failure."""
     try:
         out = subprocess.check_output(
-            ["git", *args], cwd=cwd, stderr=subprocess.DEVNULL, timeout=3,
+            git_argv(*args), cwd=cwd, stderr=subprocess.DEVNULL, timeout=3,
         )
         return out.decode("utf-8").strip()
     except (subprocess.SubprocessError, FileNotFoundError, OSError):
@@ -66,6 +69,18 @@ def _git(args: list[str], cwd: Path) -> str:
 def serving_head_sha() -> str:
     """Return the serving checkout's current HEAD sha, or empty on failure."""
     return _git(["rev-parse", "HEAD"], _SERVING_ROOT)
+
+
+def _serving_branch(head_sha: str) -> str:
+    """Return the serving checkout's exact branch (#4238), ``HEAD`` when detached.
+
+    Reads the full ref: Git's short form names the branch ``heads/<name>`` when
+    a tag shares its name.
+    """
+    try:
+        return branch_from_head_ref(_git(["symbolic-ref", "--quiet", "HEAD"], _SERVING_ROOT))
+    except ValueError:
+        return "HEAD" if head_sha else "unknown"
 
 
 def authorize_self_restart() -> RestartAuthorization | RestartRefusal:
@@ -90,7 +105,7 @@ def authorize_self_restart() -> RestartAuthorization | RestartRefusal:
         _git(["rev-parse", "--short=7", "HEAD"], _SERVING_ROOT)
         or (head_sha[:7] if head_sha else "unknown")
     )
-    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], _SERVING_ROOT) or "unknown"
+    branch = _serving_branch(head_sha)
     return RestartAuthorization(
         serving_root=str(_SERVING_ROOT),
         head_sha=head_sha or "unknown",

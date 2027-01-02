@@ -44,7 +44,7 @@
 		if (!result.ok) error = result.message;
 	}
 
-	// The account sentences need the accounts' labels and the rollover order, which the picker reads when
+	// The account sentences need the accounts' labels and rollover setting, which the picker reads when
 	// it opens; a held line shows before that, so read what is missing once per thread and connection when
 	// several accounts could run the model. Either may already be loaded (Settings loads the accounts), so
 	// each is judged on its own.

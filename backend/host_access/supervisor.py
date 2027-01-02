@@ -6,21 +6,26 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import inspect
-import json
 from pathlib import Path
 import time
 from typing import Any, Awaitable, Callable
+import uuid
 
 from loguru import logger
 
 from host_access.browser_isolation import _close_user_model_browsers
 from host_access.errors import HostAccessSupervisorError
+from host_access.owner_snapshot import _application_payload, _as_utc, _decoded, _encoded
 from host_access.failure_reasons import (
     HostAccessBrowserIsolationError,
     lease_failure_reason,
 )
 from host_access.redaction import validate_action_descriptor
 from host_access.refusal_messages import exception_chain_summary, single_line
+from host_access.review_invocation import (
+    invoke_action_review as _invoke_action_review,
+    invoke_application_review as _invoke_application_review,
+)
 from host_access.review_records import application_review_record
 from host_access import reviewer_target
 from host_access.reviewer_target import ReviewerBinding
@@ -34,7 +39,7 @@ from infra.host_access_leases import (
     approve_lease,
     block_lease,
     get_lease,
-    get_open_lease_for_session,
+    get_open_lease_for_thread,
     lease_has_policy_exception,
     list_leases,
     list_persisted_nonterminal_leases,
@@ -116,7 +121,6 @@ class _LeaseOwner:
     activated: asyncio.Event = field(default_factory=asyncio.Event)
     review_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     task: asyncio.Task[None] | None = None
-    wake_retry_task: asyncio.Task[None] | None = None
     graceful: bool = False
     stopping: bool = False
 
@@ -125,29 +129,6 @@ _owners: dict[str, _LeaseOwner] = {}
 _application_locks: dict[str, asyncio.Lock] = {}
 _activation_locks: dict[str, asyncio.Lock] = {}
 _terminal_callback: Callable[[dict[str, Any]], Any] | None = None
-
-
-def _encoded(value: dict[str, Any]) -> str:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        sort_keys=True,
-    )
-
-
-def _decoded(value: str) -> dict[str, Any]:
-    result = json.loads(value)
-    if not isinstance(result, dict):
-        raise HostAccessSupervisorError("host-access owner snapshot is invalid")
-    return result
-
-
-def _as_utc(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _owner_public(owner: _LeaseOwner) -> dict[str, Any]:
@@ -411,27 +392,6 @@ async def _run_terminal_cleanup(lease: dict[str, Any]) -> None:
         raise
 
 
-def _application_payload(lease: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "lease_id": lease["id"],
-        "application_hash": lease["application_hash"],
-        "root_thread_id": lease["root_thread_id"],
-        "purpose": lease["purpose"],
-        "plan": lease["plan"],
-        "duration_seconds": lease["requested_duration_seconds"],
-        "expected_resources": lease["expected_resources"],
-        "persistent_effects": lease["persistent_effects"],
-        "rollback_plan": lease["rollback_plan"],
-        "forbidden_effects": lease["forbidden_effects"],
-        "requesting_project_id": lease["requesting_project_id"],
-        "repo_policy_snapshot": lease["repo_policy_snapshot"],
-        "repo_policy_hash": lease["repo_policy_hash"],
-        "requested_policy_exceptions": lease[
-            "requested_policy_exceptions"
-        ],
-    }
-
-
 async def _repo_policy_is_current(lease: dict[str, Any]) -> bool:
     """Compare one stored application snapshot with current project policy."""
 
@@ -520,42 +480,6 @@ def _missing_policy_exception_error(
     return None
 
 
-def _reviewer_binary(target) -> str | None:
-    if target.harness == "native":
-        return None
-    from connections.models import get_connection
-
-    connection = get_connection(target.harness) or {}
-    configured = (connection.get("config") or {}).get("binary")
-    if configured and str(configured).strip():
-        return str(configured).strip()
-    return "claude" if target.harness == "claude-code" else "codex"
-
-
-async def _invoke_application_review(target, payload, *, auto_approve: bool):
-    from host_access.reviewer import review_application
-
-    return await review_application(
-        target,
-        payload,
-        auto_approve=auto_approve,
-        binary=_reviewer_binary(target),
-        usage_thread_id=payload.get("root_thread_id"),
-    )
-
-
-async def _invoke_action_review(target, application, action):
-    from host_access.reviewer import review_action
-
-    return await review_action(
-        target,
-        application,
-        action,
-        binary=_reviewer_binary(target),
-        usage_thread_id=application.get("root_thread_id"),
-    )
-
-
 async def _reviewer_target_or_unavailable(
     reviewer_model: str | None,
     requester_thread_id: str | None,
@@ -588,92 +512,42 @@ async def _action_review_or_unavailable(target, application, action):
 
 
 async def _deliver_activation_wake(lease: dict[str, Any]) -> bool:
-    from events.delivery import deliver_to_thread
+    """Queue the wake for the requesting chat like any other, then drive that chat.
 
-    return await deliver_to_thread(
-        lease["root_thread_id"],
-        "host_access.activated",
-        "Reviewed temporary host access is active.",
-        {"lease_id": lease["id"]},
-    )
-
-
-# One best-effort courtesy retry of the activation wake. The requesting thread
-# is usually still mid-turn when its lease activates (thread-input delivery is
-# rejected with "turn already active"), so the retry waits long enough for a
-# short turn to end. Wake delivery never gates lease liveness.
-_ACTIVATION_WAKE_RETRY_DELAY_SECONDS = 30.0
-
-
-def _schedule_activation_wake_retry(owner: _LeaseOwner) -> None:
-    """Schedule the single bounded retry of a failed activation wake."""
-    if owner.wake_retry_task is not None:
-        return
-    owner.wake_retry_task = asyncio.create_task(
-        _retry_activation_wake(owner),
-        name=f"host-access-wake-retry:{owner.lease_id}",
-    )
-
-
-async def _retry_activation_wake(owner: _LeaseOwner) -> None:
-    """Retry the activation wake once, then give up on notifying.
-
-    The wake is a courtesy notification: its failure never changes lease
-    state. ``activation_wake_delivered_at`` stays NULL — the truthful durable
-    record of non-delivery — unless a wake actually reaches the thread, so a
-    receipt is never fabricated. Errors here must never propagate.
+    The wake is a courtesy: failing to queue it never changes the lease.
     """
+    from events.delivery import enqueue_event_wake
+    from infra.thread_execution import drive_thread
+
+    lease_id, thread_id = lease["id"], lease["root_thread_id"]
     try:
-        await asyncio.sleep(_ACTIVATION_WAKE_RETRY_DELAY_SECONDS)
-        revision = owner.active_revision
-        if (
-            _owners.get(owner.lease_id) is not owner
-            or not _owner_is_active(owner)
-            or revision is None
-        ):
-            return
-        if not await _deliver_activation_wake(_owner_public(owner)):
-            logger.error(
-                "host-access activation wake for lease {} failed again on its "
-                "single retry (delivery failure reason on the preceding "
-                "event-routing error line); giving up on the notification — "
-                "the lease remains active and armed, and the holder discovers "
-                "it by polling or on its next action",
-                owner.lease_id,
+        await run_in_db(
+            lambda: enqueue_event_wake(
+                thread_id,
+                "host_access.activated",
+                "Reviewed temporary host access is active.",
+                {"lease_id": lease_id},
+                message_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"host_access.activated:{lease_id}")),
             )
-            return
-        try:
-            current = await run_in_db(
-                lambda: record_activation_wake_delivery(
-                    owner.lease_id,
-                    expected_revision=revision,
-                    application_hash=owner.application_hash,
-                )
-            )
-        except (LeaseConflictError, LeaseNotFoundError) as exc:
-            logger.warning(
-                "host-access activation wake retry for lease {} was delivered "
-                "but the lease changed concurrently ({}); the wake receipt "
-                "stays absent",
-                owner.lease_id,
-                exc,
-            )
-            return
-        if _owners.get(owner.lease_id) is owner:
-            owner.public_lease_json = _encoded(current)
-        _notify_changed(current)
-        logger.info(
-            "host-access activation wake for lease {} was delivered on retry",
-            owner.lease_id,
         )
-    except asyncio.CancelledError:
-        raise
     except Exception:
         logger.exception(
-            "host-access activation wake retry for lease {} failed "
-            "unexpectedly; the lease is unaffected",
-            owner.lease_id,
+            "host-access activation wake for lease {} (root thread {}) could not be "
+            "queued; the lease stays active and armed",
+            lease_id,
+            thread_id,
         )
+        return False
+    try:
+        await drive_thread(thread_id)
+    except Exception:
+        logger.exception(
+            "host-access activation wake for lease {} is queued, but its chat {} could "
+            "not be driven now",
+            lease_id,
+            thread_id,
+        )
+    return True
 
 
 async def _current(lease_id: str) -> dict[str, Any]:
@@ -810,7 +684,6 @@ def _claim_owner_terminalization(
         owner.graceful = True
         owner.stopping = True
         owner.permits.clear()
-        _cancel_wake_retry(owner)
         owner_task = owner.task
         current_task = asyncio.current_task()
         if (
@@ -987,13 +860,6 @@ def _arm_owner(owner: _LeaseOwner, lease: dict[str, Any]) -> None:
     owner.activated.set()
 
 
-def _cancel_wake_retry(owner: _LeaseOwner) -> None:
-    """Drop a pending courtesy wake retry when its owner is fenced."""
-    retry_task = owner.wake_retry_task
-    if retry_task is not None and not retry_task.done():
-        retry_task.cancel()
-
-
 async def _stop_owner(lease_id: str, *, graceful: bool) -> None:
     owner = _owners.get(lease_id)
     if owner is None or owner.task is None:
@@ -1001,7 +867,6 @@ async def _stop_owner(lease_id: str, *, graceful: bool) -> None:
     owner.graceful = graceful
     owner.stopping = True
     owner.permits.clear()
-    _cancel_wake_retry(owner)
     if _owners.get(lease_id) is owner:
         _owners.pop(lease_id, None)
     if not owner.task.done():
@@ -1028,7 +893,7 @@ async def request_reviewed_lease(
             try:
                 review_auto_approve = (
                     await run_in_db(get_host_access_auto_approve)
-                    and not lease["requested_policy_exceptions"]
+                    and not (lease["requested_policy_exceptions"] or lease["saved_items"])
                 )
                 target = await reviewer_target.resolve_reviewer_target(requester_thread_id=thread_id)
                 review = await _invoke_application_review(
@@ -1104,6 +969,12 @@ async def request_reviewed_lease(
     finally:
         if _application_locks.get(lease["id"]) is lock:
             _application_locks.pop(lease["id"], None)
+
+
+async def _activation_failed(lease_id: str, exc: Exception) -> dict[str, Any]:
+    reason = lease_failure_reason(exc, review_recorded=True)
+    logger.error("host-access activation failed for lease {}: {} ({})", lease_id, reason, type(exc).__name__)
+    return await _safe_block(lease_id, reason)
 
 
 async def approve_and_activate(
@@ -1188,7 +1059,7 @@ async def approve_and_activate(
                 return approved
             try:
                 binding = reviewer_target.reviewer_binding(approved)
-                target = await reviewer_target.resolve_bound_reviewer_target(
+                await reviewer_target.resolve_bound_reviewer_target(
                     approved["reviewer_model"],
                     binding,
                     approved["root_thread_id"],
@@ -1226,27 +1097,12 @@ async def approve_and_activate(
                     )
                 _notify_changed(active)
                 if reviewer_approved:
-                    # The tool result is the in-band activation signal. Sending
-                    # a wake while its request turn is active always fails and
-                    # would schedule a redundant turn after the agent proceeds.
+                    # The tool result is the in-band activation signal. A wake
+                    # would start a redundant turn after the agent proceeds.
                     return active
                 if not await _deliver_activation_wake(active):
-                    # The wake is a courtesy notification; its failure is not
-                    # a lease fault. The armed lease stays active, the missing
-                    # receipt (activation_wake_delivered_at NULL) durably
-                    # records the non-delivery, and one bounded retry runs in
-                    # the background.
-                    logger.error(
-                        "host-access activation wake for lease {} (root "
-                        "session {}) was not delivered (delivery failure "
-                        "reason on the preceding event-routing error line); "
-                        "the lease stays active and armed; retrying the wake "
-                        "once in {}s",
-                        lease_id,
-                        active["root_thread_id"],
-                        _ACTIVATION_WAKE_RETRY_DELAY_SECONDS,
-                    )
-                    _schedule_activation_wake_retry(owner)
+                    # The missing receipt (activation_wake_delivered_at NULL)
+                    # durably records that no wake was queued.
                     return active
                 current = await run_in_db(
                     lambda: record_activation_wake_delivery(
@@ -1266,8 +1122,8 @@ async def approve_and_activate(
             except asyncio.CancelledError:
                 await _safe_block(lease_id, "activation_interrupted")
                 raise
-            except Exception:
-                return await _safe_block(lease_id, "activation_failed")
+            except Exception as exc:
+                return await _activation_failed(lease_id, exc)
     finally:
         if _activation_locks.get(lease_id) is lock:
             _activation_locks.pop(lease_id, None)
@@ -1280,7 +1136,7 @@ async def release_requested_lease(thread_id: str) -> dict[str, Any] | None:
     supported way for a holder whose scope has changed to end the current
     lease and apply for a new, differently scoped one.
     """
-    lease = await run_in_db(lambda: get_open_lease_for_session(thread_id))
+    lease = await run_in_db(lambda: get_open_lease_for_thread(thread_id))
     if lease is None:
         return None
     owner = _owners.get(lease["id"])
@@ -1408,7 +1264,7 @@ async def review_host_action(
             action = {
                 "lease_id": lease_id,
                 "lease_revision": owner.active_revision,
-                "session_id": thread_id,
+                "thread_id": thread_id,
                 "lineage": list(lineage),
                 "remaining_seconds": remaining,
                 "tool_name": tool_name,

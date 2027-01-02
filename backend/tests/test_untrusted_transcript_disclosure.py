@@ -124,10 +124,12 @@ async def test_api_status_and_messages_keep_person_view(deleg_db, monkeypatch):
     import api.delegation as delegation_api
     import api.thread_messages as messages_api
 
-    session = lambda _token: {"id": "u-test", "token_kind": "session"}
+    async def session(_token):
+        return {"id": "u-test", "token_kind": "session"}
+
     with monkeypatch.context() as patch:
-        patch.setattr(delegation_api, "authenticate", session)
-        patch.setattr(messages_api, "authenticate", session)
+        patch.setattr(delegation_api, "authenticate_async", session)
+        patch.setattr(messages_api, "authenticate_async", session)
         status = await thread_status("isolated", token="person", messages=5)
         page = await get_messages("isolated", token="person")
         assert CANARY in json.dumps(status["recent_messages"])

@@ -39,17 +39,16 @@ async def test_models_endpoint_answers_while_the_stale_check_is_still_running(
     monkeypatch, blocked_checks,
 ):
     import api.models as api_models
-    import llm.capabilities as capabilities
     import llm.model_status as model_status
 
     started, release = blocked_checks
     monkeypatch.setattr(model_status, "get_model_status_rows", lambda: [{"id": "row"}])
-    monkeypatch.setattr(capabilities, "get_active_local_threads", lambda _active: [])
+    monkeypatch.setattr(api_models, "running_local_threads", lambda: 0)
 
     result = await asyncio.wait_for(api_models.list_models(), timeout=1.0)
     await asyncio.sleep(0)
 
-    assert result == {"models": [{"id": "row"}], "active_local_threads": 0}
+    assert result == {"models": [{"id": "row"}], "active_local_threads": 0, "local_server_load": {}}
     assert sorted(started) == sorted(harness_models._ADAPTERS)
     assert all(not task.done() for task in harness_models._CHECK_TASKS.values())
     release.set()

@@ -13,6 +13,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 
 from infra import state
+from infra.background_tasks import track_background_task
 from infra.database import get_db
 from infra.db_async import run_in_db
 from infra.send_service import send_thread_input
@@ -23,10 +24,7 @@ from ws.message_dispatch import (
     handle_codex_main_message as _dispatch_codex_main_message,
     handle_message as _dispatch_message,
 )
-from ws.ingress import (
-    background_tasks as _background_tasks,
-    process_messages as _process_messages,
-)
+from ws.ingress import process_messages as _process_messages
 from ws.thread_control import (
     authenticate_ws as _authenticate_impl,
     cleanup_ws as _cleanup_ws_impl,
@@ -67,16 +65,21 @@ async def _receive_frames(
             if msg_type == comment_turn.FRAME_TYPE:
                 schedule_frame(ws, user, data, comment_turn.handle_frame)
                 continue
+            if msg_type == "ping":
+                # A returning page asks whether its socket still carries frames:
+                # answer with the heartbeat's own frame, behind anything queued.
+                await state.send_to_client(ws, {"type": "ping"})
+                continue
             if msg_type == "stop":
                 expected_turn_id = (
                     data["turn_id"] if "turn_id" in data else _MISSING_TURN_ID
                 )
                 _handle_stop(user, data.get("thread_id"), expected_turn_id, ws=ws)
                 continue
-            if msg_type == "subscribe_session":
+            if msg_type == "subscribe_thread":
                 await _handle_subscribe(ws, user, data.get("thread_id", ""))
                 continue
-            if msg_type == "unsubscribe_session":
+            if msg_type == "unsubscribe_thread":
                 _handle_unsubscribe(ws, data.get("thread_id", ""))
                 continue
             if msg_type == "presence":
@@ -88,14 +91,12 @@ async def _receive_frames(
                     data.get("attachments") or [], data.get("edited", False),
                     data.get("input_id"), data.get("delivery_intent"),
                     data.get("viewing_document"), data.get("reply_context")))
-                _background_tasks.add(task)
-                task.add_done_callback(_background_tasks.discard)
+                track_background_task(task)
                 continue
             if msg_type == "subagent_stop":
                 task = asyncio.create_task(_handle_subagent_stop(
                     ws, user, data.get("thread_id", ""), data.get("turn_id")))
-                _background_tasks.add(task)
-                task.add_done_callback(_background_tasks.discard)
+                track_background_task(task)
                 continue
             await message_queue.put(data)
     except WebSocketDisconnect:
@@ -160,10 +161,9 @@ def _handle_stop(
 ) -> None:
     """Route an exact Stop, resolving a missed client identity when needed.
 
-    Known IDs snapshot runtime handles synchronously. An omitted ID first
-    resolves exactly one current durable Turn, then takes the same snapshot.
-    ``_do_stop`` keeps the exact-ID and object-identity guards, so a successor
-    that appears during either path is never cancelled by a stale Stop.
+    An omitted ID first resolves exactly one current durable Turn. ``_do_stop``
+    asks each runtime for that Turn by ID, so a successor that appears during
+    either path is never cancelled by a stale Stop.
     """
     if not sid:
         return
@@ -172,16 +172,13 @@ def _handle_stop(
         action = _resolve_and_do_stop(user, sid)
     elif isinstance(expected_turn_id, str) and expected_turn_id:
         requested_turn_id = expected_turn_id
-        turn_event = state._active_turns.get(sid)
-        llm_task = state._active_llm_tasks.get(sid)
-        action = _do_stop(user, sid, turn_event, llm_task, expected_turn_id)
+        action = _do_stop(user, sid, expected_turn_id)
     else:
         action = _immediate_stop_receipt(sid)
     task = asyncio.create_task(
         _send_stop_receipt(ws, sid, action, requested_turn_id)
     )
-    _background_tasks.add(task)
-    task.add_done_callback(_background_tasks.discard)
+    track_background_task(task)
 
 
 async def _resolve_and_do_stop(user: dict, sid: str) -> StopReceipt:
@@ -189,26 +186,19 @@ async def _resolve_and_do_stop(user: dict, sid: str) -> StopReceipt:
     expected_turn_id = await _resolve_active_turn_id(user, sid)
     if expected_turn_id is None:
         return StopReceipt(sid, "no_active_turn")
-    turn_event = state._active_turns.get(sid)
-    llm_task = state._active_llm_tasks.get(sid)
-    return await _do_stop(user, sid, turn_event, llm_task, expected_turn_id)
+    return await _do_stop(user, sid, expected_turn_id)
 
 
 async def _do_stop(
     user: dict,
     sid: str,
-    turn_event: "asyncio.Event | None",
-    llm_task: "asyncio.Task | None",
     expected_turn_id: str,
 ) -> StopReceipt:
-    """Stop the captured Native owner, then live CC and Codex owners.
+    """Stop the Native owner of one exact Turn, then its live CC and Codex owners.
 
-    ``turn_event`` and ``llm_task`` are captured before entering this function.
-    After the ownership check, each handle is cancelled only if it is still the
-    live object at ``state._active_turns[sid]`` / ``state._active_llm_tasks[sid]`` — a new
-    turn that registered while the ownership check was in flight will have
-    replaced the slot with a new object, so the identity check fails and the
-    new turn is left running.
+    Each owner is looked up after the ownership check and only when it is bound
+    to ``expected_turn_id``: a Turn that bound its runtime during that check is
+    stopped, and a newer Turn is left running.
 
     Native cancellation runs first so it is never delayed by harness-stop
     serialization. Exact foreground process cleanup follows the signal, then
@@ -216,7 +206,7 @@ async def _do_stop(
     and re-raised only after all applicable owners have been attempted.
     """
     return await _do_stop_impl(
-        user, sid, turn_event, llm_task, expected_turn_id,
+        user, sid, expected_turn_id,
         owns_thread_fn=_owns_thread,
         log=logger,
     )
@@ -279,15 +269,13 @@ async def _handle_message(
         get_thread_for_user_fn=get_thread_for_user,
         touch_thread_fn=touch_thread,
         send_thread_input_fn=send_thread_input,
-        handle_cc_main_message_fn=_handle_cc_main_message,
-        handle_codex_main_message_fn=_handle_codex_main_message,
         admission_complete=admission_complete,
     )
 
 
 async def _handle_cc_main_message(
     ws: WebSocket,
-    session,
+    thread_row,
     thread_id: str,
     content: str,
     attachments: list,
@@ -303,7 +291,7 @@ async def _handle_cc_main_message(
 ) -> None:
     await _dispatch_cc_main_message(
         ws,
-        session,
+        thread_row,
         thread_id,
         content,
         attachments,
@@ -321,7 +309,7 @@ async def _handle_cc_main_message(
 
 async def _handle_codex_main_message(
     ws: WebSocket,
-    session,
+    thread_row,
     thread_id: str,
     content: str,
     *,
@@ -335,7 +323,7 @@ async def _handle_codex_main_message(
 ) -> None:
     await _dispatch_codex_main_message(
         ws,
-        session,
+        thread_row,
         thread_id,
         content,
         msg_id=msg_id,
@@ -368,17 +356,17 @@ async def _handle_subscribe(ws: WebSocket, user: dict, thread_id: str) -> None:
 
 
 def _handle_unsubscribe(ws: WebSocket, thread_id: str) -> None:
-    """Remove this ws from the session's subscriber list. Idempotent."""
+    """Remove this ws from the thread's subscriber list. Idempotent."""
     _handle_unsubscribe_impl(ws, thread_id)
 
 
 async def _owned_thread(user: dict, thread_id: str):
-    """Return the owned session row, or None when missing/unauthorized."""
+    """Return the owned thread row, or None when missing/unauthorized."""
     return await _owned_thread_impl(user, thread_id)
 
 
 async def _owns_thread(user: dict, thread_id: str) -> bool:
-    """True if the user owns the session (incl. delegated child sessions)."""
+    """True if the user owns the thread (incl. delegated child threads)."""
     return await _owned_thread(user, thread_id) is not None
 
 

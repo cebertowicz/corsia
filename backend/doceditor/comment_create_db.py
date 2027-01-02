@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from doceditor import comments, comment_recipients, diagram_pins, doc_images, feedback_batch_core, feedback_batches, image_regions, live_events, review_feedback, review_lifecycle, writer_line
+from doceditor import comments, comment_recipients, comment_snapshots, diagram_pins, doc_images, feedback_batch_core, feedback_batches, image_regions, live_events, review_feedback, review_lifecycle, writer_line
 from doceditor.comment_action_errors import CommentSelectionChanged, diagram_changed, not_active_message
-from doceditor.comment_creation import Anchor, CreateReceipt
+from doceditor.comment_creation import Anchor, CreateReceipt, kept_anchor, kept_sides
 from doceditor.comments import CommentAccessDenied, CommentTargetMoved  # storage raises the first too, for a reply's parent
+from doceditor.comment_visibility import as_shown
 from doceditor.doc_text import read_doc_text
 from doceditor.quote_anchor import anchor_context, resolve_quote
 from doceditor.suggestion_overlap import check_agent_suggestion_fits
@@ -35,6 +36,10 @@ class CommentInput:
     end: int | None = None
     browser: bool = False
     live_capture: bool = False
+    # The 32-character sides a person's kept draft holds of its passage; with both, a post with no capture held is
+    # placed where its quote still has exactly those sides (`kept_place`), or refused.
+    kept_prefix: str | None = None
+    kept_suffix: str | None = None
     registration: dict | None = None
     submit: bool = False
     review_request_id: str | None = None
@@ -49,29 +54,42 @@ class CommentInput:
     # An agent's ask for the person on this comment, who is the account in user_id; only agent paths set it.
     tag_person: bool = False
     viewing_thread_id: str | None = None
+    # The model a side or review run names for itself (``comment_visibility.run_reader``).
+    reader: dict | None = None
 
 
 def _anchor(request: CommentInput, anchor: Anchor | None, duplicate: dict | None) -> tuple:
     if duplicate is not None:
         return (duplicate["anchor_text"], duplicate["from_off"], duplicate["to_off"],
-                duplicate["anchor_prefix"], duplicate["anchor_suffix"])
+                duplicate["anchor_prefix"], duplicate["anchor_suffix"], None, None)
     if anchor is not None:
-        return anchor.quote, anchor.start, anchor.end, anchor.prefix, anchor.suffix
+        return anchor.quote, anchor.start, anchor.end, anchor.prefix, anchor.suffix, anchor.text, None
+    if kept_sides(request):
+        # Sent again from a kept draft: no capture is held, so its quote is found by its sides in the file.
+        try:
+            text = read_doc_text(request.path)
+        except (OSError, ValueError):
+            return request.quote, request.start, request.end, None, None, None, 'read_error'
+        placed = kept_anchor(text, request)
+        return placed.quote, placed.start, placed.end, placed.prefix, placed.suffix, placed.text, None
     if request.live_capture:
         raise CommentSelectionChanged("The live document closed. Reopen it; your draft is kept.")
     if request.parent_id or request.review or not request.quote:
-        return request.quote, request.start, request.end, None, None
+        return request.quote, request.start, request.end, None, None, None, None
     if request.browser:
         try:
-            context = anchor_context(read_doc_text(request.path), request.start, request.end, request.quote)
+            text = read_doc_text(request.path)
+            reason = comment_snapshots.invalid_reason(text, request.start, request.end, request.quote)
         except (OSError, ValueError):
-            context = None
-        return request.quote, request.start, request.end, *(context or (None, None))
+            text, reason = None, 'read_error'
+        if reason:
+            return request.quote, request.start, request.end, None, None, None, reason
+        return request.quote, request.start, request.end, *anchor_context(text, request.start, request.end, request.quote), text, None
     text = read_doc_text(request.path)
     start, end = resolve_quote(text, request.quote, request.near)
     if request.region is not None:
-        return doc_images.widen_to_image(text, start, end)
-    return request.quote, start, end, *(anchor_context(text, start, end, request.quote) or (None, None))
+        return *doc_images.widen_to_image(text, start, end), text, None
+    return request.quote, start, end, *(anchor_context(text, start, end, request.quote) or (None, None)), text, None
 
 
 def _image(db, request: CommentInput, quote: str | None, start: int | None) -> tuple[str | None, str]:
@@ -122,6 +140,38 @@ def _refuse_retired_target(request: CommentInput, connection) -> None:
         raise CommentTargetMoved(not_active_message(request.artifact_id))  # the reason an agent's tool shows
 
 
+def _merge_fork_feedback(connection, request: CommentInput, artifact_id: str | None, feedback: dict) -> None:
+    """Fold a submitted review fork's feedback into this comment's receipt.
+
+    A comment that submits the fork is what wakes its owners, so the wake-ups and the
+    still-undelivered batches it caused are reported once, on this receipt.
+    """
+    if request.review_request_id is None or not request.submit:
+        return
+    woken, undelivered = review_feedback.submit_fork_feedback(
+        connection, request.review_request_id, request.author_thread_id, artifact_id,
+    )
+    feedback["woken"].extend(woken)
+    known = {batch["id"] for batch in feedback["undelivered_batches"]}
+    feedback["undelivered_batches"].extend(
+        batch for batch in undelivered if batch["id"] not in known
+    )
+
+
+def _default_owner_first(request: CommentInput, db) -> None:
+    """Give a file the registry has never seen the owner its rule names, before the commenter registers it.
+
+    The commenter then joins the file as a subscriber instead of owning a file it only commented on.
+    This reads a standards file's workflow from disk, so the caller runs it before its write opens.
+    """
+    if request.registration is None:
+        return
+    from infra import config
+    from registry.instruction_owners import ensure_owner
+
+    ensure_owner(request.registration["path"], workspace=config.WORKSPACE, db=db)
+
+
 def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, receipt: CreateReceipt):
     """The commit receipt belongs to the outer transaction that creates row and feedback."""
     db = get_db()
@@ -131,7 +181,7 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
             if artifact is None or not may_access_artifact(artifact['parent_thread_id'], request.user_id, db=db):
                 raise CommentAccessDenied('Artifact not found')
         duplicate = comments.get_comment(identifier, db=db)
-        quote, start, end, prefix, suffix = _anchor(request, anchor, duplicate)
+        quote, start, end, prefix, suffix, source_text, invalid = _anchor(request, anchor, duplicate)
         image_src = image_rev = None
         if request.region is not None and duplicate is None:
             image_src, image_rev = _image(db, request, quote, start)
@@ -141,7 +191,9 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
                 and duplicate is None and artifact_id is not None):
             # Creates of one live document are already serialized by its comment mutex.
             check_agent_suggestion_fits(db, artifact_id, request.path, start, end,
-                                        insert_after=request.insert_after)
+                                        insert_after=request.insert_after, agent_id=request.author_thread_id,
+                                        reader=request.reader)
+        _default_owner_first(request, db)
         with write_transaction(db, scope="create_document_comment") as connection:
             receipt.bind(connection)
             _refuse_retired_target(request, connection)
@@ -163,7 +215,13 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
                 tagged_user_id=request.user_id if request.tag_person else None, client_id=identifier,
                 region=request.region, image_rev=image_rev, image_src=image_src, db=connection,
             )
+            if not created and request.author_kind == "agent":
+                # The id was already used: the answer is that stored comment, so it is one the agent is shown.
+                as_shown(connection, row, request.author_thread_id, reader=request.reader, words=True)
             if created:
+                # The anchor and the text it was measured against are written in this one
+                # transaction; this is the path that knows both.
+                comment_snapshots.attach_on_create(connection, str(row["id"]), source_text, invalid)
                 _record_tags(connection, request, row)
             if row["parent_id"]:
                 # An agent reply made holding the thread's writer turn settles its saved row in this write.
@@ -187,15 +245,7 @@ def create_in_db(request: CommentInput, anchor: Anchor | None, identifier: str, 
                 delivery_policy=delivery_policy,
             )
             feedback["delivery_policy"] = delivery_policy
-            if request.review_request_id is not None and request.submit:
-                _pending, woken, undelivered = review_feedback.submit_fork_feedback(
-                    connection, request.review_request_id, request.author_thread_id, artifact_id,
-                )
-                feedback["woken"].extend(woken)
-                known = {batch["id"] for batch in feedback["undelivered_batches"]}
-                feedback["undelivered_batches"].extend(
-                    batch for batch in undelivered if batch["id"] not in known
-                )
+            _merge_fork_feedback(connection, request, artifact_id, feedback)
         return row, registered, feedback, created
     except BaseException:
         receipt.failed(identifier, db, artifact_id=request.artifact_id, author=request.author)

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Button, Field, IconButton, Modal } from '$lib/components/ui';
+	import { OMLX_KEY_HINT, OMLX_KEY_LABEL, OMLX_KEY_PLACEHOLDER } from './omlxKeyCopy';
 	import { providers, type ProviderEntry } from '$lib/stores/providers';
 	import { addNetworkServer, parseModelIds } from '$lib/stores/networkServers';
 	import { loadHostGroups } from '$lib/stores/providersV7';
@@ -18,6 +19,7 @@
 	// On a server that is not macOS, any Mac running oMLX is "a Mac", never "another" one.
 	$effect(() => watchLocalStatus());
 	const otherMac = $derived($neverLocalHost ? 'a Mac' : 'another Mac');
+	const heading = $derived(mode === 'menu' ? 'Add provider' : mode === 'remote' ? `oMLX on ${otherMac}` : 'Other provider by address');
 
 	const cloudUnconfigured = $derived(($providers).filter(p => p.type === 'cloud' && !p.has_key));
 
@@ -26,6 +28,7 @@
 	let remoteHost = $state('');
 	let remotePort = $state('');
 	let remoteName = $state('');
+	let remoteKey = $state('');
 	let endpointUrl = $state('');
 	let endpointDialect = $state<'openai' | 'anthropic'>('openai');
 	let endpointKey = $state('');
@@ -42,7 +45,9 @@
 		const port = remotePort.trim() ? parseInt(remotePort.trim(), 10) : defaultPort;
 		const name = remoteName.trim() || host;
 		busy = true;
-		const r = await addNetworkServer(name, host, port);
+		// The key is optional: a keyless server is added exactly as before.
+		const entered = remoteKey.trim();
+		const r = await addNetworkServer(name, host, port, entered ? { api_key: entered } : undefined);
 		busy = false;
 		if (!r.ok) {
 			actionError = r.message ?? `Couldn’t reach ${host}. Check the address and that the server is running.`;
@@ -89,7 +94,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<Modal size="sm" closeOnEscape={mode === 'menu'} onClose={onClose}>
+<Modal size="sm" ariaLabel={heading} closeOnEscape={mode === 'menu'} onClose={onClose}>
 	{#snippet head()}
 		<header class="head">
 			<div class="title">
@@ -98,7 +103,7 @@
 						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
 					</IconButton>
 				{/if}
-				<span>{mode === 'menu' ? 'Add provider' : mode === 'remote' ? `oMLX on ${otherMac}` : 'Other provider by address'}</span>
+				<span>{heading}</span>
 			</div>
 			<IconButton ariaLabel="Close" onclick={onClose}>
 				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6 18 18M18 6 6 18"/></svg>
@@ -197,6 +202,9 @@
 		</Field>
 		<Field label="Port" hint="leave empty for default ({defaultPort})">
 			<input placeholder={`${defaultPort}`} bind:value={remotePort} />
+		</Field>
+		<Field label={OMLX_KEY_LABEL} labelFor="omlx-remote-key" hint={OMLX_KEY_HINT}>
+			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder={OMLX_KEY_PLACEHOLDER} bind:value={remoteKey} />
 		</Field>
 		<Field label="Name">
 			<input placeholder="(optional — uses the address)" bind:value={remoteName} />

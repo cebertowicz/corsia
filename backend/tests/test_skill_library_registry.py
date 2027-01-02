@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.mark.asyncio
@@ -20,7 +20,7 @@ async def test_discard_confirmation_round_trips_through_the_tool_registry(isolat
     (folder / "SKILL.md").write_bytes(b"edited by the adopter")
     confirmed: list[bool] = []
 
-    def fake_execute(action, thread_id, thread, query, name, discard, digest=None):
+    def fake_execute(action, thread_id, thread, query, name, discard, digest=None, scope=None):
         refusal = skill_library._discard_confirmation("owner", "pdf", folder, ["SKILL.md"], True, digest)
         if discard and not refusal:
             confirmed.append(True)
@@ -30,7 +30,7 @@ async def test_discard_confirmation_round_trips_through_the_tool_registry(isolat
     monkeypatch.setattr(skill_library, "_execute", fake_execute)
     registry = ToolRegistry()
     registry.register(skill_library.SkillLibraryTool())
-    bound = state._current_thread_id.set(mk_session("library-discard-owner"))
+    bound = state._current_thread_id.set(mk_thread("library-discard-owner"))
     try:
         first = json.loads(await registry.execute("skill_library", {"action": "update", "name": "pdf"}))
         assert first["error"] == "discard_confirmation_required"

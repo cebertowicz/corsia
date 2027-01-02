@@ -64,7 +64,7 @@ def _launch_argv(server_id: str, monkeypatch) -> tuple[dict, list[str]]:
     async def healthy(*_args, **_kwargs):
         return "healthy"
 
-    def spawn(observed_argv, _log_path):
+    def spawn(observed_argv, _log_path, _key):
         argv.extend(observed_argv)
         return Spawned()
 

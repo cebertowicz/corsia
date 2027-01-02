@@ -94,13 +94,12 @@ def test_native_answers_twice_with_real_app_inside_network_guard(tmp_path):
 
 async def _two_native_turns(backend):
     client = matrix_runner.BackendClient(backend)
-    thread_id = await client.create_session("guarded native two-turn qualification")
+    thread_id = await client.create_thread("guarded native two-turn qualification")
     for expected in ("FIRST_GUARDED_ANSWER", "SECOND_GUARDED_ANSWER"):
         await client.seed_replies([{"content": expected, "finish_reason": "stop"}])
         async with matrix_runner.TurnDriver(backend) as driver:
             await driver.subscribe(thread_id)
-            await driver.send(thread_id, expected)
-            frames = await driver.collect(thread_id, until=("turn_complete", "error"), timeout=15)
+            frames = await driver.send_and_collect(thread_id, expected, timeout=15)
         assert expected in matrix_runner.assistant_texts(frames), frames
         assert "turn_complete" in matrix_runner.frame_types(frames), frames
         assert await client.call_count() == 1

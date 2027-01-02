@@ -171,11 +171,11 @@ def ordered_nodes_with_paths(db, plan_id: str) -> list[tuple[object, tuple[str, 
 
 #: The open nodes and their ancestors in plan order, each with the two facts
 #: a reader cannot get from the open rows alone: whether the node is itself
-#: open, and whether any child of it is in work (settled children count).
+#: open, and whether it is a parent (``node_states.parent_sql``).
 _OPEN_ORDERED_TAIL_SQL = f"""SELECT node.*, ordered.ancestor_path,
            ordered.stranded,
            ({node_states.open_sql("node")}) AS is_open,
-           ({node_states.has_child_in_work_sql("node")}) AS has_child_in_work
+           ({node_states.parent_sql("node")}) AS is_parent
     FROM ordered CROSS JOIN plan_nodes AS node ON node.id=ordered.id
     """ + _ORDER_BY_SQL
 
@@ -186,8 +186,9 @@ def open_nodes_with_paths(db, plan_id: str) -> list[tuple[Any, tuple[str, ...]]]
     The read costs the open work, never the settled history: an open node is
     never under a retired one (``node_states.retired``), so climbing from the
     open nodes reaches every ancestor they need. Each row carries
-    ``has_child_in_work`` from ``node_states.has_child_in_work_sql``, so a
-    parent whose children all settled is still a parent. A node under a
+    ``is_parent`` from ``node_states.parent_sql``, so a plain
+    parent whose children all settled is still a parent, and a workflow step
+    whose children all settled is a leaf again. A node under a
     retired ancestor is out of the work and is not returned.
     """
     rows = fetch_all(db, _open_cte(db) + _OPEN_ORDERED_TAIL_SQL, (plan_id, plan_id))
@@ -203,6 +204,22 @@ def open_nodes_with_paths(db, plan_id: str) -> list[tuple[Any, tuple[str, ...]]]
             for ancestor in paths[str(row["id"])]
         )
     ]
+
+
+def open_position(db, sibling, *, after: bool) -> int:
+    """The position just before or just after ``sibling`` among its parent's open children.
+
+    A stored key is not a position: settled siblings keep their keys and open ones are
+    not renumbered, so the two part once a sibling above has settled. A caller placing a
+    node beside another passes this as ``order_key``. ``sibling`` need not be open, but a
+    node placed before one that is not still sorts after it: creation shifts open rows only.
+    """
+    return int(db.execute(
+        "SELECT COUNT(*) FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {aggregates.open_siblings_sql(db)} "
+        f"AND (order_key,id) {'<=' if after else '<'} (?,?)",
+        (sibling["plan_id"], sibling["parent_id"], sibling["order_key"], sibling["id"]),
+    ).fetchone()[0])
 
 
 def ordered_nodes(db, plan_id: str) -> list:

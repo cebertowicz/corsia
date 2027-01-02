@@ -13,6 +13,7 @@ from automation.self_restart import record_update_log
 from auth_fixtures import OWNER_TOKEN
 from infra.database import get_db
 from infra.db_async import run_in_db
+from tests.background_tasks_helpers import release_detached_tasks
 
 
 @pytest.fixture(autouse=True)
@@ -109,8 +110,9 @@ async def test_shell_confirmation_resumes_actual_held_input(isolated_db, monkeyp
         )
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "complete"
-        if restart._RESUME_TASKS:
-            await asyncio.gather(*tuple(restart._RESUME_TASKS))
+        release_tasks = release_detached_tasks()
+        if release_tasks:
+            await asyncio.gather(*release_tasks)
         duplicate = await client.post(
             "/api/system/drain/update", params={"to" + "ken": OWNER_TOKEN},
             json={"operation_id": operation_id, "healthy": True},
@@ -142,7 +144,7 @@ def test_interrupted_confirmation_settles_without_holding(
     monkeypatch.setattr("infra.platform_paths.app_bundle_root", lambda: bundle)
     monkeypatch.setattr("infra.build_info.app_version", lambda: running)
     restart_startup.close_out_prior_self_restart()
-    assert restart_startup._complete_restart_operation() == operation_id
+    assert restart_startup._complete_restart_operation() == ((), operation_id)
     row = self_restart.operation_by_id(operation_id)
     assert row["status"] == "failed" and row["failure_code"] == code
     assert not self_restart.restart_holds_new_work()
@@ -435,8 +437,9 @@ async def test_failure_report_releases_before_bundle_rollback(isolated_db, monke
     assert row["status"] == "failed" and row["failure_code"] == "version_unverified"
     assert json.loads(row["failure_detail"])["previous_version"] == "0.4.1"
     assert not self_restart.restart_holds_new_work()
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
 
 
 @pytest.mark.parametrize("running,status,code", [
@@ -463,8 +466,34 @@ async def test_unconfirmed_update_settles_after_timeout(
     assert reason == ("confirmation_timeout" if code is None else "mismatch")
     assert not self_restart.restart_holds_new_work()
     assert not drain.SIGNAL_FILE.exists() and state._drain is None
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
+
+
+async def test_restored_backend_settles_update_after_startup_migration_failure(isolated_db, monkeypatch, tmp_path):
+    from loguru import logger
+    from automation.update_verification import settle_unconfirmed_update
+
+    # The new backend failed before startup reconciliation; the restored one
+    # inherits the pre-bounce restarting phase and adopts the operation.
+    operation_id = await run_in_db(operation_in, "restarting")
+    bundle = tmp_path / "CORSIA.app"
+    bundle.mkdir()
+    monkeypatch.setattr("infra.platform_paths.app_bundle_root", lambda: bundle)
+    monkeypatch.setattr("infra.build_info.app_version", lambda: "0.4.1")
+    monkeypatch.setattr("infra.thread_execution.drive_thread", AsyncMock())
+    await run_in_db(restart_startup.close_out_prior_self_restart)
+    assert (await run_in_db(self_restart.operation_by_id, operation_id))["phase"] == "resuming"
+    assert await run_in_db(restart_startup._complete_restart_operation) == ((), None)
+    row = await run_in_db(self_restart.operation_by_id, operation_id)
+    assert (row["status"], row["phase"], row["failure_code"]) == ("in_flight", "verifying", None)
+    await settle_unconfirmed_update(logger, timeout=0)
+    row = await run_in_db(self_restart.operation_by_id, operation_id)
+    assert (row["status"], row["phase"], row["failure_code"]) == ("failed", None, "rolled_back")
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
 
 
 async def test_shell_confirmation_before_timeout_wins(isolated_db, monkeypatch):
@@ -483,8 +512,9 @@ async def test_shell_confirmation_before_timeout_wins(isolated_db, monkeypatch):
     row = self_restart.operation_by_id(operation_id)
     assert row["status"] == "complete"
     assert "reason" not in json.loads(row["failure_detail"])
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
 
 
 @pytest.mark.parametrize("phase", ["resuming", None])
@@ -504,6 +534,7 @@ async def test_startup_drive_settles_unconfirmed_update_even_when_drive_fails(is
     from loguru import logger
 
     from automation import update_verification
+    from plans import public as plans
 
     operation_id = await run_in_db(operation_in)
     monkeypatch.setattr(update_verification, "UNCONFIRMED_UPDATE_SECONDS", 0)
@@ -516,12 +547,18 @@ async def test_startup_drive_settles_unconfirmed_update_even_when_drive_fails(is
     async def no_harness():
         return None
 
+    async def no_recovery():
+        return None
+
     monkeypatch.setattr(restart_startup, "drive_startup_continuity", broken_drive)
+    # The drive also starts the marker-gated comment-recovery pass; not this test's subject.
+    monkeypatch.setattr(plans, "recover_person_comments", no_recovery)
     with pytest.raises(RuntimeError, match="drive failed"):
         await restart_startup.run_startup_drive(no_harness(), None, (), None, logger)
     assert self_restart.operation_by_id(operation_id)["status"] == "complete"
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
 
 
 async def test_pre_protocol_update_mismatch_never_claims_rollback(isolated_db, monkeypatch):
@@ -599,7 +636,7 @@ async def test_update_verifies_the_build_staging_installed(
 
     stamped: list[str | None] = []
 
-    async def drain(operation_id: str, _mode: str) -> None:
+    async def drain(operation_id: str, _mode: str, *, before_abort: object = None) -> None:
         # The drain is the point of no return: the launch and the swap follow it.
         stamped.append(self_restart.operation_by_id(operation_id)["target_version"])
 
@@ -639,8 +676,9 @@ async def test_update_verifies_the_build_staging_installed(
     row = await confirm_packaged_update(operation_id, healthy=True)
     assert row["status"] == "complete"
     assert row["failure_code"] is None
-    if restart._RESUME_TASKS:
-        await asyncio.gather(*tuple(restart._RESUME_TASKS))
+    release_tasks = release_detached_tasks()
+    if release_tasks:
+        await asyncio.gather(*release_tasks)
 
 
 async def test_update_keeps_the_probed_target_when_nothing_is_staged(
@@ -676,7 +714,7 @@ async def test_update_keeps_the_probed_target_when_nothing_is_staged(
     )
     stamped: list[str | None] = []
 
-    async def drain(operation_id: str, _mode: str) -> None:
+    async def drain(operation_id: str, _mode: str, *, before_abort: object = None) -> None:
         stamped.append(self_restart.operation_by_id(operation_id)["target_version"])
 
     monkeypatch.setattr(settings_restart, "_begin_settings_drain", drain)

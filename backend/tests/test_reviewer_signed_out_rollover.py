@@ -117,7 +117,7 @@ def scope(request):
 
 
 def _switch_on_signed_out(db, provider: str, default, second, *, destination="allowed", selector=None):
-    """Opt-in rollover with the signed-out Default first in the saved order and a ready sibling."""
+    """Opt-in rollover with a signed-out Default and a ready sibling."""
     models = (MODEL[provider],) if selector is None else (MODEL[provider], selector)
     _usable(db, provider, default, *models)
     _usable(db, provider, second, *models)
@@ -184,9 +184,8 @@ def test_a_signed_out_source_still_takes_the_projects_move(scope, monkeypatch):
         assert get_account(default["id"], db=db)["state"] == "signed_out"
 
 
-def test_rollover_off_keeps_the_signed_out_cause_and_builds_no_environment(scope, monkeypatch):
-    """With the switch off nothing moves: the source's own cause stays the visible refusal."""
-    from reviewer.failures import CCUnavailableError
+def test_rollover_off_still_places_unbound_reviewer_on_a_ready_account(scope, monkeypatch):
+    """Rollover off governs existing bindings; fresh detached placement uses a ready account."""
     from reviewer.reviewer_account import resolve_scope_reviewer_account
 
     db, provider, default, second = scope
@@ -195,10 +194,9 @@ def test_rollover_off_keeps_the_signed_out_cause_and_builds_no_environment(scope
     _policy(db, provider, allowlist=[default["id"], second["id"]], default_id=default["id"], switch=False)
     _signed_out(db, default)
 
-    with pytest.raises(CCUnavailableError) as refused:
-        resolve_scope_reviewer_account(_target(provider), PROJECT, db=db)
-    assert refused.value.reason == "account_signed_out"
-    _refuses_build_no_environment(scope, monkeypatch)
+    assert resolve_scope_reviewer_account(_target(provider), PROJECT, db=db) == second['id']
+    with _reviewer_operation(scope, monkeypatch) as env:
+        assert env['CODEX_HOME' if provider == 'codex' else 'CLAUDE_CONFIG_DIR']
 
 
 def test_an_unusable_destination_keeps_the_original_cause(scope, monkeypatch):

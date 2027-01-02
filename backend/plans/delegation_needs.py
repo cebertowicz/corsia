@@ -93,7 +93,7 @@ def answer(parent: str, child: str, step: str, *, mutation_id: str | None = None
     intact, never falsely claiming that an unseen message answered it.
     """
     from automation import watches
-    from plans import admission, receipts, service, watch_operations
+    from plans import admission, receipts, watch_operations
     from plans.plan_write import transaction
 
     # The parent's send key lives in its own namespace inside the worker's plan.

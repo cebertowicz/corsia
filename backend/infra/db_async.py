@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 import sys
 import threading
@@ -14,7 +15,8 @@ from functools import partial
 
 from loguru import logger
 
-from infra.db_connection import mark_thread_lane
+from infra import cpu_sampler
+from infra.db_connection import job_cursors, mark_pool_worker
 
 def _lane_workers(default: int) -> int:
     """Worker threads for one lane: ``default``, or the measurement override when it is set.
@@ -27,14 +29,14 @@ def _lane_workers(default: int) -> int:
     return int(override) if override else default
 
 
-_pool = ThreadPoolExecutor(max_workers=_lane_workers(8), thread_name_prefix="db")
+_pool = ThreadPoolExecutor(max_workers=_lane_workers(8), thread_name_prefix="db", initializer=mark_pool_worker)
 # Read-only lanes, so a page read never queues behind writes or report scans on
 # the default pool, and a report scan holds at most its own lane's threads.
 _read_pool = ThreadPoolExecutor(
-    max_workers=_lane_workers(6), thread_name_prefix="db-read", initializer=mark_thread_lane, initargs=("read",),
+    max_workers=_lane_workers(6), thread_name_prefix="db-read", initializer=mark_pool_worker, initargs=("read",),
 )
 _bulk_pool = ThreadPoolExecutor(
-    max_workers=_lane_workers(2), thread_name_prefix="db-bulk", initializer=mark_thread_lane, initargs=("bulk",),
+    max_workers=_lane_workers(2), thread_name_prefix="db-bulk", initializer=mark_pool_worker, initargs=("bulk",),
 )
 _admission = threading.Condition()
 _active_jobs = 0
@@ -43,14 +45,22 @@ _pool_closing = False
 
 @dataclass
 class _TimedResult:
+    """One DB job's wall window, the rows it read and the CPU its thread spent.
+
+    ``cpu_ns`` is thread CPU, so a job that spent its window waiting on a lock or
+    the disk reports almost none of it: the two together tell a slow read from a
+    slow wait.
+    """
+
     value: object
     started_at: float
     finished_at: float
+    rows: int = 0
+    cpu_ns: int = 0
 
 
-def _run_db_job(fn, scope: str):
+def _run_db_job(fn, scope: str, rows: list[int] | None = None):
     from infra.database import db_job_boundary
-    from infra.db_connection import job_cursors
 
     global _active_jobs
     with _admission:
@@ -58,7 +68,7 @@ def _run_db_job(fn, scope: str):
             _admission.wait()
         _active_jobs += 1
     try:
-        with db_job_boundary(scope), job_cursors(scope):
+        with db_job_boundary(scope), job_cursors(scope, rows):
             return fn()
     finally:
         with _admission:
@@ -66,15 +76,33 @@ def _run_db_job(fn, scope: str):
             _admission.notify_all()
 
 
-def _run_timed_db_job(fn, scope: str) -> _TimedResult:
-    """Run one database job while measuring only the worker execution window."""
+def _run_timed_db_job(fn, scope: str, pool: str) -> _TimedResult:
+    """Run one database job while measuring only the worker execution window.
+
+    ``pool`` names the executor the job was sent to, for the CPU sampler's per-pool totals.
+    """
+    rows = [0]
     started_at = time.perf_counter()
+    cpu_started = time.thread_time_ns()
+    sampler = cpu_sampler._sampler
     try:
-        value = _run_db_job(fn, scope)
+        value = _run_db_job(fn, scope, rows)
     except BaseException as error:
-        error._corsia_db_timing = (started_at, time.perf_counter())
+        # One measurement serves both readers: the job's own figure and the
+        # sampler's per-pool total. The rows and CPU the job reached are still what
+        # its window did, and this is the only place they can be read: the counter
+        # goes out of scope with the job.
+        cpu_ns = time.thread_time_ns() - cpu_started
+        if sampler is not None:
+            sampler.record_job_cpu(pool, cpu_sampler._callable_name(fn), cpu_ns)
+        error._corsia_db_timing = (  # type: ignore[attr-defined]  # the carrier _run_shielded reads back
+            started_at, time.perf_counter(), rows[0], cpu_ns,
+        )
         raise
-    return _TimedResult(value, started_at, time.perf_counter())
+    cpu_ns = time.thread_time_ns() - cpu_started
+    if sampler is not None:
+        sampler.record_job_cpu(pool, cpu_sampler._callable_name(fn), cpu_ns)
+    return _TimedResult(value, started_at, time.perf_counter(), rows[0], cpu_ns)
 
 
 async def run_in_db(fn, *args, **kwargs):
@@ -95,6 +123,11 @@ async def run_bulk(fn, *args, **kwargs):
     return await _run_shielded(_bulk_pool, "bulk", fn, *args, **kwargs)
 
 
+def bulk_worker_count() -> int:
+    """Return the configured size of the bulk read lane."""
+    return _bulk_pool._max_workers
+
+
 @asynccontextmanager
 async def use_db_context(context, /):
     """Enter and exit one sync context manager on the DB pool, off the event loop.
@@ -107,6 +140,8 @@ async def use_db_context(context, /):
     cancellation before it propagates. The caller's in-flight exception is read here,
     on the loop, before the exit job is submitted; a true exit result suppresses it
     and a failure inside the manager's own exit replaces it, as an inline ``with`` does.
+    Enter and exit each run in their own copy of the caller's context, so the manager
+    must not set a context variable in one and reset it in the other.
     """
     entered = []
 
@@ -147,6 +182,16 @@ async def run_off_db(fn, *args, **kwargs):
     return await _run_shielded(None, None, fn, *args, **kwargs)
 
 
+def _in_callers_context():
+    """The call that runs a job in a copy of this caller's context, as ``asyncio.to_thread`` does.
+
+    A free-threaded build starts each thread with a copy of its starter's context, and a pool
+    keeps its threads: without this a job would read the task-local ids of whichever caller
+    first started its worker.
+    """
+    return contextvars.copy_context().run
+
+
 async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
     """Run a sync function and never outlive its caller after cancellation.
 
@@ -161,39 +206,50 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
     cancelled is dropped instead: it has touched nothing, its result has no
     reader, and running it would only hold a lane worker that later reads queue
     behind. A job that writes always runs once queued, as before.
+
+    Only a DB-pool job reaches the request's database figures. The default executor
+    (:func:`run_off_db`) runs shell, Git and filesystem work, so its window is no
+    database number, however long it is. A cancelled caller's job counts too, once it
+    has been joined: without it, the slowest requests would be the ones whose time
+    can't be explained. A dropped job counts the wait it had.
     """
     loop = asyncio.get_running_loop()
     scope = getattr(fn, "__qualname__", type(fn).__name__)
     if args or kwargs:
         fn = partial(fn, *args, **kwargs)
+    # The default executor (run_off_db) is not a DB pool: its CPU is counted apart from "db",
+    # and its wall time is booked into no database figure either.
+    off_db = executor is None
+    pool = f"db-{lane}" if lane else ("off-db" if off_db else "db")
     submitted_at = time.perf_counter()
+
+    def book(started_at: float, finished_at: float, rows: int, cpu_ns: int) -> None:
+        if not off_db:
+            from infra.request_timing import add_db_timing
+
+            add_db_timing(started_at - submitted_at, finished_at - started_at, lane, rows, cpu_ns)
+
     queued = None
     if lane is None:
-        future = loop.run_in_executor(executor, _run_timed_db_job, fn, scope)
+        future = loop.run_in_executor(executor, _in_callers_context(), _run_timed_db_job, fn, scope, pool)
     else:
         # What run_in_executor does, keeping the pool's future so an unstarted job can be withdrawn.
-        queued = executor.submit(_run_timed_db_job, fn, scope)
+        queued = executor.submit(_in_callers_context(), _run_timed_db_job, fn, scope, pool)
         future = asyncio.wrap_future(queued, loop=loop)
     try:
         timed = await asyncio.shield(future)
-        from infra.request_timing import add_db_timing
-
-        add_db_timing(
-            timed.started_at - submitted_at,
-            timed.finished_at - timed.started_at,
-            lane,
-        )
+        book(timed.started_at, timed.finished_at, timed.rows, timed.cpu_ns)
         return timed.value
     except BaseException as error:
-        if timing := getattr(error, "_corsia_db_timing", None):
-            from infra.request_timing import add_db_timing
-
-            add_db_timing(timing[0] - submitted_at, timing[1] - timing[0], lane)
         if not isinstance(error, asyncio.CancelledError):
+            if timing := getattr(error, "_corsia_db_timing", None):
+                book(*timing)
             raise
+        # Every cancellation is booked below, after the join, and nowhere else.
         cancelled = error
-        if queued is not None:
-            queued.cancel()  # succeeds only if no worker has started it
+        withdrawn_at = None
+        if queued is not None and queued.cancel():  # succeeds only if no worker has started it
+            withdrawn_at = time.perf_counter()
         while not future.done():
             try:
                 await asyncio.shield(future)
@@ -201,19 +257,35 @@ async def _run_shielded(executor, lane, fn, /, *args, **kwargs):
                 # Repeated cancellation still cannot let the executor worker
                 # escape the lifetime of the task that submitted it.
                 continue
+            except GeneratorExit:  # discarded, not cancelled: callers must see which, to await nothing
+                raise
             except BaseException:
                 # The caller's cancellation remains authoritative once the
                 # exact worker has finished, even if that worker also failed.
                 break
-        if not future.cancelled():
-            try:
-                future.result()
-            except BaseException:
-                # Cancellation remains the caller-visible result, but consume a
-                # worker failure so it cannot surface later as an unobserved
-                # future exception.
-                pass
+        _book_cancelled(book, future, withdrawn_at)
         raise cancelled
+
+
+def _book_cancelled(book, future, withdrawn_at: float | None) -> None:
+    """Book the settled job of a cancelled caller: its window if it ran, only its wait if it was withdrawn.
+
+    Never raises: a figure is not worth replacing the caller's cancellation.
+    """
+    # Reading the failure also consumes it, so it cannot surface later as an
+    # unobserved future exception.
+    failure = None if future.cancelled() else future.exception()
+    try:
+        if withdrawn_at is not None:
+            book(withdrawn_at, withdrawn_at, 0, 0)
+        elif failure is not None:
+            if timing := getattr(failure, "_corsia_db_timing", None):
+                book(*timing)
+        elif not future.cancelled():
+            timed = future.result()
+            book(timed.started_at, timed.finished_at, timed.rows, timed.cpu_ns)
+    except Exception as error:
+        logger.warning("db_async: could not record a cancelled job's timing: {}", error)
 
 
 def close_pool(close, timeout: float = 10.0) -> None:

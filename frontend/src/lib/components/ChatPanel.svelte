@@ -19,6 +19,7 @@
 	import { createTranscriptPagerPort } from '$lib/chatTranscriptPagerPort';
 	import { adoptThreadSnapshot, retainDisplayedRows } from '$lib/stores/displayedThreads';
 	import { beginThreadOpen, failThreadOpen, markFirstPageRendered, type ThreadOpenSource } from '$lib/openTimingRuntime';
+	import { trackFirstPage } from '$lib/chatFirstPage';
 	import MessageList from './MessageList.svelte';
 	import ChatMarginColumn from './ChatMarginColumn.svelte';
 	import { createChatCommentMargin } from './chatCommentMargin.svelte';
@@ -31,7 +32,6 @@
 	import ChatWarmToast from './ChatWarmToast.svelte';
 	import HostAccessLeaseControl from './HostAccessLeaseControl.svelte';
 	import ChatScrollControl from './ChatScrollControl.svelte';
-	import AttentionDock from './attention/AttentionDock.svelte';
 	import ChatAttentionStack from './attention/ChatAttentionStack.svelte';
 	import HeldDocFeedbackControl from './attention/HeldDocFeedbackControl.svelte';
 	import ChatThreadBindings from './ChatThreadBindings.svelte';
@@ -39,6 +39,7 @@
 	import PlanDrawerControl from './plans/PlanDrawerControl.svelte';
 	import { isMobile } from '$lib/stores/viewport';
 	import { createPlanDestinations } from './chatPlanDestinations';
+	import type { OpenLightbox } from '$lib/lightbox';
 	import {
 		createPager,
 		refreshPager,
@@ -55,14 +56,11 @@
 		isDraggingOver = false,
 		onOpenLightbox,
 		onAutoCreateThread,
-		onOpenDocuments = () => {},
 		visibleDocumentArtifactId = null,
 		artifactPaneOpen = false,
 	}: {
 		isDraggingOver?: boolean;
-		onOpenLightbox: (url: string) => void;
-		/** Where an external review in the attention dock hands off. */
-		onOpenDocuments?: (documentId?: string) => void;
+		onOpenLightbox: OpenLightbox;
 		/** The document whose own header Send is on screen, so this chat does not offer a second sender for it. */
 		visibleDocumentArtifactId?: string | null;
 		artifactPaneOpen?: boolean;
@@ -76,18 +74,11 @@
 	let ignoreScrollEvents = $state(false);
 	let messageListRef: MessageList;
 	let inputBarRef: InputBar;
-	/**
-	 * Precedence for the shared attention slot. `leaseAwaitingUser` is written
-	 * only by the mounted `HostAccessLeaseControl`; gating it on the thread too
-	 * means an unmounted control can never suppress the dock, and a new thread
-	 * never inherits the previous thread's pending lease.
-	 */
-	let leaseAwaitingUser = $state(false);
-	const attentionSuppressed = $derived(!!$activeThreadId && leaseAwaitingUser);
 
 	const MSG_PAGE_SIZE = 50;
 	let pager = $state(createPager());
 	let pagerGeneration = 0;
+	let transcriptGeneration = 0; // counts replaced transcripts only: a re-read of the newest page keeps the rows a reply jump is going to
 	let firstLoadFailed = $state(false);
 	// Keep first-page in-flight truth visible to the transcript.
 	let firstLoadPending = $state(false);
@@ -103,7 +94,7 @@
 
 	/** Drop the shown thread's pages, load state, summaries and run stubs: an open replaces them, and a new chat has none. */
 	function clearThreadTranscript(): void {
-		pagerGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
+		pagerGeneration++; transcriptGeneration++; pager = createPager(); firstLoadPending = false; firstLoadFailed = false;
 		turnSummaries = {}; focusRuns = []; runLoads = {};
 	}
 	$effect(() => { if ($activeThreadId === null) untrack(clearThreadTranscript); });
@@ -117,6 +108,7 @@
 	export const restoreBottomOffset = () => messageListRef?.restoreBottomOffset();
 	/** Warm the active thread's cache. Lives in `$lib/chatWarm`. */
 	export const triggerWarm = warmActiveThread;
+	export const hasUnsentDraft = () => inputBarRef?.hasUnsentDraft() ?? false;
 	export async function selectThread(
 		id: string,
 		source: ThreadOpenSource = 'other',
@@ -207,9 +199,9 @@
 	};
 	const loadRun = (stub: RunStub) => void loadRunRange(stub, runLoader);
 	const jumpToChatReply = useChatReplyJumper({
-		pager: () => pager, runs: () => focusRuns, loads: () => runLoads,
+		pager: () => pager, firstPageMissing: () => firstLoadPending || firstLoadFailed, runs: () => focusRuns, loads: () => runLoads,
 		loadOlder: loadOlderMessages, loadRun: run => loadRunRange(run, runLoader), element: () => messagesEl,
-		generation: () => pagerGeneration,
+		generation: () => transcriptGeneration, holdLandings: () => messageListRef?.onUserScrollIntent(),
 	});
 	let focusSeen: boolean | undefined; // a changed Focus setting changes what a page holds: start over
 	$effect(() => {
@@ -240,7 +232,15 @@
 		retainDisplayedRows(threadId);
 		failThreadOpen(threadId);
 	}
-	async function loadFirstPage(threadId: string, gen: number): Promise<void> {
+	/** The file list beside the chat waits for this read to settle (`chatFirstPage`). */
+	function loadFirstPage(threadId: string, gen: number): Promise<void> {
+		// Same check readFirstPage makes before it reads: a stale call must not stand in for the real read.
+		const reads = !!$token && isCurrentFirstPageRequest(threadId, gen);
+		const read = readFirstPage(threadId, gen);
+		if (reads) trackFirstPage(threadId, read);
+		return read;
+	}
+	async function readFirstPage(threadId: string, gen: number): Promise<void> {
 		const t = $token;
 		// A stale call's page is always discarded: it must not start, and so abort, the current read.
 		if (!t || !isCurrentFirstPageRequest(threadId, gen)) return;
@@ -321,7 +321,7 @@
 			bind:userIsNearBottom
 			bind:ignoreScrollEvents
 			hideScrollFab
-			onOpenLightbox={(url) => onOpenLightbox(url)}
+			{onOpenLightbox}
 			{hasMoreMessages}
 			{loadingOlderMessages}
 			{olderLoadFailed}
@@ -351,19 +351,8 @@
 				<ConductorSourcesPanel threadId={$activeThreadId} />
 			{/if}
 			{#if $activeThreadId}
-				<HostAccessLeaseControl
-					threadId={$activeThreadId}
-					stacked
-					bind:awaitingUser={leaseAwaitingUser}
-				/>
+				<HostAccessLeaseControl threadId={$activeThreadId} stacked />
 			{/if}
-			<AttentionDock
-				suppressed={attentionSuppressed}
-				onOpenDestination={(destination) => {
-					if (destination.pane === 'chat-replies') return void jumpToChatReply(destination);
-					if (destination.pane === 'documents') onOpenDocuments(destination.id);
-				}}
-			/>
 			<ChatScrollControl threadId={$activeThreadId} {userIsNearBottom} onScrollToBottom={scrollToBottomFromUser} onJumpToReply={jumpToChatReply} scroller={messagesEl} />
 			{#if $isMobile && $activeThreadId}
 				<PlanDrawerControl

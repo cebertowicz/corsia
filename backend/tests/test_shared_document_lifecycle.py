@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -45,11 +45,11 @@ def lifecycle_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    parent = make_session(db, project_id="project-alpha", title="Parent", prefix="parent")
-    worker = make_session(db, project_id="project-alpha", title="Worker", prefix="worker")
-    child = make_session(db, project_id="project-alpha", title="Child", prefix="child")
-    agent = make_session(db, project_id="project-alpha", title="Agent", prefix="agent")
-    conductor = make_session(db, project_id="project-alpha", title="Conductor", prefix="conductor")
+    parent = make_thread(db, project_id="project-alpha", title="Parent", prefix="parent")
+    worker = make_thread(db, project_id="project-alpha", title="Worker", prefix="worker")
+    child = make_thread(db, project_id="project-alpha", title="Child", prefix="child")
+    agent = make_thread(db, project_id="project-alpha", title="Agent", prefix="agent")
+    conductor = make_thread(db, project_id="project-alpha", title="Conductor", prefix="conductor")
     db.execute(
         "UPDATE threads SET agent_enabled=1 WHERE id IN (?,?,?)",
         (parent, agent, conductor),
@@ -277,29 +277,6 @@ def test_each_archive_writer_rehomes_shared_document(lifecycle_scope, writer):
                 datetime(2026, 9, 29, tzinfo=timezone.utc),
                 "dormancy",
             )
-
-    assert _owner(scope["db"], artifact["id"]) == scope["parent"]
-    assert _rehome_events(scope["db"], artifact["id"]) == 1
-
-
-def test_purge_writer_rehomes_shared_document(lifecycle_scope):
-    from datetime import datetime, timezone
-
-    from core.thread_lifecycle import _apply_purge
-    from infra.database import write_transaction
-
-    scope = lifecycle_scope
-    artifact = _register_file(
-        scope,
-        scope["worker"],
-        scope["category"] / "purged.md",
-    )
-    with write_transaction(scope["db"], scope="purge_shared_owner") as connection:
-        _apply_purge(
-            connection,
-            scope["worker"],
-            datetime(2026, 9, 29, tzinfo=timezone.utc),
-        )
 
     assert _owner(scope["db"], artifact["id"]) == scope["parent"]
     assert _rehome_events(scope["db"], artifact["id"]) == 1

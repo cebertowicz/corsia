@@ -20,7 +20,6 @@ from typing import NotRequired, TypedDict
 from infra.corsia_agent import (
     SETTINGS_KEY as _CORSIA_AGENT_KEY,
     corsia_agent_thread_id,
-    ensure_corsia_agent,
     get_corsia_agent,
     set_corsia_agent,
 )
@@ -63,7 +62,7 @@ def get_all_coordination_ids(db=None) -> list[str]:
     """Return every designated thread id across all scopes.
 
     Reads the CORSIA agent from settings and per-project conductors from the
-    projects table. Used by the session list endpoint to exclude them from the
+    projects table. Used by the thread list endpoint to exclude them from the
     chat sidebar (they're surfaced separately). Returns a deduplicated list;
     empty when nothing is designated.
     """
@@ -141,8 +140,8 @@ def human_conductor_model(db=None) -> str | None:
         return None
     from llm.delegation_model import eligible_delegation_model
 
-    canonical, _refusal = eligible_delegation_model(selected_model)
-    return canonical
+    start_model, _refusal = eligible_delegation_model(selected_model)
+    return start_model
 
 
 def ensure_project_conductor(
@@ -150,6 +149,7 @@ def ensure_project_conductor(
     user_id: str,
     *,
     model: str | None,
+    actor_thread_id: str | None = None,
     db=None,
 ) -> str | None:
     """Create and designate a project's conductor when it lacks one.
@@ -162,7 +162,8 @@ def ensure_project_conductor(
     state to skip. ``model`` is the created thread's selector. Every caller
     states it: a thread created with ``None`` holds its first input until the
     user chooses a model, so only a caller with no one waiting on it passes
-    ``None``.
+    ``None``. ``actor_thread_id`` is the agent creating the project, if one is:
+    its limits on models pass to the created thread.
     """
     if project_id == WORKSPACE_SCOPE:
         raise ValueError("workspace scope has a CORSIA agent, not a project conductor")
@@ -180,76 +181,17 @@ def ensure_project_conductor(
             if row is None:
                 return None
 
-            session = create_fresh_thread(
+            thread = create_fresh_thread(
                 user_id=user_id,
                 title=conductor_title(row["name"]),
                 model=model,
                 project_id=row["id"],
+                actor_thread_id=actor_thread_id,
                 db=conn,
             )
-            if not set_project_conductor(project_id, session["id"], db=conn):
+            if not set_project_conductor(project_id, thread["id"], db=conn):
                 raise RuntimeError(f"unknown project conductor scope: {project_id!r}")
-            return session["id"]
-    finally:
-        if not db:
-            _db.close()
-
-
-def backfill_coordination_scopes(db=None) -> list[tuple[str, str]]:
-    """Heal scopes that predate creation-time designations, once per install.
-
-    The CORSIA agent is owned by the install's first account. Each healed
-    project's conductor thread is owned by that project's earliest
-    account-backed thread owner — an existing member, so healing grants no
-    new project membership through ``user_in_project``. A project with no
-    account-backed member has no owner to prefer and falls back to the first
-    account. Installs with no accounts are left untouched: projects cannot
-    predate their creator's account.
-
-    Called only from the schema v37→v38 data migration. A deliberate
-    ``PUT /api/conductor`` clear (``thread_id: null``) must survive every
-    later restart, so no recurring startup pass may treat a missing
-    designation as one to heal.
-    """
-    _db = db or get_db()
-    try:
-        healed: list[tuple[str, str]] = []
-        with write_transaction(_db, scope="coordination_backfill") as conn:
-            first_user = conn.execute(
-                "SELECT id FROM users ORDER BY created_at, id LIMIT 1"
-            ).fetchone()
-            if first_user is None:
-                return healed
-
-            if get_corsia_agent(db=conn) is None:
-                # Healing is a migration with no turn waiting on the thread;
-                # the user chooses its model when they first open it.
-                thread_id = ensure_corsia_agent(
-                    first_user["id"], model=None, db=conn
-                )
-                if thread_id is not None:
-                    healed.append((WORKSPACE_SCOPE, thread_id))
-
-            rows = conn.execute(
-                "SELECT id FROM projects WHERE conductor_thread_id IS NULL "
-                "ORDER BY name, id"
-            ).fetchall()
-            for row in rows:
-                owner = conn.execute(
-                    "SELECT t.user_id FROM threads t "
-                    "JOIN users u ON u.id = t.user_id "
-                    "WHERE t.project_id = ? ORDER BY t.created_at, t.id LIMIT 1",
-                    (row["id"],),
-                ).fetchone()
-                thread_id = ensure_project_conductor(
-                    row["id"],
-                    owner["user_id"] if owner else first_user["id"],
-                    model=None,
-                    db=conn,
-                )
-                if thread_id is not None:
-                    healed.append((row["id"], thread_id))
-        return healed
+            return thread["id"]
     finally:
         if not db:
             _db.close()

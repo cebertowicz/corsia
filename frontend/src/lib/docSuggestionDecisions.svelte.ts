@@ -3,6 +3,7 @@ import { loadComments } from '$lib/stores/docComments';
 import { authorsWithOpenSuggestions as groupOpenSuggestions } from '$lib/docCommentDrawer';
 import { decideSuggestion, SuggestionBlocked, SuggestionRefused, type SuggestionDecision } from '$lib/api/commentSuggestions';
 import { flushDraft, seedDraft } from '$lib/stores/docSaveQueue';
+import { versionRecorded } from '$lib/stores/recordedVersions';
 import { recordRefusal, clearRefusal, clearRefusals } from '$lib/stores/suggestionRefusals';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 
@@ -13,7 +14,7 @@ export type SuggestionDecisionInputs = {
 	target: () => DocViewerTarget | null;
 	open: () => boolean;
 	onSuggestionBusy?: (busy: boolean, id?: string) => void;
-	onSuggestionAccepted?: (text: string) => void;
+	onSuggestionAccepted?: (text: string, history?: { eventId: string; ids: string[] }) => void;
 	onDocumentChanged?: () => void;
 };
 
@@ -53,8 +54,9 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 		}
 		async function submitSuggestionDecision(id: string, decision: 'accept' | 'reject', allFromAuthor = false) {
 			// The document this decision is for. The props may name another one by the time it settles.
-			const started = outcome, doc = inputs.target(), artifact = inputs.artifactId();
-			inputs.onSuggestionBusy?.(true, decision === 'accept' ? id : undefined);
+			const started = outcome, doc = inputs.target(), artifact = inputs.artifactId(), busyId = decision === 'accept' ? id : undefined;
+			// Released with the same id: another decision may still be running when this one ends.
+			inputs.onSuggestionBusy?.(true, busyId);
 			try {
 				if (decision === 'accept') {
 					if (!doc || !await flushDraft(doc)) throw new SuggestionBlocked('Couldn’t save the document before accepting. Try again.');
@@ -62,15 +64,22 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				const result: SuggestionDecision = allFromAuthor
 					? await decideSuggestion(id, decision, true)
 					: await decideSuggestion(id, decision);
-				settle(started, (current) => { current.skipped = result.skipped ?? []; });
+				const batch = allFromAuthor ? result.comment as unknown as SuggestionDecision | undefined : undefined;
+				settle(started, (current) => { current.skipped = batch?.skipped ?? result.skipped ?? []; });
 				// The server has applied the decision. A failure from here on is this side's follow-up, never "try again": the card
 				// would offer to repeat what is already done. It is logged and the document and comments are read again.
 				try {
 					if (decision === 'accept' && result.text !== undefined && result.revision !== undefined && doc) {
 						// The accepted text goes on screen only while that document's tab is still the one shown; closing the surface does not change that.
 						const current = inputs.target(), shown = current?.instanceId === doc.instanceId ? current : null;
+						if (result.version) versionRecorded(doc.path);
 						seedDraft(shown ?? doc, result.text, result.revision);
-						if (shown) inputs.onSuggestionAccepted?.(result.text);
+						if (shown) {
+								const eventId = batch?.decision_event_id ?? result.decision_event_id ?? result.comment?.decision_event_id;
+								const ids = batch?.accepted ?? result.accepted ?? (result.comment ? [result.comment.id] : []);
+								if (eventId && ids.length) inputs.onSuggestionAccepted?.(result.text, { eventId, ids });
+								else inputs.onSuggestionAccepted?.(result.text);
+							}
 					}
 					if (artifact) await loadComments(artifact);
 				} catch (followUpError) {
@@ -85,7 +94,7 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				else if (kind === 'decided' && artifact) void loadComments(artifact).catch(() => undefined);
 				throw error;
 			} finally {
-				inputs.onSuggestionBusy?.(false);
+				inputs.onSuggestionBusy?.(false, busyId);
 			}
 		}
 		async function decideOne(id: string, decision: 'accept' | 'reject') {
@@ -95,11 +104,11 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 				await submitSuggestionDecision(id, decision);
 				if (artifact) clearRefusal(artifact, id);
 			} catch (error) {
-				// The saved file no longer has the quote: the card stays orphaned with this reason until it is decided or the surface resets.
-				const stale = decision === 'accept' && error instanceof SuggestionRefused && error.kind === 'stale';
+				// Changed text or a missing file keeps the card orphaned with this reason until it is decided or the surface resets.
+				const kind = decision === 'accept' && error instanceof SuggestionRefused && (error.kind === 'stale' || error.kind === 'no_such_file') ? error.kind : null;
 				const text = reason(error, `Couldn’t ${decision} this suggestion. Try again.`, { id, decision });
 				settle(started, (current) => {
-					if (stale && artifact) recordRefusal(artifact, id, text);
+					if (kind && artifact) recordRefusal(artifact, id, text, kind);
 					else current.errors = { ...current.errors, [id]: text };
 				});
 			}
@@ -112,15 +121,17 @@ export function createSuggestionDecisions(inputs: SuggestionDecisionInputs) {
 			if (!taken) settle(started, (current) => { current.errors = { ...current.errors, [id]: 'Couldn’t resolve this. Try again.' }; });
 			return taken;
 		}
-		async function acceptAllFrom(author: string, id: string) {
-			if (acceptAllBusy !== null) return;
+		async function acceptAllFrom(author: string, id: string): Promise<boolean> {
+			if (acceptAllBusy !== null) return false;
 			const started = outcome;
 			acceptAllBusy = author; started.acceptAllShownBusy = author; started.acceptAllError = '';
 			try {
 				await submitSuggestionDecision(id, 'accept', true);
+				return true;
 			} catch (error) {
 				const text = reason(error, 'Couldn’t accept the suggestions. Try again.', { id, decision: 'accept', allFromAuthor: true });
 				settle(started, (current) => { current.acceptAllError = text; });
+				return false;
 			} finally {
 				acceptAllBusy = null;
 				settle(started, (current) => { current.acceptAllShownBusy = null; });

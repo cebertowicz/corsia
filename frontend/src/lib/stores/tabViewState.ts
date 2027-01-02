@@ -1,11 +1,12 @@
 import { createSubscriber } from 'svelte/reactivity';
 import { releaseDiagramSnapshot } from '$lib/diagramSnapshot';
 import type { ImageViewportPlace } from '$lib/artifactTabTypes';
-import { remapOccurrence } from '$lib/docImageComments';
+import { remapOccurrence, type MapPos } from '$lib/docImageComments';
 import type { DocumentImageRequest } from '$lib/docViewerImages';
 import type { TextDocumentPlace } from '$lib/documentImagePlace';
 import type { DocumentFreshness } from '$lib/docFreshness';
 import type { DocOwnership } from '$lib/api/docOwnership';
+import type { DecisionDraft } from '$lib/components/activity/activityItems';
 
 /** What a document's header row shows besides its title: who owns it and how fresh it is. */
 export type DocumentHeader = { freshness: DocumentFreshness | null; ownership: DocOwnership | null };
@@ -20,9 +21,11 @@ export type TabViewState = {
 	imagePlace?: ImageViewportPlace;
 	/** The one record of which document image a tab shows: a tab switch keeps it, Back, collapse and close drop it. */
 	documentImage?: TabDocumentImage;
+	/** A decision tab's unsent choice or typed reply, until the answer lands or the tab closes. */
+	decisionDraft?: DecisionDraft;
 };
 
-// Tab camera/place is intentionally outside the serialized workspace: it is per tab instance and dies on close/reload.
+// Camera, place and an unsent answer are intentionally outside the serialized workspace: each is per tab instance and dies on close/reload.
 const tabViewStates = new Map<string, TabViewState>();
 
 // Places and cameras are read once, when their view mounts or its image loads. The open document image is drawn
@@ -96,7 +99,7 @@ export function recordTabDocumentImageCamera(threadId: string, instanceId: strin
 }
 
 /** The tab's document changed under its image: the image keeps to its markdown, so its comments and Back stay with it. */
-export function remapTabDocumentImage(threadId: string, instanceId: string, mapPos: (pos: number) => number): void {
+export function remapTabDocumentImage(threadId: string, instanceId: string, mapPos: MapPos): void {
 	const image = tabViewState(threadId, instanceId)?.documentImage;
 	if (!image) return;
 	const moved = remapOccurrence(image, mapPos);
@@ -111,7 +114,11 @@ export function clearTabDocumentImage(threadId: string, instanceId: string): voi
 	announceDocumentImages();
 }
 
-/** A closed tab takes its places and its open image with it. */
+export function recordTabDecisionDraft(threadId: string, instanceId: string, decisionDraft: DecisionDraft | undefined): void {
+	setTabViewState(threadId, instanceId, ({ decisionDraft: _, ...rest }) => (decisionDraft ? { ...rest, decisionDraft } : rest));
+}
+
+/** A closed tab takes its places, its open image and its unsent answer with it. */
 export function clearTabViewState(threadId: string, instanceId: string): void {
 	const image = tabViewState(threadId, instanceId)?.documentImage;
 	const hadImage = !!image;

@@ -6,7 +6,6 @@ Normalized events reach the trusted callback without loosening its sandbox.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
@@ -25,6 +24,8 @@ from subagents.cc_stream_control import (
     fail_pending as fail_pending_controls,
     interrupt as interrupt_stream,
     observe_terminal_event as observe_control_terminal_event,
+    require_frame_write,
+    require_running,
     resolve_response as resolve_control_response,
     record_tool_reply as record_stream_tool_reply,
     set_model as set_stream_model,
@@ -39,7 +40,7 @@ log = logging.getLogger(__name__)
 OnEvent = Callable[[dict], Awaitable[object | None]]
 OnExit = Callable[[int | None, str], Awaitable[None]]
 
-STDOUT_LIMIT = 16 * 1024 * 1024
+STDOUT_LIMIT = 16 * 1024 * 1024  # No reading yet: the largest stream line is not recorded.
 
 
 class CCStreamSession:
@@ -87,6 +88,7 @@ class CCStreamSession:
         self._closing = False
         self._proc: asyncio.subprocess.Process | None = None
         self._reader: asyncio.Task | None = None
+        self._reader_error: Exception | None = None
         self._terminal_event: asyncio.Task[object | None] | None = None
         self._terminal_driver: asyncio.Task | None = None
         self._stderr: bytes = b""
@@ -114,11 +116,7 @@ class CCStreamSession:
 
     def build_cmd(self) -> list[str]:
         """Assemble the ``claude -p`` stream-json invocation."""
-        return build_claude_cmd(
-            self.invocation(),
-            stream_input=True,
-            extra_args=self._extra_args,
-        )
+        return build_claude_cmd(self.invocation(), stream_input=True, extra_args=self._extra_args)
 
     def _build_env(self) -> dict[str, str]:
         """Build the spawned process environment."""
@@ -170,17 +168,17 @@ class CCStreamSession:
         input_context: tuple[str, int] | None = None,
         input_id: str | None = None,
     ) -> None:
-        """Write one user frame to the kept-open stdin pipe (steer / reply-into)."""
+        """Write one user frame to the kept-open stdin pipe (steer / reply-into).
+
+        The caller holds the thread's transition lock: two feeds of one session could otherwise
+        finish their account checks, and write their frames, in the opposite order.
+        """
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CCStreamSession not started")
-        if self._proc.returncode is not None:
-            raise RuntimeError(
-                f"feed to dead CC process (returncode={self._proc.returncode})"
-            )
+        require_running(self)
         frame = build_user_frame(text, media_projection, input_id=input_id or (input_context[0] if input_context else None))
-        from subagents.vendor_write_admission import require_session_write
-
-        require_session_write(self, "claude-code")
+        await require_frame_write(self)
+        # No await from here to on_write_observed: the bookkeeping keeps the frames' order.
         self._proc.stdin.write(frame)
         if input_context is not None:
             self.tool_context.pending_inputs[input_context[0]] = input_context[1]
@@ -291,8 +289,8 @@ class CCStreamSession:
         except (OSError, RuntimeError) as exc:  # pragma: no cover - defensive
             log.warning("cc_stream: wait() after exit failed: %s", exc)
         self._context_changed.set()
-        if crash and not stderr.strip():
-            stderr = f"CORSIA CC bridge error: {crash}"
+        if crash:  # last: the notice shows the last line, and that is what ended the Turn (#3658)
+            stderr = f"{stderr.rstrip()}\nCORSIA CC bridge error: {crash}".lstrip()
         if stderr.strip():
             log.log(logging.ERROR if self._proc.returncode not in (0, None) else logging.WARNING, "cc_stream: claude exited %s: %s", self._proc.returncode, stderr[:500])
         if not self._closing:
@@ -309,6 +307,7 @@ class CCStreamSession:
                 if raw is not None:
                     await self._dispatch_raw_event(raw)
         except Exception as exc:
+            self._reader_error = exc
             crash = f"{type(exc).__name__}: {exc}{sqlite_errorname_tag(exc)}"
             log.exception("cc_stream: reader crashed; terminating claude")
             if self._proc.returncode is None:
@@ -347,8 +346,8 @@ class CCStreamSession:
             try:
                 await asyncio.wait_for(self._drain_reader(), timeout=timeout)
             except asyncio.TimeoutError:
-                log.warning("cc_stream: reader did not drain in %ss; killing", timeout)
-                self._proc.kill()
+                log.warning("cc_stream: reader did not drain in %ss; %s", timeout, "killing" if self._proc.returncode is None else "process already exited")
+                self._kill_if_running()
                 await self._drain_reader()
             if self._reader.cancelled() and self._proc.returncode is None:
                 self._proc.kill()
@@ -363,20 +362,21 @@ class CCStreamSession:
                 log.warning("cc_stream: claude stderr (exit ok): %s", msg)
         return self._proc.returncode
 
-    def _request_terminate(self) -> None:
-        # Destructive ownership is durable even before the spawn await returns.
-        self._closing = True
-        self._context_changed.set()
-        if self._proc is None:
-            return
-        # Destructive ownership closes a not-yet-delivered natural-exit
-        # callback even when the OS has already published the return code.
-        if self._proc.returncode is not None:
+    def _kill_if_running(self) -> None:
+        """Kill the process unless it has already exited, which its reader can outlast."""
+        if self._proc is None or self._proc.returncode is not None:
             return
         try:
             self._proc.kill()
         except ProcessLookupError:
             pass
+
+    def _request_terminate(self) -> None:
+        # Destructive ownership is durable even before the spawn await returns. It closes a
+        # not-yet-delivered natural-exit callback even when the OS has published the return code.
+        self._closing = True
+        self._context_changed.set()
+        self._kill_if_running()
 
     async def terminate(self) -> None:
         """Force-kill and drain so no buffered output can land after return."""

@@ -64,7 +64,70 @@ async def test_a_matching_rule_starts_one_review_worker_that_reads_only_its_inpu
     await settle_all()
     assert starts(rule)[0][0] == "returned"
     assert [kind for kind, _ in worker_events()] == ["worker.result"]
-    assert not start_dir.exists()
+    assert start_dir.is_dir() and not any(start_dir.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_settled_worker_cold_launch_keeps_its_start_readable(world):
+    from automation import worker_runner
+    from infra.database import get_db
+    from subagents.cc_confinement import launch_confinement
+    from subagents.cc_startup_context import _launch_confinement
+
+    rule = await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1
+    worker = starts(rule)[0][3]
+    await settle_all()
+    assert starts(rule)[0][0] == "returned"
+    confinement = launch_confinement(worker, None, get_db())
+    assert _launch_confinement(confinement, confinement.working_dir, worker) == "untrusted"
+
+
+@pytest.mark.asyncio
+async def test_startup_repairs_old_missing_start_path_for_cold_launch(world):
+    from automation import worker_runner
+    from automation.worker_start_repair import repair_worker_start_dirs
+    from infra.database import get_db
+    from infra.thread_confinement import record
+    from subagents.cc_confinement import ConfinementRefused, launch_confinement
+    from subagents.cc_startup_context import _launch_confinement
+
+    rule = await make_rule()
+    await request()
+    assert await worker_runner.drive() == 1
+    worker = starts(rule)[0][3]
+    await settle_all()
+    start = world["folder"] / "workers" / str(_decision(rule))
+    start.rmdir()  # The old settlement removed this path.
+    db = get_db()
+    confinement = launch_confinement(worker, None, db)
+    with pytest.raises(ConfinementRefused):
+        _launch_confinement(confinement, confinement.working_dir, worker)
+
+    other = world["folder"] / "other" / "2"
+    nondigit = start.parent / "not-a-number"
+    nested = start.parent / "3" / "4"
+    missing_parent = world["folder"] / "missing" / "workers" / "5"
+    db.execute("INSERT INTO threads (id, user_id, spawned_by, created_at, updated_at) "
+               "VALUES ('repair-shapes', 'user-1', ?, 't', 't')", (OWNER,))
+    record(db, "repair-shapes", "untrusted", tuple(map(str, (other, nondigit, nested, missing_parent))))
+    purged = start.parent / "987654"
+    db.execute("INSERT INTO threads (id, user_id, spawned_by, lifecycle_state, created_at, updated_at) "
+               "VALUES ('repair-purged', 'user-1', ?, 'purged', 't', 't')", (OWNER,))
+    record(db, "repair-purged", "untrusted", (str(purged),))
+    db.commit()
+    db.close()
+    repair_worker_start_dirs()
+    repair_worker_start_dirs()  # Idempotent.
+    assert start.is_dir() and not any(start.iterdir())
+    assert not any(path.exists() for path in (other, nondigit, nested, missing_parent, purged))
+    db = get_db()
+    try:
+        confinement = launch_confinement(worker, None, db)
+        assert _launch_confinement(confinement, confinement.working_dir, worker) == "untrusted"
+    finally:
+        db.close()
 
 
 # 2 -- a repeated request starts nothing, while queued and after its result returned.

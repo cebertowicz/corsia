@@ -17,26 +17,6 @@ if _BACKEND_DIR not in sys.path:
 _TURN_ID = "11111111-2222-4333-8444-555555555555"
 
 
-class _TestNoOpClose:
-    def __init__(self, conn):
-        object.__setattr__(self, "_conn", conn)
-
-    def close(self):
-        try:
-            object.__getattribute__(self, "_conn").rollback()
-        except sqlite3.Error:
-            pass
-
-    def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_conn"), name)
-
-    def __setattr__(self, name, value):
-        if name == "_conn":
-            object.__setattr__(self, name, value)
-        else:
-            setattr(object.__getattribute__(self, "_conn"), name, value)
-
-
 # Account holds read these queue columns; account admission reads the account tables.
 _ACCOUNT_HOLD_MESSAGE_COLUMNS = (
     "input_order", "delivery_state", "active_turn_id", "write_started_at",
@@ -63,8 +43,11 @@ def _add_canonical_message_columns(conn, names):
 
 
 @pytest.fixture
-def child_db(tmp_path, monkeypatch):
-    conn = sqlite3.connect(str(tmp_path / "test.db"))
+def child_db(tmp_path, use_database):
+    from infra.database import get_db
+
+    use_database(tmp_path / "test.db")
+    conn = get_db()
     conn.row_factory = sqlite3.Row
     conn.executescript(
         """
@@ -81,7 +64,14 @@ def child_db(tmp_path, monkeypatch):
             local_only INTEGER NOT NULL DEFAULT 0,
             history_epoch INTEGER NOT NULL DEFAULT 0,
             next_message_seq INTEGER NOT NULL DEFAULT 1,
-            last_context_change_seq INTEGER NOT NULL DEFAULT 0
+            last_context_change_seq INTEGER NOT NULL DEFAULT 0,
+            -- A child's first account is placed by the assignments counted on these columns.
+            lifecycle_state TEXT DEFAULT 'active',
+            dormant_at TEXT,
+            archived_at TEXT,
+            purged_at TEXT,
+            agent_enabled INTEGER DEFAULT 0,
+            agent_status TEXT DEFAULT 'active'
         );
         CREATE TABLE IF NOT EXISTS messages (
             id TEXT PRIMARY KEY,
@@ -92,7 +82,7 @@ def child_db(tmp_path, monkeypatch):
             created_at TEXT NOT NULL,
             seq INTEGER
         );
-        CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq);
+        CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id, seq);
         CREATE INDEX idx_messages_turn_calls
             ON messages(thread_id, role, json_extract(metadata, '$.turn_id'))
             WHERE role='assistant' AND json_valid(metadata);
@@ -127,7 +117,25 @@ def child_db(tmp_path, monkeypatch):
             context_window INTEGER,
             metadata_json TEXT,
             created_at TEXT,
-            updated_at TEXT
+            updated_at TEXT,
+            -- A child's first account is placed on its model's catalog row, which reads these columns.
+            alias TEXT,
+            description TEXT,
+            supports_vision INTEGER DEFAULT 0,
+            supports_tools INTEGER DEFAULT 1,
+            supports_reasoning INTEGER DEFAULT 0,
+            default_temperature REAL DEFAULT 0.3,
+            default_max_tokens INTEGER DEFAULT 8192,
+            last_used_at TEXT,
+            runtime_state TEXT DEFAULT 'idle',
+            last_error TEXT,
+            load_started_at TEXT,
+            load_completed_at TEXT,
+            inference_overrides TEXT,
+            load_overrides TEXT,
+            estimated_memory_gb REAL,
+            discovered_at TEXT,
+            last_seen_at TEXT
         );
         CREATE TABLE IF NOT EXISTS active_turns (
             id TEXT PRIMARY KEY,
@@ -176,21 +184,12 @@ def child_db(tmp_path, monkeypatch):
         "'claude-code/sonnet', 'Sonnet', 'cc', 'test', 1, 1, 1000000, '{}', 't', 't')"
     )
     conn.commit()
-    wrapper = _TestNoOpClose(conn)
-
-    from infra import database
-    from subagents import child_thread
-
-    factory = lambda: wrapper  # noqa: E731
-    monkeypatch.setattr(database, "get_db", factory)
-    monkeypatch.setattr(child_thread, "get_db", factory)
     # A child's launch is admitted on a signed-in account that lists its model.
     from vendor_account_fixtures import signed_in_default
 
-    signed_in_default("claude-code", db=wrapper, models=("claude-code/sonnet",))
+    signed_in_default("claude-code", db=conn, models=("claude-code/sonnet",))
 
-    yield wrapper
-    conn.close()
+    return conn
 
 
 def _rows(db, sid):
@@ -229,7 +228,7 @@ def _seed_parent(db, sid="parent"):
     db.commit()
 
 
-class TestCreateChildSession:
+class TestCreateChildThread:
     def test_creates_subagent_with_parent_linkage(self, child_db):
         from infra.execution_class import is_subagent
         from subagents.child_thread import create_child_thread

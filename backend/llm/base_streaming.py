@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 import json_repair
 from loguru import logger
 
+from llm.providers.omlx_activity import last_token_age
 from llm.stream_idle import ProviderStreamStalled, ProviderStreamTruncated, await_with_idle_bound, bounded_stream, cut_off_response, output_reached_turn
 from llm.tool_input_stream import abandoning_unreturned, forward_tool_input, forwarded_ids
 
@@ -71,7 +72,7 @@ async def _drain_stream(
     response: Any, model: str, api_base: str | None,
     on_reasoning_chunk: Any, on_content_chunk: Any,
     on_tool_call_chunk: Any, on_response_started: Any,
-    tool_calls_by_idx: dict[int, dict],
+    tool_calls_by_idx: dict[int, dict], omlx_server_id: str | None = None,
 ) -> _StreamDrainResult:
     """Consume the provider stream, dispatching deltas; it is closed on exit.
 
@@ -88,7 +89,9 @@ async def _drain_stream(
     usage: dict[str, Any] = {}
     cut_off: ProviderStreamStalled | ProviderStreamTruncated | None = None
     finished = False  # the provider sent its finish marker
-    async with bounded_stream(response, is_progress=_carries_output) as chunks:
+    async with bounded_stream(
+        response, is_progress=_carries_output, last_token_age=last_token_age(omlx_server_id, response),
+    ) as chunks:
         try:
             await _notify_response_started(on_response_started)
             async for chunk in chunks:
@@ -142,12 +145,13 @@ async def streaming_completion(
     on_tool_call_chunk: Any = None, on_response_started: Any = None,
     *,
     acompletion_fn: Callable[..., Any],
+    omlx_server_id: str | None = None,
 ) -> "LLMResponse":
     """Stream one call; a call whose input streamed but was not returned is abandoned here, the one place that knows."""
     tool_calls_by_idx: dict[int, dict] = {}
     return await abandoning_unreturned(
         _streaming_attempt(kwargs, model, on_reasoning_chunk, on_content_chunk, on_tool_call_chunk,
-                           on_response_started, acompletion_fn, tool_calls_by_idx),
+                           on_response_started, acompletion_fn, tool_calls_by_idx, omlx_server_id),
         lambda: forwarded_ids(tool_calls_by_idx),
     )
 
@@ -155,7 +159,7 @@ async def streaming_completion(
 async def _streaming_attempt(
     kwargs: dict[str, Any], model: str, on_reasoning_chunk: Any, on_content_chunk: Any,
     on_tool_call_chunk: Any, on_response_started: Any, acompletion_fn: Callable[..., Any],
-    tool_calls_by_idx: dict[int, dict],
+    tool_calls_by_idx: dict[int, dict], omlx_server_id: str | None = None,
 ) -> "LLMResponse":
     from llm.router import LLMResponse
 
@@ -168,7 +172,7 @@ async def _streaming_attempt(
     drained = await _drain_stream(
         response, model, kwargs.get("api_base"),
         on_reasoning_chunk, on_content_chunk, on_tool_call_chunk, on_response_started,
-        tool_calls_by_idx,
+        tool_calls_by_idx, omlx_server_id,
     )
 
     if drained.cut_off is not None:
@@ -183,7 +187,7 @@ async def _streaming_attempt(
         else None
     )
     usage = drained.usage
-    usage["cost_usd"] = _calculate_cost(model, usage)
+    usage["cost_usd"] = None if kwargs.get("api_base") else _calculate_cost(model, usage)
     usage["model"] = model
 
     ttft_ms = None

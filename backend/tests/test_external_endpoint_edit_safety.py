@@ -48,9 +48,9 @@ def edit(isolated_db, monkeypatch):
 
 
 def _update(ctx, base: str, key: str | None = None, dialect: str = "openai") -> dict:
-    from api.network_servers import UpdateExternalServerBody
+    from api.network_servers import UpdateServerBody
 
-    body = UpdateExternalServerBody(base_url=base, dialect=dialect, api_key=key)
+    body = UpdateServerBody(base_url=base, dialect=dialect, api_key=key)
     return asyncio.run(ctx.helpers.update_external_server(ctx.sid, body))
 
 
@@ -229,7 +229,7 @@ def _discover(ctx, monkeypatch, *, during_fetch=None, fail=None):
 
 def _catalog(ctx) -> list:
     from infra.database import get_db
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
 
     return [served_model_id(r[0]) for r in get_db().execute(
         "SELECT litellm_model FROM models WHERE litellm_model LIKE ?",

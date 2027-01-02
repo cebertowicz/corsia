@@ -8,7 +8,7 @@
 	import { turnStates } from '$lib/ws/turnState';
 	import InputBarComposer from './InputBarComposer.svelte';
 	import ChatCommentSelection from './ChatCommentSelection.svelte';
-	import type { ChatComment } from '$lib/chatCommentAnchors';
+	import type { SendableChatComment } from '$lib/chatCommentAnchors';
 	import InputBarControls from './InputBarControls.svelte';
 	import InputBarFileInputs from './InputBarFileInputs.svelte';
 	import {
@@ -17,6 +17,7 @@
 		insertTextAtCaret,
 		placeCaretAtEnd,
 		resizeInputBar,
+		publishSettledHeight,
 		uploadThreadAttachment,
 	} from './inputBarHelpers';
 	import { createComposerDrafts, sendAndRestoreDraft, type ComposerDraft } from './composerDrafts';
@@ -24,6 +25,7 @@
 	import { findModelById, loadModels, loadThreadCatalog } from '$lib/stores/models';
 	import { sendMessage, stopTurn } from '$lib/ws';
 	import { watchComposer } from './inputBarLifecycle';
+	import { watchOpenSheet } from './inputBarSheetKeys';
 	import { toasts } from '$lib/stores/toast';
 	import { emitProductEvent } from '$lib/product_events';
 	import { emitComposerSend, postChatComment, type ComposerDeliveryIntent } from './composerSend';
@@ -78,19 +80,7 @@
 		const activeModel = $derived(findModelById(selection.models, selection.modelId));
 		const catalogThreadId = $derived(!selection.isOpen ? selection.threadId : null); // another thread's composer reads its own catalog
 		$effect(() => { if (catalogThreadId) void loadThreadCatalog(catalogThreadId); });
-		$effect(() => {
-		if (!sheetView) return;
-		const onPointerDown = (e: PointerEvent) => {
-			const t = e.target as HTMLElement | null;
-			if (!t) return;
-			if (typeof t.closest !== 'function') return;
-			if (t.closest('.action-sheet')) return;
-			if (t.closest('[data-sheet-trigger]')) return;
-			closeSheet();
-		};
-		document.addEventListener('pointerdown', onPointerDown, true);
-		return () => document.removeEventListener('pointerdown', onPointerDown, true);
-	});
+		$effect(() => sheetView ? watchOpenSheet(() => inputAreaEl, closeSheet) : undefined);
 
 	const drafts = createComposerDrafts({
 		current: currentComposerDraft,
@@ -167,6 +157,7 @@
 				placeCaretAtEnd(inputEl);
 			}
 		}
+		publishSettledHeight(inputAreaEl);
 	}
 
 	function resetComposer() {
@@ -176,6 +167,7 @@
 		uploadError = '';
 		if (inputEl) inputEl.style.height = 'auto';
 		isMultiLine = false;
+		publishSettledHeight(inputAreaEl);
 	}
 
 	async function handleSend(deliveryIntent: ComposerDeliveryIntent = 'apply_now'): Promise<SendOutcome> {
@@ -202,7 +194,7 @@
 		return 'sent';
 	}
 
-	export function sendReply(reply: ChatComment): Promise<void> {
+	export function sendReply(reply: SendableChatComment): Promise<void> {
 		return postChatComment(reply, boundThreadId, $updateRestarting, canSendToModel);
 	}
 	const activeThread = $derived(selection.thread);
@@ -285,6 +277,7 @@
 	});
 
 	export function getInputText() { return inputText; }
+	export const hasUnsentDraft = () => currentComposerDraft() !== null;
 	export function getDrafts() { return drafts.threadDrafts; }
 	export function setAndSend(text: string, preserveDraft = false): Promise<SendOutcome> {
 		const draft = preserveDraft ? { content: inputText, attachments: [...pendingAttachments] } : null;

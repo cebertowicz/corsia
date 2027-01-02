@@ -102,13 +102,21 @@ def _python_pieces(content: str) -> list[_Piece]:
     ast.parse(content)
     starts = _line_starts(content)
     pieces: list[_Piece] = []
+    # Formatted and template strings have separate delimiter and literal tokens.
+    # Never keep MIDDLE tokens: they contain literal text, including secrets.
+    delimiters = {getattr(tokenize, name, -1) for name in (
+        "FSTRING_START", "FSTRING_END", "TSTRING_START", "TSTRING_END",
+    )}
     for token in tokenize.generate_tokens(io.StringIO(content).readline):
-        if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING}:
+        if token.type not in {tokenize.NAME, tokenize.OP, tokenize.STRING} | delimiters:
             continue
         (row, column), (end_row, end_column) = token.start, token.end
         if not 1 <= row <= len(starts) - 1 or not 1 <= end_row <= len(starts) - 1:
             raise _Fallback("roundtrip", "token position is outside physical lines", warn=True)
         start, end = starts[row - 1] + column, starts[end_row - 1] + end_column
+        if token.type in delimiters:
+            pieces.append(_Piece(start, end, "string", ((start, end),)))
+            continue
         if token.type != tokenize.STRING:
             pieces.append(_Piece(start, end, "code"))
             continue
@@ -147,6 +155,8 @@ def _lexer_pieces(content: str, lexer_class: type[Lexer]) -> list[_Piece]:
             raise _Fallback("error_token")
         if content[start:offset] != value:
             raise _Fallback("roundtrip")
+        if lexer_class is YamlLexer and (kind in Name.Constant or kind in Name.Variable and value[:1] != "*"):
+            continue  # The lexer's kinds for a plain value in {...} or [...] and a block's lines; * opens an alias.
         if kind in Name or kind in Keyword or kind in Operator or kind in Punctuation:
             pieces.append(_Piece(start, offset, "code"))
         elif kind in String:

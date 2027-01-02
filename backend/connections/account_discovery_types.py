@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from connections.account_receipts import ReceiptFence, account_receipt
+from connections.model_cache_stage import ModelCacheStage
 from connections.vendor_accounts import get_account, resolve_account_id
 from infra.database import get_db
 
@@ -29,13 +30,17 @@ class DiscoveryContext:
 class StagedDiscovery:
     payload: dict
     usage_report: object = None
-    cache_stage: object | None = None
+    cache_stage: ModelCacheStage | None = None
     cleanup_owner: Callable[[], None] | None = None
 
     def close(self):
-        if self.cleanup_owner is not None:
-            cleanup, self.cleanup_owner = self.cleanup_owner, None
-            cleanup()
+        try:
+            if self.cache_stage is not None:
+                self.cache_stage.discard()
+        finally:
+            if self.cleanup_owner is not None:
+                cleanup, self.cleanup_owner = self.cleanup_owner, None
+                cleanup()
 
 
 @dataclass(frozen=True, slots=True)

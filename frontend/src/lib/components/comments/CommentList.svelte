@@ -8,25 +8,33 @@
 	import CommentQuote from './CommentQuote.svelte';
 	import { leaveRow } from '$lib/actions/leaveRow';
 	import { commentTurn } from '$lib/ws/commentTurn';
+	import { keptCommentDrafts, replyDraftKey } from '$lib/stores/keptCommentDrafts.svelte';
 	type Comment = CommentThreadData & { review?: boolean };
 	/** A card whose text was deleted draws that text itself (quote and "This text isn’t in the document"), so its header carries no quote line of its own. Mirrors the `hideOrphan` the card is given. */
-	const showsOwnQuote = (comment: Comment) => !!comment.orphaned && !!comment.detached && !!comment.anchor && !(documentOrder && !underTextChanged);
+	const showsOwnQuote = (comment: Comment) => comment.refusalKind !== 'no_such_file' && !!comment.orphaned && !!comment.detached && !!comment.anchor && !(documentOrder && !underTextChanged);
 	// A live row never drawn has no text to go to yet; its card line says why (4.2).
 	const unplaced = (comment: Comment) => !comment.drawn && (comment.placement === 'placing' || comment.placement === 'not_placed');
-	let { comments, docPath = null, documentOrder = false, focusedId = null, focusedIds = null, candidateOrder = null, hoveredId = null, onHover, scrollOnFocus = true, onFocus, onReply, onResolve, onAgree, onDecision, onViewed, onMovePin, tagColor, groupOf, groupHead, diagramOf, cellLabel, decisionErrors = {}, readOnly = false, reopenReachesOwner = false, focusReply = false, showReply = false, keepReplyVisible = false, actionsAbove = false, replyDrafts = $bindable({}), replySelections = $bindable({}), replyTags = new Map(), leavingIds = new Set<string>(), keptIds = new Set<string>(), reduced = false, flat = false, underTextChanged = false, restCards = false, replyView = 'recent', onOpenThread }: {
+	let { comments, docPath = null, linkThread = null, documentOrder = false, focusedId = null, focusedIds = null, candidateOrder = null, hoveredId = null, ringId = null, onHover, scrollOnFocus = true, onFocus, pressKeepsPlace = false, onReply, onResolve, onAgree, onDecision, onViewed, onMovePin, tagColor, groupOf, groupHead, diagramOf, cellLabel, decisionErrors = {}, readOnly = false, reopenReachesOwner = false, focusReply = false, showReply = false, keepReplyVisible = false, actionsAbove = false, draftScope = '', leavingIds = new Set<string>(), keptIds = new Set<string>(), reduced = false, flat = false, underTextChanged = false, restCards = false, replyView = 'recent', onOpenThread }: {
 		comments: Comment[];
 		docPath?: string | null;
+		/** The chat whose pane shows this document: a link pressed in a comment opens there. */
+		linkThread?: string | null;
 		documentOrder?: boolean;
 		focusedId?: string | null;
 		focusedIds?: string[] | null;
 		candidateOrder?: string[] | null;
 		/** Image comments: the one whose tag is hovered or focused lights its card, and hovering or focusing a card reports it. */
 		hoveredId?: string | null;
+		/** The thread whose text is under the pointer: its card wears the focused ring only. The pick (`focusedId`) alone opens a card. */
+		ringId?: string | null;
 		onHover?: (id: string | null) => void;
 		/** Off where the caller scrolls the list to the focused card itself. */
 		scrollOnFocus?: boolean;
 		onFocus?: (id: string) => void;
-		onReply?: (id: string, text: string, taggedAgentIds: string[], mentions: MentionOccurrence[]) => Promise<void>;
+		/** Passed to each card: a press inside the focused card does not call `onFocus` (the document surface only). */
+		pressKeepsPlace?: boolean;
+		/** `draftKey` is the reply's key in `keptCommentDrafts`, which holds its text until it posts. */
+		onReply?: (id: string, text: string, taggedAgentIds: string[], mentions: MentionOccurrence[], draftKey: string) => Promise<void>;
 		onResolve?: (id: string, resolved: boolean) => void;
 		onAgree?: (id: string, agreed: boolean) => void;
 		onDecision?: (id: string, decision: 'accept' | 'reject') => Promise<void>;
@@ -51,11 +59,11 @@
 		keepReplyVisible?: boolean;
 		/** The sheet's header row carries the one thread's Agree and Resolve. */
 		actionsAbove?: boolean;
-		/** Replies being typed, by comment id; the caller owns them so they outlive this list (a filter switch rebuilds it). */
-		replyDrafts?: Record<string, string>;
-		/** Reply caret/ranges, by comment id, preserved with drafts when a drawer remounts. */
-		replySelections?: Record<string, [number, number]>;
-		replyTags?: Map<string, ReturnType<typeof createMentionSelection>>;
+		/**
+		 * The document or image the replies are written on (`documentDraftKey`, `imageDraftKey`). Each reply being typed, with
+		 * its tags, caret and any failure, is kept in `keptCommentDrafts` under it, so it outlives this list and its viewer.
+		 */
+		draftScope?: string;
 		/** Threads easing out of the list before the caller removes them (a resolved card whose reply was sent or cleared). */
 		leavingIds?: ReadonlySet<string>;
 		/** Threads resolved by someone else while a reply to them was being typed; each shows as its full card. */
@@ -76,16 +84,20 @@
 	// The selected thread is the one the person is on: this page holds its writer turn.
 	const turnOwner = {};
 	$effect(() => { commentTurn()?.show(turnOwner, readOnly ? null : focusedId); });
-	$effect(() => { const hasText = !!focusedId && !!replyDrafts[focusedId]?.trim(); commentTurn()?.draft(turnOwner, hasText); });
+	const keyOf = (id: string) => replyDraftKey(draftScope, id);
+	const draftOf = (id: string) => keptCommentDrafts.get(keyOf(id));
+	$effect(() => { const hasText = !!focusedId && !!draftOf(focusedId)?.body.trim(); commentTurn()?.draft(turnOwner, hasText); });
 	$effect(() => () => commentTurn()?.close(turnOwner));
+	/** Tags for a field with nothing kept yet; a kept reply carries its own. */
+	const freshTags = new Map<string, ReturnType<typeof createMentionSelection>>();
 	function tagsFor(id: string) {
-		let tags = replyTags.get(id);
-		if (!tags) { tags = createMentionSelection(); replyTags.set(id, tags); }
+		const kept = draftOf(id)?.mentionSelection;
+		if (kept) return kept;
+		let tags = freshTags.get(id);
+		if (!tags) { tags = createMentionSelection(); freshTags.set(id, tags); }
 		return tags;
 	}
-	function rememberSelection(id: string, selection: [number, number] | null) {
-		if (selection) replySelections[id] = selection; else delete replySelections[id];
-	}
+	const reply = (id: string, text: string, taggedAgentIds: string[], mentions: MentionOccurrence[]) => onReply!(id, text, taggedAgentIds, mentions, keyOf(id));
 	let heldOrder = $state<string[] | null>(null);
 	const ordered = $derived(heldOrder ? [...comments].sort((a, b) => {
 		const rank = (id: string) => { const index = heldOrder!.indexOf(id); return index < 0 ? Infinity : index; };
@@ -117,13 +129,13 @@
 	}
 	const shownQuote = (comment: Comment) => comment.orphaned || comment.review ? null : cellLabel?.(comment) ?? null;
 	// Cards keep the caller's order and one each block: a thread whose section changes only changes its heading, because moving its card would take the person out of the reply box.
-	const sectionOf = (comment: Comment) => comment.resolved ? 'Resolved' : comment.review ? 'Review comments' : comment.orphaned ? 'Text changed' : 'Open comments';
+	const sectionOf = (comment: Comment) => comment.resolved ? 'Resolved' : comment.review ? 'Review comments' : comment.refusalKind === 'no_such_file' ? 'Document deleted' : comment.orphaned ? 'Text changed' : 'Open comments';
 	const current = $derived(comments.filter((comment) => !comment.resolved || keptIds.has(comment.id)));
 	const resolved = $derived(comments.filter((comment) => comment.resolved && !keptIds.has(comment.id)));
 </script>
 
 {#if comments.length === 0}<p class="empty">No comments yet.</p>{/if}
-<div class="list" bind:this={listElement} data-doc-path={docPath} role="region" aria-label="Comment threads" onfocusin={holdCardOrder} onfocusout={releaseCardOrder}>
+<div class="list" bind:this={listElement} data-doc-path={docPath} data-link-thread={linkThread} role="region" aria-label="Comment threads" onfocusin={holdCardOrder} onfocusout={releaseCardOrder}>
 	{#if documentOrder}
 		{#each rows as row (row.key ?? row.comments[0].id)}
 			<!-- In the margin an image's thumbnail and caption sit inside the top of its first card; in a list they head the image's cards. -->
@@ -144,23 +156,23 @@
 				{#snippet header()}
 					{#if restCards && row.key !== null && comment === row.comments[0]}{@render groupHead?.(row.comments)}{/if}
 					{#if !region && !showsOwnQuote(comment)}
-						<button type="button" class="comment-jump" class:rest={restCards && focusedId !== comment.id} data-comment-jump disabled={unplaced(comment)} aria-describedby={unplaced(comment) ? `comment-placement-${comment.id}` : undefined} onclick={(event) => { event.stopPropagation(); onFocus?.(comment.id); }} aria-label={comment.orphaned || comment.review ? 'Show comment: text unavailable' : comment.anchor ? `Go to text: ${shownQuote(comment) ?? plainQuote(comment.anchor)}` : 'Go to text'}>
-							{#if comment.review || comment.orphaned}{@const lead = comment.review ? 'Review comment' : underTextChanged ? '' : 'Text changed'}{lead}{lead && comment.anchor ? ': ' : ''}{comment.anchor ? `“${plainQuote(comment.anchor)}”` : ''}{:else}{shownQuote(comment) ?? (comment.anchor ? `“${plainQuote(comment.anchor)}”` : 'Go to text')}{/if}
+						<button type="button" class="comment-jump press-tint" class:rest={restCards && focusedId !== comment.id} data-comment-jump disabled={unplaced(comment)} aria-describedby={unplaced(comment) ? `comment-placement-${comment.id}` : undefined} onclick={(event) => { event.stopPropagation(); onFocus?.(comment.id); }} aria-label={comment.refusalKind === 'no_such_file' ? 'Show comment: document deleted' : comment.orphaned || comment.review ? 'Show comment: text unavailable' : comment.anchor ? `Go to text: ${shownQuote(comment) ?? plainQuote(comment.anchor)}` : 'Go to text'}>
+							{#if comment.refusalKind === 'no_such_file'}Document deleted{comment.anchor ? `: “${plainQuote(comment.anchor)}”` : ''}{:else if comment.review || comment.orphaned}{@const lead = comment.review ? 'Review comment' : underTextChanged ? '' : 'Text changed'}{lead}{lead && comment.anchor ? ': ' : ''}{comment.anchor ? `“${plainQuote(comment.anchor)}”` : ''}{:else}{shownQuote(comment) ?? (comment.anchor ? `“${plainQuote(comment.anchor)}”` : 'Go to text')}{/if}
 						</button>
 					{/if}
 				{/snippet}
-				<CommentThread {actionsAbove} selectedTags={tagsFor(comment.id)} kept={keptIds.has(comment.id)} bind:replyText={() => replyDrafts[comment.id] ?? "", (text) => replyDrafts[comment.id] = text} replySelection={replySelections[comment.id] ?? null} onReplySelection={(selection) => rememberSelection(comment.id, selection)} {comment} {header} diagram={diagramOf?.(comment) ?? false} focused={focusedIds ? focusedIds.includes(comment.id) : focusedId === comment.id} linked={region && hoveredId === comment.id} selectable={region} leaving={leavingIds.has(comment.id)} {scrollOnFocus} onFocus={region || !unplaced(comment) ? () => onFocus?.(comment.id) : undefined} focusReply={focusReply && focusedId === comment.id} showReply={showReply && focusedId === comment.id} keepReplyVisible={keepReplyVisible && focusedId === comment.id} {onReply} {onViewed} {onResolve} {onAgree} {onDecision} decisionError={decisionErrors[comment.id]} tagColor={tagColor?.(comment) ?? null} {onMovePin} {readOnly} {reopenReachesOwner} {replyView} {onOpenThread} drawerCard {flat} autoFocusSelection={!focusedIds} hideReply={restCards && focusedId !== comment.id} inMargin={restCards} hideOrphan={documentOrder && !underTextChanged} />
+				<CommentThread {actionsAbove} selectedTags={tagsFor(comment.id)} kept={keptIds.has(comment.id)} bind:replyText={() => draftOf(comment.id)?.body ?? "", (text) => keptCommentDrafts.keepReply(keyOf(comment.id), text, tagsFor(comment.id))} replySelection={draftOf(comment.id)?.selection ?? null} onReplySelection={(selection) => keptCommentDrafts.select(keyOf(comment.id), selection)} replyError={draftOf(comment.id)?.error ?? ''} replyKey={keyOf(comment.id)} {comment} {header} diagram={diagramOf?.(comment) ?? false} focused={focusedIds ? focusedIds.includes(comment.id) : focusedId === comment.id} ringed={ringId === comment.id} linked={region && hoveredId === comment.id} selectable={region} leaving={leavingIds.has(comment.id)} {scrollOnFocus} {pressKeepsPlace} onFocus={region || !unplaced(comment) ? () => onFocus?.(comment.id) : undefined} focusReply={focusReply && focusedId === comment.id} showReply={showReply && focusedId === comment.id} keepReplyVisible={keepReplyVisible && focusedId === comment.id} onReply={onReply ? reply : undefined} {onViewed} {onResolve} {onAgree} {onDecision} decisionError={decisionErrors[comment.id]} tagColor={tagColor?.(comment) ?? null} {onMovePin} {readOnly} {reopenReachesOwner} {replyView} {onOpenThread} drawerCard {flat} autoFocusSelection={!focusedIds} hideReply={restCards && focusedId !== comment.id} inMargin={restCards} hideOrphan={documentOrder && !underTextChanged} />
 			</div>
 			{/each}
 		{/each}
 	{:else}
-	{#each current as comment, index (comment.id)}{#if !underTextChanged && sectionOf(comment) !== (current[index - 1] && sectionOf(current[index - 1]))}<h3>{sectionOf(comment)}</h3>{/if}{#snippet stackedQuote()}{#if current.length > 1 && comment.anchor && !comment.orphaned && !comment.review}<CommentQuote quote={plainQuote(comment.anchor)} label={shownQuote(comment) ?? ''} />{/if}{/snippet}<CommentThread header={stackedQuote} {actionsAbove} selectedTags={tagsFor(comment.id)} kept={keptIds.has(comment.id)} bind:replyText={() => replyDrafts[comment.id] ?? "", (text) => replyDrafts[comment.id] = text} replySelection={replySelections[comment.id] ?? null} onReplySelection={(selection) => rememberSelection(comment.id, selection)} {comment} diagram={diagramOf?.(comment) ?? false} focused={focusedIds ? focusedIds.includes(comment.id) : focusedId === comment.id} onFocus={() => onFocus?.(comment.id)} focusReply={focusReply && focusedId === comment.id} showReply={showReply && focusedId === comment.id} {onReply} {onViewed} {onResolve} {onAgree} {onDecision} decisionError={decisionErrors[comment.id]} tagColor={tagColor?.(comment) ?? null} {onMovePin} {readOnly} {replyView} {onOpenThread} drawerCard {flat} hideOrphan={documentOrder && !underTextChanged} />{/each}
-	{#if resolved.length}<details><summary>Resolved · {resolved.length}</summary>{#each resolved as comment (comment.id)}<CommentThread {actionsAbove} selectedTags={tagsFor(comment.id)} kept={keptIds.has(comment.id)} bind:replyText={() => replyDrafts[comment.id] ?? "", (text) => replyDrafts[comment.id] = text} replySelection={replySelections[comment.id] ?? null} onReplySelection={(selection) => rememberSelection(comment.id, selection)} {comment} diagram={diagramOf?.(comment) ?? false} focused={focusedIds ? focusedIds.includes(comment.id) : focusedId === comment.id} onFocus={() => onFocus?.(comment.id)} focusReply={focusReply && focusedId === comment.id} showReply={showReply && focusedId === comment.id} {onReply} {onViewed} {onResolve} {onAgree} {onDecision} decisionError={decisionErrors[comment.id]} tagColor={tagColor?.(comment) ?? null} {onMovePin} {readOnly} {reopenReachesOwner} drawerCard hideOrphan={documentOrder && !underTextChanged} />{/each}</details>{/if}
+	{#each current as comment, index (comment.id)}{#if !underTextChanged && sectionOf(comment) !== (current[index - 1] && sectionOf(current[index - 1]))}<h3>{sectionOf(comment)}</h3>{/if}{#snippet stackedQuote()}{#if current.length > 1 && comment.anchor && !comment.orphaned && !comment.review}<CommentQuote quote={plainQuote(comment.anchor)} label={shownQuote(comment) ?? ''} />{/if}{/snippet}<CommentThread header={stackedQuote} {actionsAbove} selectedTags={tagsFor(comment.id)} kept={keptIds.has(comment.id)} bind:replyText={() => draftOf(comment.id)?.body ?? "", (text) => keptCommentDrafts.keepReply(keyOf(comment.id), text, tagsFor(comment.id))} replySelection={draftOf(comment.id)?.selection ?? null} onReplySelection={(selection) => keptCommentDrafts.select(keyOf(comment.id), selection)} replyError={draftOf(comment.id)?.error ?? ''} replyKey={keyOf(comment.id)} {comment} diagram={diagramOf?.(comment) ?? false} focused={focusedIds ? focusedIds.includes(comment.id) : focusedId === comment.id} {pressKeepsPlace} onFocus={() => onFocus?.(comment.id)} focusReply={focusReply && focusedId === comment.id} showReply={showReply && focusedId === comment.id} onReply={onReply ? reply : undefined} {onViewed} {onResolve} {onAgree} {onDecision} decisionError={decisionErrors[comment.id]} tagColor={tagColor?.(comment) ?? null} {onMovePin} {readOnly} {replyView} {onOpenThread} drawerCard {flat} hideOrphan={documentOrder && !underTextChanged} />{/each}
+	{#if resolved.length}<details><summary>Resolved · {resolved.length}</summary>{#each resolved as comment (comment.id)}<CommentThread {actionsAbove} selectedTags={tagsFor(comment.id)} kept={keptIds.has(comment.id)} bind:replyText={() => draftOf(comment.id)?.body ?? "", (text) => keptCommentDrafts.keepReply(keyOf(comment.id), text, tagsFor(comment.id))} replySelection={draftOf(comment.id)?.selection ?? null} onReplySelection={(selection) => keptCommentDrafts.select(keyOf(comment.id), selection)} replyError={draftOf(comment.id)?.error ?? ''} replyKey={keyOf(comment.id)} {comment} diagram={diagramOf?.(comment) ?? false} focused={focusedIds ? focusedIds.includes(comment.id) : focusedId === comment.id} {pressKeepsPlace} onFocus={() => onFocus?.(comment.id)} focusReply={focusReply && focusedId === comment.id} showReply={showReply && focusedId === comment.id} onReply={onReply ? reply : undefined} {onViewed} {onResolve} {onAgree} {onDecision} decisionError={decisionErrors[comment.id]} tagColor={tagColor?.(comment) ?? null} {onMovePin} {readOnly} {reopenReachesOwner} drawerCard hideOrphan={documentOrder && !underTextChanged} />{/each}</details>{/if}
 	{/if}
 </div>
 
 <style>
-	.comment-jump { display: block; width: 100%; min-height: var(--space-6); padding: 0 0 0 var(--space-2); text-align: left; border: 0; border-left: 2px solid var(--border); background: none; color: var(--text-tertiary); font: inherit; font-size: var(--text-footnote); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+	.comment-jump { display: block; width: 100%; min-height: var(--space-6); padding: 0 0 0 var(--space-2); text-align: left; border: 0; border-left: 2px solid var(--border); background: none; color: var(--text-tertiary); font: inherit; font-size: var(--text-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 	:global([data-comment-id].focused) :global(.ct) .comment-jump:not(:disabled) { border-left-color: var(--accent); }
 	@media (pointer: coarse) { .comment-jump { min-height: calc(var(--space-8) - var(--space-1)); } }
 	.comment-jump:disabled { color: var(--text-tertiary); cursor: default; }
@@ -170,7 +182,7 @@
 
 	.list { display: flex; flex-direction: column; gap: var(--space-3); }
 	.list > :global([data-comment-id]) { min-width: 0; }
-	h3, summary { margin: 6px 0 2px; color: var(--text-tertiary); font-size: var(--text-caption); font-weight: var(--fw-semibold); }
+	h3, summary { margin: 6px 0 2px; color: var(--text-tertiary); font-size: var(--text-footnote); font-weight: var(--fw-semibold); }
 	h3:first-child { margin-top: 0; }
 	.empty { margin: 0; color: var(--text-tertiary); font-size: var(--text-footnote); }
 	details { display: flex; flex-direction: column; gap: 4px; }

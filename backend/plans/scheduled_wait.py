@@ -120,7 +120,7 @@ def wake_summary(db, watch) -> str | None:
     if watch.plan_node_id is None or watch.condition.get("type") != "deadline":
         return None
     row = db.execute(
-        """SELECT n.title, e.payload_json, w.armed_at FROM plan_node_events e
+        """SELECT n.title, n.later, n.acceptance_criteria, e.payload_json, w.armed_at FROM plan_node_events e
            JOIN plan_nodes n ON n.id=e.node_id
            JOIN expected_event_watches w ON w.id=?
            WHERE e.node_id=? AND e.event='watch_armed'
@@ -133,29 +133,20 @@ def wake_summary(db, watch) -> str | None:
         return None
     reason = json.loads(row["payload_json"])["scheduled"]["reason"]
     aside = _parse(watch.condition["value"]) - _parse(row["armed_at"])
-    return (
-        f'Scheduled task "{row["title"]}" is due (task {watch.plan_node_id}). '
-        f"You set it aside {_duration(aside.total_seconds())} ago: {reason}. "
+    from plans.later_review import criteria_text
+    from prompts.later_pull import DUE_IN_LATER
+
+    # The done-when is a sentence before "Judge fit on that", so it ends with a full stop.
+    criteria = criteria_text(row["acceptance_criteria"], watch.plan_node_id)
+    moves = DUE_IN_LATER.format(
+        criteria=criteria if criteria.endswith((".", "!", "?")) else f"{criteria}.",
+    ) if row["later"] else (
         "Start it now, schedule it again with a reason, close it, move it to Later, "
         "or raise a decision."
     )
-
-
-#: The reason a migrated pause carries when its hold recorded none.
-MOVED_REASON = "Set aside before agents could pause"
-
-
-def is_agent_pause(hold, plan_owner_id: str | None) -> bool:
-    """Whether an open hold is a pause the plan's own agent placed.
-
-    The user's pause, however it was recorded, is the user's
-    (``user_steering.is_user_pause``); only the owner thread's own pause moves.
-    """
-    from plans.user_steering import is_user_pause
-
     return (
-        hold["kind"] == "paused" and not is_user_pause(hold)
-        and hold["owner_kind"] == "thread" and hold["owner_id"] == plan_owner_id
+        f'Scheduled task "{row["title"]}" is due (task {watch.plan_node_id}). '
+        f"You set it aside {_duration(aside.total_seconds())} ago: {reason}. {moves}"
     )
 
 
@@ -178,36 +169,4 @@ def schedule_task(db, node_id: str, *, reason: str, deadline: str, provenance: s
     watch_operations.record_armed(
         db, node_id, watch, blocked=None, scheduled={"reason": reason},
         actor_id=None, provenance=provenance,
-    )
-
-
-def schedule_pause(db, hold, *, deadline: str, provenance: str) -> None:
-    """Replace one open agent pause hold with a scheduled task due at ``deadline``.
-
-    For the schema step that moves pauses placed before agents lost pause
-    (W1). The hold clears as any clear does and the wait is armed as a
-    schedule is now, with the hold's reason. The schema step's provenance
-    tells no one (``plan_events.from_schema_step``).
-    """
-    from plans import holds
-
-    node_id = str(hold["node_id"])
-    holds.clear_write(
-        node_id, str(hold["id"]), expected_kind="paused", actor_id=None,
-        provenance=provenance, db=db,
-    )
-    schedule_task(
-        db, node_id, reason=(hold["reason"] or "").strip() or MOVED_REASON,
-        deadline=deadline, provenance=provenance,
-    )
-
-
-def lift_agent_plan_pause(db, plan_id: str, *, provenance: str) -> None:
-    """Lift a whole-plan pause its own agent placed, through the runtime resume."""
-    from plans import lifecycle
-
-    plan = service._plan_row(db, plan_id)
-    lifecycle.transition(
-        plan_id, "active", expected_revision=int(plan["revision"]),
-        actor_id=None, provenance=provenance, db=db,
     )

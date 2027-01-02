@@ -47,10 +47,10 @@ def _suggest_instruction(path: Path) -> str:
 def owner_refusal(path: Path, scope_root: Path, owner: str, *, db) -> str:
     """The refusal for a non-owner write to an owned document."""
     label = owner_label(owner, db=db)
-    return (
-        f"{scope_relative(path, scope_root)} is owned by {label}. Only its owner, the conductor, or the user "
-        f"edits it directly. {_suggest_instruction(path)}"
+    editors = "Only the person edits it directly." if owner == "ui" else (
+        "Only its owner, the conductor, or the person edits it directly."
     )
+    return f"{scope_relative(path, scope_root)} is owned by {label}. {editors} {_suggest_instruction(path)}"
 
 
 def bypass_notice(path_rel: str, owner_title: str) -> str:
@@ -61,10 +61,18 @@ def bypass_notice(path_rel: str, owner_title: str) -> str:
     )
 
 
-def accept_refusal(owner_title: str) -> str:
-    """The refusal when a non-owner agent tries to accept or reject a suggestion."""
+def accept_refusal(owner_title: str, *, person_owned: bool) -> str:
+    """The refusal when an agent that may not edit the document accepts or rejects a suggestion.
+
+    It names only who may decide (``shared_principals.may_edit_document``): the conductor may not
+    on a document the person owns. Its author may still reject its own, to withdraw it
+    (``doceditor.comment_permissions.check_decider``).
+    """
+    who = ("Only the user, who owns this document," if person_owned
+           else f"Only the document's owner ({owner_title}), the conductor, or the user")
     return (
-        f"Only the document's owner ({owner_title}), the conductor, or the user can accept or "
-        "reject suggestions. To propose a change, suggest it with `doc_comment_create` "
-        "(`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion."
+        f"{who} can accept or reject its suggestions. You can reject a suggestion of your own, "
+        "one at a time with `doc_comment_update`, to withdraw it, then suggest again to replace it. "
+        "To propose a change, suggest it with "
+        "`doc_comment_create` (`doc_path`, `quote`, `replacement`); to raise a point, reply to the suggestion."
     )

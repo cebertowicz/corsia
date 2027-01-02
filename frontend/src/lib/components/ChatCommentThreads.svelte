@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { unsentSends, type UnsentSend } from '$lib/chatCommentDelivery';
-	import { chatCommentDrafts } from '$lib/chatCommentDrafts.svelte';
+	import { chatCommentDrafts, chatPress } from '$lib/chatCommentDrafts.svelte';
 	import { retryChatComment } from './composerSend';
 	import { isNavAgent, messages, threads, type ChatComment } from '$lib/stores/threads';
 	import { refreshChatReplyAttention } from '$lib/stores/chatReplyAttention';
@@ -8,12 +8,13 @@
 	import { formatTime } from '$lib/time';
 	import CommentQuote from './comments/CommentQuote.svelte';
 	import CommentThread from './comments/CommentThread.svelte';
+	import { createThreadHomes } from './comments/threadHomes';
 	import type { CommentThreadData } from './comments/CommentThreadData';
 	import CommentReplyList from './comments/CommentReplyList.svelte';
 	import './comments/comment-link.css';
 	import { apiFetch } from '$lib/api/request';
 
-	let { messageId, threadId, comments, onReply, keepReplyVisible = false, listed = false, detached = false, margin = false, picked = false, opened = false }: { messageId: string; threadId: string; comments: ChatComment[]; onReply?: (text: string) => Promise<void>; keepReplyVisible?: boolean; /** The threads are the rows of a list of every thread on one highlight. */ listed?: boolean; detached?: boolean; /** The thread is a card in the transcript's margin column, the document's resting card: its own frame, no rail or quote, since it sits level with its text, and its Reply only once picked. */ margin?: boolean; /** The margin card is the picked one. */ picked?: boolean; /** The person opened this thread from its highlight or Reply (a popover or sheet), which reads it, as picking a margin card does. */ opened?: boolean } = $props();
+	let { messageId, threadId, comments, onReply, keepReplyVisible = false, listed = false, detached = false, margin = false, picked = false, opened = false }: { messageId: string; threadId: string; comments: ChatComment[]; onReply?: (text: string, inputId: string) => Promise<void>; keepReplyVisible?: boolean; /** The threads are the rows of a list of every thread on one highlight. */ listed?: boolean; detached?: boolean; /** The thread is a card in the transcript's margin column, the document's resting card: its own frame, no rail or quote, since it sits level with its text, and its Reply only once picked. */ margin?: boolean; /** The margin card is the picked one. */ picked?: boolean; /** The person opened this thread from its highlight or Reply (a popover or sheet), which reads it, as picking a margin card does. */ opened?: boolean } = $props();
 	const agentName = $derived.by(() => {
 		const current = $threads.find(item => item.id === threadId);
 		return current && isNavAgent(current) ? current.title : 'CORSIA';
@@ -27,15 +28,25 @@
 		finally { retrying = retrying.filter(id => id !== send.messageId); }
 	}
 
-	/** A refused reply keeps its text and shows why in its field. */
+	/**
+	 * A refused reply keeps its text and shows why in its field. Pressed, it keeps the comment it answers, so one whose post
+	 * fails for a reason that passes goes on its own; with its message not in this chat's history it can't, and only its press says why.
+	 */
 	async function postReply(comment: ChatComment, text: string): Promise<void> {
-		if (onReply) await chatCommentDrafts.postReply(comment.id, text, () => onReply(text));
+		if (!onReply) return;
+		const seq = $messages.find(item => item.id === messageId && item.thread_id === threadId)?.seq;
+		const { from_off, to_off, quote, anchor_prefix, anchor_suffix } = comment;
+		const press = typeof seq === 'number' ? chatPress({ threadId, messageId, seq, from_off, to_off, quote, anchor_prefix, anchor_suffix, root_user_message_id: comment.user_message_id, root_cid: comment.cid }) : undefined;
+		await chatCommentDrafts.postReply(comment.id, text, (inputId) => onReply(text, inputId), press);
 	}
 
 	function answerId(answer: ChatComment['answers'][number]): string {
 		return JSON.stringify([answer.user_message_id, answer.cid, answer.author_kind === 'agent' ? answer.assistant_message_id : null]);
 	}
+	/** The chat each thread is shown in: this component is not rebuilt per chat, so `threadId` moves on when the person switches chats while a card is open. */
+	const homes = createThreadHomes();
 	function thread(comment: ChatComment): CommentThreadData {
+		homes.note([comment.id], threadId);
 		const unsent = new Set(unsentSends(comment).filter(send => !send.root).map(send => send.messageId));
 		return {
 			id: comment.cid, anchor: comment.quote, author: 'user', authorKind: 'user', text: comment.note,
@@ -48,17 +59,21 @@
 	}
 	async function viewed(comment: ChatComment, replyId: string): Promise<void> {
 		const answer = comment.answers.find(item => answerId(item) === replyId);
-		if (!answer || answer.author_kind !== 'agent') return;
-		const response = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(answer.user_message_id)}/comments/${encodeURIComponent(answer.cid)}/viewed`, {
+		const home = homes.of(comment.id);
+		if (!answer || answer.author_kind !== 'agent' || !home) return;
+		const response = await apiFetch(`/api/threads/${encodeURIComponent(home)}/messages/${encodeURIComponent(answer.user_message_id)}/comments/${encodeURIComponent(answer.cid)}/viewed`, {
 			method: 'POST', headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ assistant_message_id: answer.assistant_message_id }),
 		});
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		messages.update(current => current.map(row => row.id !== messageId ? row : {
-			...row, chat_comments: (row.chat_comments ?? []).map(item => item.cid !== comment.cid || item.user_message_id !== comment.user_message_id
+		// The row is found by the comment, not by `messageId`: a thread read as its popover or sheet closes stamps after the
+		// opener has let go of the message it showed.
+		const owns = (item: ChatComment) => item.cid === comment.cid && item.user_message_id === comment.user_message_id;
+		messages.update(current => current.map(row => !(row.chat_comments ?? []).some(owns) ? row : {
+			...row, chat_comments: (row.chat_comments ?? []).map(item => !owns(item)
 				? item : { ...item, answers: item.answers.map(entry => entry.author_kind === 'agent' && entry.user_message_id === answer.user_message_id && entry.cid === answer.cid && entry.created_at <= answer.created_at ? { ...entry, unread: false } : entry) }),
 		}));
-		await refreshChatReplyAttention(threadId);
+		await refreshChatReplyAttention(home);
 	}
 </script>
 
@@ -67,7 +82,7 @@
 		{#each comments as comment (`${comment.user_message_id}:${comment.cid}`)}
 			<div class="chat-comment-thread" data-chat-comment={comment.cid} data-comment-uuid={comment.id} tabindex="-1">
 				{#if !detached && !margin}<CommentQuote quote={comment.quote} />{/if}
-				<CommentThread comment={thread(comment)} readOnly={!onReply} flat={!margin} inList={listed} inMargin={margin} focused={margin && picked} opened={margin ? picked : opened} pickKey={margin ? chatPickKey(comment.id) : undefined} scrollOnFocus={!margin} hideReply={margin && !picked} hideOrphan={!detached} detachedNote="This text can’t be highlighted in the message." {keepReplyVisible} bind:replyText={() => chatCommentDrafts.get(comment.id), (text) => chatCommentDrafts.set(comment.id, text)} replyPending={!!chatCommentDrafts.reply(comment.id)?.posting} replyError={chatCommentDrafts.reply(comment.id)?.error ?? ''} chatSurface onViewed={(_, replyId) => viewed(comment, replyId)} onReply={async (_, text) => { for (const answer of comment.answers.filter(item => item.author_kind === 'agent' && item.unread)) void viewed(comment, answerId(answer)).catch(error => console.warn('Could not record the viewed reply', error)); await postReply(comment, text); }}>
+				<CommentThread comment={thread(comment)} readOnly={!onReply} flat={!margin} inList={listed} inMargin={margin} focused={margin && picked} opened={margin ? picked : opened} pickKey={margin ? chatPickKey(comment.id) : undefined} scrollOnFocus={!margin} hideReply={margin && !picked} hideOrphan={!detached} detachedNote="This text can’t be highlighted in the message." {keepReplyVisible} bind:replyText={() => chatCommentDrafts.get(comment.id), (text) => chatCommentDrafts.set(comment.id, text)} replyKey={chatCommentDrafts.replyKey(comment.id)} replyPending={!!chatCommentDrafts.reply(comment.id)?.posting} replyError={chatCommentDrafts.reply(comment.id)?.error ?? ''} chatSurface onViewed={(_, replyId) => viewed(comment, replyId)} onReply={async (_, text) => { for (const answer of comment.answers.filter(item => item.author_kind === 'agent' && item.unread)) void viewed(comment, answerId(answer)).catch(error => console.warn('Could not record the viewed reply', error)); await postReply(comment, text); }}>
 				{#snippet failure()}
 				{#each unsentSends(comment) as send (send.messageId)}
 					<div class="failed-reply" class:own={send.root} role="status">
@@ -89,8 +104,8 @@
 
 <style>
 	.failed-reply > .delivery-status { color: var(--text-secondary); font-size: var(--text-footnote); font-style: italic; margin-left: var(--space-1); }
-	.failed-reply > .delivery-status.terminal { color: var(--red); }
-	.delivery-failed-mark { display: inline-flex; align-items: center; justify-content: center; width: var(--space-4); height: var(--space-4); margin-left: var(--space-3); border-radius: var(--radius-circle, 50%); background: var(--red); color: var(--accent-on-fill); font-size: var(--text-caption); font-weight: 700; }
+	.failed-reply > .delivery-status.terminal { color: var(--red-text); }
+	.delivery-failed-mark { display: inline-flex; align-items: center; justify-content: center; width: var(--space-4); height: var(--space-4); margin-left: var(--space-3); border-radius: var(--radius-circle, 50%); background: var(--red); color: var(--accent-on-fill); font-size: var(--text-caption); font-weight: var(--fw-bold); }
 	/* Retry is the one way back for a failed comment, so on touch it is a full target. */
 	@media (pointer: coarse) { .failed-reply > .ct-link { min-width: var(--touch-target); min-height: var(--touch-target); padding-inline: var(--space-2); } }
 	.chat-comment-threads { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); padding-left: var(--space-3); border-left: 1px solid var(--border); }

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -22,9 +23,10 @@ import pytest
 from events import delivery
 from events.connectors import github_pr_quiet_reasons as reasons
 from events.connectors import github_pr_quiet_rows as rows
+from events.connectors import github_pr_quiet_unfound as unfound
 from events.connectors import github_pr_quiet_watch as watch
 from infra.settings import get_setting, set_setting
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 
 REPO = "o/r"
 H = "a" * 40
@@ -52,11 +54,17 @@ class FakeGitHub:
                 "required_status_checks": [{"context": c} for c in contexts]}}]
 
     def pr(self, number: int, head: str = H, *, state: str = "open",
-           draft: bool = False, mergeable: bool | None = True) -> None:
-        self.bodies[f"repos/{REPO}/pulls/{number}"] = {
+           draft: bool = False, mergeable: bool | None = True,
+           merged: bool | None = None, merged_at: str | None = None) -> None:
+        """``merged`` and ``merged_at`` are REST's own fields; None leaves ``merged`` out."""
+        body = {
             "state": state, "head": {"sha": head}, "base": {"ref": "main"}, "draft": draft,
             "mergeable": mergeable, "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "merged_at": merged_at,
         }
+        if merged is not None:
+            body["merged"] = merged
+        self.bodies[f"repos/{REPO}/pulls/{number}"] = body
 
     def runs(self, head: str, *runs: dict) -> None:
         """Each run is its own workflow unless it names one; its check suite
@@ -126,6 +134,8 @@ def _received(head: str, at: datetime = T0, repo: str = REPO, *, suite: int = 1)
 def gh(isolated_db, monkeypatch):
     watch._etags.clear()
     watch._review_required.clear()
+    unfound.new_sweep()
+    monkeypatch.setattr(unfound, "_last_logged", None)
     watch._status.update({"fired_count": 0})
     _received("0" * 40, T0 - timedelta(days=30), suite=0)  # the log has recorded suites for a month
     return FakeGitHub()
@@ -173,7 +183,7 @@ def _logged_without_suite_id(at: datetime) -> None:
 
 
 def _owner(number: int, tag: str = "owner") -> str:
-    thread = mk_session(f"{tag}-{number}")
+    thread = mk_thread(f"{tag}-{number}")
     register_pr(REPO, number, thread)
     return thread
 
@@ -226,7 +236,7 @@ def _failed_wake_setup(number: int, gh: FakeGitHub, monkeypatch) -> tuple[str, s
     from infra.database import write_transaction
 
     _webhook()
-    owner, parent = _owner(number), mk_session(f"quiet-parent-{number}")
+    owner, parent = _owner(number), mk_thread(f"quiet-parent-{number}")
     with write_transaction(None, scope="test_quiet_parent") as db:
         db.execute("UPDATE threads SET parent_thread_id=? WHERE id=?", (parent, owner))
     gh.pr(number)
@@ -387,8 +397,9 @@ async def test_review_missing_fires_after_45_minutes(gh, wakes, parked, monkeypa
         "a fired reason is not re-read")
     summary = wakes.await_args.args[2]
     assert summary == (
-        f"PR o/r#4: CI passed for head {H[:7]} 46 min ago, but the reviewer has not "
-        "finished. CORSIA has reported it. Do other work; do not poll."
+        f"PR o/r#4: CI passed for head {H[:7]} 46 min ago, and no review result is on "
+        "that commit. If the review is yours to start and none is running, start it now. "
+        "Otherwise CORSIA has reported it: do other work; do not poll."
     )
     assert len(parked) == 1, "the pending-reviewer wording promises a report"
 
@@ -672,6 +683,93 @@ async def test_ended_pr_reads_only_its_pull_and_drops_its_rows(gh, wakes, parked
     assert get_setting("pr_quiet:o/r#11") is None
 
 
+def _pr_record(number: int) -> tuple[str | None, list]:
+    """The PR's recorded end and whether each of its pane rows is retired."""
+    from infra.database import get_db
+
+    db = get_db()
+    state = db.execute(
+        "SELECT json_extract(metadata, '$.pr_state') FROM artifact_identities "
+        "WHERE external_id=?", (f"{REPO}#{number}",),
+    ).fetchone()[0]
+    retired = [row[0] is not None for row in db.execute(
+        "SELECT r.retired_at FROM artifact_registrations r "
+        "JOIN artifact_identities i ON i.id=r.artifact_id WHERE i.external_id=?",
+        (f"{REPO}#{number}",),
+    )]
+    return state, retired
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("merged, end", [(True, "merged"), (False, "closed")])
+async def test_an_end_the_webhook_never_recorded_is_recorded_from_the_read(
+    gh, wakes, parked, monkeypatch, merged, end,
+):
+    """A PR the registry still holds open (its close webhook never landed, or it
+    was registered after it closed) is ended from the read the sweep already
+    makes: its file-list rows leave, nothing wakes, and the next sweep no longer
+    reads it. The only notice is the file list's own refresh frame."""
+    from registry import pr_lifecycle
+
+    frames: list = []
+    monkeypatch.setattr(pr_lifecycle, "deliver", lambda messages: frames.extend(messages))
+    _webhook()
+    _owner(31)
+    gh.pr(31, state="closed", merged=merged,
+          merged_at="2026-11-30T10:00:00Z" if merged else None)
+
+    await _sweep(gh, T0, monkeypatch)
+    assert _pr_record(31) == (end, [True])
+    assert gh.reads == ["repos/o/r/pulls/31"]
+    assert wakes.await_count == 0
+    assert [frame["type"] for _user, frame in frames] == ["artifacts_changed"]
+
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=5), monkeypatch)
+    assert gh.reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_merge_time_alone_records_merged(gh, wakes, parked, monkeypatch):
+    """The REST read's rule (``pr_end_from_read``): a merge time means merged even
+    without the ``merged`` flag, as the one-time reconciliation has always read it."""
+    _webhook()
+    _owner(32)
+    gh.pr(32, state="closed", merged_at="2026-11-30T10:00:00Z")
+
+    await _sweep(gh, T0, monkeypatch)
+    assert _pr_record(32) == ("merged", [True])
+    assert wakes.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_of_ended_prs_ends_in_one_sweep_without_waking_anyone(
+    gh, wakes, parked, monkeypatch,
+):
+    """The first sweep after this change ends every stale PR it reads. Each
+    costs the one read it already cost and one file-list refresh frame; no
+    thread is woken and no plan is touched."""
+    from registry import pr_lifecycle
+
+    frames: list = []
+    monkeypatch.setattr(pr_lifecycle, "deliver", lambda messages: frames.extend(messages))
+    resolved = AsyncMock(return_value=True)
+    monkeypatch.setattr(delivery, "deliver_and_resolve_to_thread", resolved)
+    _webhook()
+    numbers = range(40, 60)
+    for number in numbers:
+        _owner(number)
+        gh.pr(number, state="closed", merged=number % 2 == 0,
+              merged_at="2026-11-30T10:00:00Z" if number % 2 == 0 else None)
+
+    await _sweep(gh, T0, monkeypatch)
+    assert all(_pr_record(n)[1] == [True] for n in numbers)
+    assert len(gh.reads) == len(numbers)
+    assert wakes.await_count == 0 and resolved.await_count == 0
+    assert len(frames) == len(numbers)
+    assert {frame["type"] for _user, frame in frames} == {"artifacts_changed"}
+
+
 @pytest.mark.asyncio
 async def test_settled_head_stays_silent_for_days_on_pulls_reads_alone(gh, wakes, parked,
                                                                        monkeypatch):
@@ -706,6 +804,300 @@ async def test_reads_are_conditional_and_a_304_reuses_the_cached_body(gh, monkey
         return subprocess.CompletedProcess(args, 0, "HTTP/2.0 304 Not Modified\n\n", "")
 
     assert await watch._get(not_modified, "repos/o/r/pulls/13") == first
+
+
+# -- A PR GitHub cannot find is not asked every sweep, and is not lost --
+
+
+@pytest.mark.asyncio
+async def test_a_pr_github_cannot_find_is_asked_again_on_a_doubling_wait(gh, wakes, parked,
+                                                                         monkeypatch):
+    _webhook()
+    _owner(30)  # GitHub answers 404 for it, and no other PR in its repository reads
+
+    asked = []
+    for minutes in (0, 5, 10, 15, 20, 25, 30, 35, 65, 70):
+        gh.reads.clear()
+        await _sweep(gh, T0 + timedelta(minutes=minutes), monkeypatch)
+        if gh.reads:
+            assert gh.reads == ["repos/o/r/pulls/30"]
+            asked.append(minutes)
+        status = watch.quiet_watch_status()
+        assert (status["state"], status["reason"]) == ("enabled", None), minutes
+
+    assert asked == [0, 10, 30, 70], "waits of two, four, then eight sweep intervals"
+    assert get_setting("pr_quiet:o/r#30") == {
+        "unfound": 4, "unfound_until": (T0 + timedelta(minutes=70 + 80)).isoformat(),
+    }
+    assert wakes.await_count == 0
+
+    watch._etags.clear()  # a restart keeps the wait: it lives in the settings row
+    gh.pr(30)  # the PR becomes readable while its wait still runs
+    gh.runs(H)
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=145), monkeypatch)
+    assert gh.reads == []
+    await _sweep(gh, T0 + timedelta(minutes=150), monkeypatch)
+    assert gh.reads[0] == "repos/o/r/pulls/30"
+    row = get_setting("pr_quiet:o/r#30")
+    assert row["head"] == H and "unfound" not in row and "unfound_until" not in row
+
+
+@pytest.mark.asyncio
+async def test_a_pr_that_comes_back_is_swept_again_and_not_woken_twice(gh, wakes, parked,
+                                                                       monkeypatch):
+    _webhook()
+    _owner(31)
+    gh.pr(31)
+    gh.runs(H)  # CI never starts
+    await _sweep(gh, T0, monkeypatch)
+    await _sweep(gh, T0 + timedelta(minutes=31), monkeypatch)
+    assert _reasons(wakes) == [reasons.CI_NOT_STARTED]
+    fired = get_setting("pr_quiet:o/r#31")["fired"]
+
+    pull = gh.bodies.pop("repos/o/r/pulls/31")  # its repository goes out of reach
+    await _sweep(gh, T0 + timedelta(minutes=35), monkeypatch)
+    row = get_setting("pr_quiet:o/r#31")
+    assert (row["unfound"], row["head"], row["fired"]) == (1, H, fired)
+
+    gh.bodies["repos/o/r/pulls/31"] = pull  # and comes back on the same head
+    for minutes in (45, 50):
+        gh.reads.clear()
+        await _sweep(gh, T0 + timedelta(minutes=minutes), monkeypatch)
+        assert gh.reads[0] == "repos/o/r/pulls/31", "read every sweep again"
+    row = get_setting("pr_quiet:o/r#31")
+    assert "unfound" not in row and "unfound_until" not in row
+    assert row["fired"] == fired
+    assert _reasons(wakes) == [reasons.CI_NOT_STARTED], "no second wake for the same head"
+
+
+@pytest.mark.asyncio
+async def test_an_unfound_pr_leaves_a_readable_one_swept_every_time(gh, wakes, parked, monkeypatch):
+    _webhook()
+    _owner(32)  # GitHub answers 404 for it
+    owner = _owner(33)
+    gh.pr(33)
+    gh.runs(H, run("failure"))  # finished at T0, and no event reached the log
+
+    for minutes in (9, 11, 16, 21):
+        await _sweep(gh, T0 + timedelta(minutes=minutes), monkeypatch)
+        assert watch.quiet_watch_status()["state"] == "enabled"
+
+    assert gh.reads.count("repos/o/r/pulls/33") == 4
+    assert gh.reads.count("repos/o/r/pulls/32") == 2, "asked at 9 and, its wait over, at 21"
+    assert _reasons(wakes) == [reasons.CI_EVENT_MISSING]
+    assert wakes.await_args.args[0] == owner
+
+
+def _found(gh: FakeGitHub, number: int) -> None:
+    """An owned PR GitHub reads as open with green CI received: swept quietly every time."""
+    _owner(number)
+    gh.pr(number)
+    gh.runs(H, run("success"))
+    _received(H)
+
+
+@pytest.mark.asyncio
+async def test_a_pr_not_found_twice_ends_as_closed_when_its_repository_reads(
+    gh, wakes, parked, monkeypatch,
+):
+    """GitHub has no such pull request, twice in a row, while another PR in the same
+    repository reads as found: it is ended as closed, so its file-list rows leave,
+    nothing wakes, and it is never read again. The first not-found only starts the wait."""
+    from registry import pr_lifecycle
+
+    frames: list = []
+    monkeypatch.setattr(pr_lifecycle, "deliver", lambda messages: frames.extend(messages))
+    _webhook()
+    _owner(35)
+    _found(gh, 90)
+
+    await _sweep(gh, T0, monkeypatch)
+    assert _pr_record(35) == (None, [False])
+    assert get_setting("pr_quiet:o/r#35")["unfound"] == 1
+
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=10), monkeypatch)
+    assert "repos/o/r/pulls/35" in gh.reads and "repos/o/r" not in gh.reads
+    assert _pr_record(35) == ("closed", [True])
+    assert get_setting("pr_quiet:o/r#35") is None
+    assert _pr_record(90) == (None, [False])
+    assert wakes.await_count == 0
+    assert [frame["type"] for _user, frame in frames] == ["artifacts_changed"]
+
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(days=30), monkeypatch)
+    assert "repos/o/r/pulls/35" not in gh.reads
+
+
+@pytest.mark.asyncio
+async def test_a_404_on_every_pulls_read_in_a_repository_ends_nothing(gh, wakes, parked, monkeypatch):
+    """A fault that answers 404 for every pulls read in a repository (or a lost
+    repository) can't be told from gone PRs: no PR there read as found, so none is
+    ended, however many not-founds in a row; each keeps the doubling wait. A PR
+    ended here was never closed on GitHub, and no reopen event would restore it.
+    The repository itself reads, so reading it can't stand in for the guard."""
+    gh.bodies[f"repos/{REPO}"] = {"full_name": REPO}
+    _webhook()
+    _owner(31)
+    _owner(32)
+
+    for minutes in (0, 10, 30, 70):
+        await _sweep(gh, T0 + timedelta(minutes=minutes), monkeypatch)
+    assert [_pr_record(n) for n in (31, 32)] == [(None, [False])] * 2
+    assert [get_setting(f"pr_quiet:o/r#{n}")["unfound"] for n in (31, 32)] == [4, 4]
+
+    gh.pr(31)  # the fault clears: 31 reads open at the end of its wait and is swept again,
+    gh.runs(H, run("success"))  # and 32, still not found beside a found PR, now ends
+    _received(H)
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=150), monkeypatch)
+    assert {"repos/o/r/pulls/31", "repos/o/r/pulls/32"} <= set(gh.reads)
+    assert "unfound" not in get_setting("pr_quiet:o/r#31")
+    assert _pr_record(31) == (None, [False])
+    assert _pr_record(32) == ("closed", [True])
+    assert wakes.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_gone_prs_swept_before_the_found_one_still_end_in_that_sweep(
+    gh, wakes, parked, monkeypatch,
+):
+    """Ends are decided once every PR is read, so sweep order doesn't matter."""
+    _webhook()
+    for number in (40, 41, 42):
+        _owner(number)
+    _found(gh, 90)
+
+    await _sweep(gh, T0, monkeypatch)
+    await _sweep(gh, T0 + timedelta(minutes=10), monkeypatch)
+    assert [_pr_record(n)[0] for n in (40, 41, 42)] == ["closed"] * 3
+    assert wakes.await_count == 0
+
+
+def _ran_out_wait(number: int, answers: int) -> None:
+    """A row whose not-found wait has run out: due at the next sweep at ``T0``."""
+    key = f"pr_quiet:o/r#{number}"
+    set_setting(key, {**(get_setting(key) or {}), "unfound": answers,
+                      "unfound_until": (T0 - timedelta(minutes=1)).isoformat()})
+
+
+@pytest.mark.asyncio
+async def test_a_run_out_wait_with_nothing_found_in_its_repository_waits_again(
+    gh, wakes, parked, monkeypatch,
+):
+    _webhook()
+    _owner(46)
+    _ran_out_wait(46, 12)
+
+    await _sweep(gh, T0, monkeypatch)
+    assert get_setting("pr_quiet:o/r#46")["unfound"] == 13
+    assert _pr_record(46) == (None, [False])
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=10), monkeypatch)
+    assert "repos/o/r/pulls/46" not in gh.reads, "the new wait is kept"
+
+
+@pytest.mark.asyncio
+async def test_not_found_waits_and_ends_are_summarised_at_warning_only_on_change(
+    gh, wakes, parked, monkeypatch, caplog,
+):
+    """Per-row lines are INFO, which a served install drops; the summary is one
+    WARNING line at the end of a sweep, counts first, only when it changed."""
+    caplog.set_level(logging.WARNING, logger=unfound.__name__)
+    _webhook()
+    _owner(47)
+    _owner(48)
+    _found(gh, 90)
+    _ran_out_wait(48, 2)
+
+    def summaries() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name == unfound.__name__]
+
+    until = (T0 + timedelta(minutes=10)).isoformat()
+    await _sweep(gh, T0, monkeypatch)  # 47 starts its wait, 48 ends
+    assert summaries() == [
+        f"pr-quiet-watch: 1 PRs ended as gone, 1 inside a not-found wait (next reads {until} "
+        f"to {until}); ended: o/r 48; waiting: o/r 47",
+    ]
+    await _sweep(gh, T0 + timedelta(minutes=5), monkeypatch)  # the ended set emptied: a new line
+    assert summaries()[1] == (
+        f"pr-quiet-watch: 0 PRs ended as gone, 1 inside a not-found wait (next reads {until} "
+        f"to {until}); waiting: o/r 47"
+    )
+    await _sweep(gh, T0 + timedelta(minutes=7), monkeypatch)  # unchanged: no line
+    assert len(summaries()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_pr_read_open_between_two_not_founds_is_not_ended(gh, wakes, parked, monkeypatch):
+    """A read that shows the PR clears its not-found count, so a later single
+    not-found starts the wait again and does not end a PR that exists."""
+    _webhook()
+    _owner(36)
+
+    await _sweep(gh, T0, monkeypatch)  # not found once
+    gh.pr(36)
+    gh.runs(H, run("success"))
+    _received(H)
+    await _sweep(gh, T0 + timedelta(minutes=10), monkeypatch)  # read open
+    assert "unfound" not in get_setting("pr_quiet:o/r#36")
+
+    gh.bodies.pop("repos/o/r/pulls/36")
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=15), monkeypatch)  # not found once again
+    assert gh.reads == ["repos/o/r/pulls/36"]
+    assert _pr_record(36) == (None, [False])
+    assert get_setting("pr_quiet:o/r#36")["unfound"] == 1
+
+    gh.pr(36)  # and it reads open at the end of its wait: still swept, never ended
+    gh.reads.clear()
+    await _sweep(gh, T0 + timedelta(minutes=25), monkeypatch)
+    assert gh.reads[0] == "repos/o/r/pulls/36"
+    assert _pr_record(36) == (None, [False])
+    assert wakes.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_pr_read_that_fails_another_way_is_asked_next_sweep(gh, wakes, parked, monkeypatch):
+    _webhook()
+    _owner(34)
+    gh.pr(34)
+    gh.failures["repos/o/r/pulls/34"] = "502 Bad Gateway"
+
+    await _sweep(gh, T0, monkeypatch)
+    status = watch.quiet_watch_status()
+    assert (status["state"], status["reason"]) == ("degraded", "http_502")
+    assert get_setting("pr_quiet:o/r#34") is None
+    await _sweep(gh, T0 + timedelta(minutes=5), monkeypatch)
+    assert gh.reads == ["repos/o/r/pulls/34"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_logged_with_what_gh_reported(gh, wakes, parked, monkeypatch, caplog):
+    """The log names the cause on one line, the status keeps the short class, and the next PR is still read."""
+    caplog.set_level(logging.WARNING, logger=watch.__name__)
+    _webhook()
+    _owner(53)
+    _owner(52)  # The newest is read first, so the failure comes before the other read.
+    gh.pr(53)
+    gh.runs(H, run("success"))
+    _received(H)
+    broken, pulls = f"repos/{REPO}/pulls/52", []
+
+    def runner(args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess:
+        if "/pulls/" in args[-1]:
+            pulls.append(args[-1])
+        if args[-1] == broken:
+            return subprocess.CompletedProcess(args, 1, "", "error connecting to api.github.com\ncheck your connection\n")
+        return gh(args, timeout)
+
+    await _sweep(runner, T0, monkeypatch)
+    assert [r.getMessage() for r in caplog.records if r.name == watch.__name__] == [
+        "pr-quiet-watch: o/r#52 failed: gh_error: error connecting to api.github.com check your connection",
+    ]
+    assert watch._status["last_error"] == "gh_error"
+    assert pulls == [broken, f"repos/{REPO}/pulls/53"]
 
 
 # -- Test 9: one health report per 6 h, however many PRs --
@@ -998,6 +1390,41 @@ def test_a_cancelled_run_superseded_by_a_newer_run_drops_out():
     assert reasons.ci_state(body).completed_at is None, "a rerunning workflow is not finished"
 
 
+@pytest.mark.parametrize("listed", [1, -1], ids=["oldest-first", "newest-first"])
+@pytest.mark.parametrize("older, conclusion, cancelled", [
+    ("success", "success", ()),
+    (None, None, ()),
+    ("skipped", "cancelled", (("CLA", 12),)),
+    ("failure", "cancelled", (("CLA", 12),)),
+])
+def test_a_newer_cancelled_duplicate_never_hides_a_pass_or_a_run_still_going(
+    older, conclusion, cancelled, listed,
+):
+    """#2188: one trigger fired twice and GitHub cancelled the newer copy."""
+    runs = [run(older, workflow_id=1, id=11, name="CLA"),
+            run("cancelled", workflow_id=1, id=12, name="CLA")]
+    ci = reasons.ci_state({"workflow_runs": runs[::listed]})
+    assert (ci.conclusion, ci.cancelled) == (conclusion, cancelled)
+    assert ci.started
+
+
+@pytest.mark.asyncio
+async def test_a_green_head_with_a_cancelled_duplicate_wakes_nobody(gh, wakes, parked, monkeypatch):
+    _webhook()
+    _owner(36)
+    gh.pr(36)
+    gh.runs(H, run("success", workflow_id=1, id=11), run("cancelled", workflow_id=1, id=12))
+    gh.reviewer(H, "success", present="success")
+    _received(H, suite=11)
+    _received(H, suite=12)
+
+    await _sweep(gh, T0 + timedelta(minutes=46), monkeypatch)
+
+    assert wakes.await_count == 0
+    assert parked == []
+    assert get_setting("pr_quiet:o/r#36")["settled"] is not None, "a green head stops its reads"
+
+
 @pytest.mark.asyncio
 async def test_cancelled_ci_wakes_to_rerun_and_never_blames_the_reviewer(gh, wakes, parked,
                                                                          monkeypatch):
@@ -1262,3 +1689,60 @@ def test_signed_out_gh_disables_the_sweep(gh, monkeypatch):
     assert watch.disabled_reason(gh) == "gh_signed_out"
     monkeypatch.setenv(watch.DISABLE_ENV, "1")
     assert watch.disabled_reason(gh) == "config_off"
+
+
+def _wake_for_owner_77():
+    owner = _owner(77)
+    candidate = watch.Candidate(owner, f"{REPO}#77", REPO, 77)
+    view = reasons.PrView(REPO, 77, H, False, "MERGEABLE", "u")
+    ci = reasons.CiState(True, T0, "cancelled", (("Backend", 7),), ((7, T0),), "a1")
+    return owner, watch._wake(candidate, view, ci, reasons.CI_CANCELLED, T0, None)
+
+
+@pytest.mark.asyncio
+async def test_wake_cancelled_during_the_row_read_claims_nothing(isolated_db, monkeypatch):
+    """The owner chat's row is read before the claim, so a cancelled read leaves no marker."""
+    order: list[str] = []
+
+    async def held_read(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        await asyncio.get_running_loop().create_future()  # never resolves
+
+    monkeypatch.setattr(watch, "run_in_db", held_read)
+    _, coro = _wake_for_owner_77()
+    coro.send(None)  # runs to the first pool call and suspends there
+    with pytest.raises(asyncio.CancelledError):
+        coro.throw(asyncio.CancelledError())
+    assert order == ["get_thread"], order
+
+
+@pytest.mark.asyncio
+async def test_wake_reaches_the_send_without_suspending_after_the_claim(isolated_db, monkeypatch):
+    """Nothing suspends between the claim job returning and the send.
+
+    With the pool calls run inline, the wake is driven by hand: it must reach
+    ``send_thread_input`` on that one drive, with the row it read before the
+    claim and no read inside delivery. This does not cover a caller cancelled
+    while the claim job itself is queued or running: that job still commits.
+    """
+    order: list[str] = []
+
+    async def inline(fn, *args, **kwargs):
+        order.append(fn.__name__)
+        return fn(*args, **kwargs)
+
+    async def record_send(thread_id, thread_row, content, **_kwargs):
+        order.append(f"send:{thread_row['id']}")
+        await asyncio.get_running_loop().create_future()  # never resolves
+
+    monkeypatch.setattr(watch, "run_in_db", inline)
+    monkeypatch.setattr(rows, "update_head_state", lambda *args, **kwargs: True)
+    monkeypatch.setattr(delivery, "get_thread", lambda *args, **kwargs: order.append("delivery read"))
+    monkeypatch.setattr(delivery, "send_thread_input", record_send)
+
+    owner, coro = _wake_for_owner_77()
+    try:
+        coro.send(None)  # the synchronous drive: no loop scheduling in between
+        assert order == ["get_thread", "<lambda>", f"send:{owner}"], order
+    finally:
+        coro.close()

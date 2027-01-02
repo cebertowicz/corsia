@@ -23,7 +23,7 @@
 		if (!imageInput) return 'Not checked yet.';
 		const answer = imageInput.result === 'yes' ? 'Accepts images.'
 			: imageInput.result === 'no' ? 'Text only.'
-			: 'Could not be determined.';
+			: 'Couldn’t be determined.';
 		return `${answer} ${imageInput.detail}`;
 	});
 
@@ -33,7 +33,7 @@
 		const r = await setModelImageInput(serverId, modelId, choice);
 		saving = false;
 		if (!r.ok) {
-			errMsg = r.message ?? 'Could not save image support.';
+			errMsg = r.message ?? 'Couldn’t save image support.';
 			return;
 		}
 		draft = null;

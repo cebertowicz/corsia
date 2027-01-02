@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta, timezone
 from threading import Event
 from typing import Annotated, Any
 
@@ -12,10 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from api.measurement_agents import AGENTS_SORTS, TABLE_METRICS, build_agents
 from api.measurement_agent_kpis import router as agent_kpis_router
 from api.measurement_average import add_averages
+from api.measurement_corrected_mistakes import register_corrected_mistakes_routes
 from api.measurement_cost import register_cost_route
 from api.measurement_findings import derive_findings_state
 from api.measurement_join import joined_read
 from api.measurement_limits import first_recorded_period, limits_by_period, router as limits_router
+from api.measurement_no_task_calls import router as no_task_calls_router
 from api.measurement_recent import router as recent_router
 from api.measurement_workflow_share import workflow_share_family
 from api.measurement_workflows import router as workflows_router
@@ -29,12 +30,14 @@ from api.measurement_breaks import (
 )
 from api.measurement_registry import REGISTRY, data_start, period_measured
 from api.measurement_series_selection import metric_spine, requested_series
+from api.measurement_updates import UPDATE_METRICS, update_value
 from api.measurement_models import models_read, task_chain_costs
 from api.measurement_partial import current_period_outcomes
 from api.measurement_queries import prepare_outcome_periods, query_family
 from api.measurement_size import size_family, size_rows
 from api.measurement_windows import series_windows
-from api.measurement_scope import resolve_grain, scope_cte, validate_scope
+from api.measurement_scope import resolve_grain, validate_scope
+from api.measurement_index_cost import index_cost
 from infra.auth import require_user
 from infra.database import get_db
 from infra.db_async import run_bulk
@@ -47,6 +50,7 @@ router = APIRouter(prefix="/api/measurement", tags=["measurement"])
 router.include_router(limits_router)
 router.include_router(recent_router)
 router.include_router(workflows_router)
+router.include_router(no_task_calls_router)
 router.include_router(agent_kpis_router)
 
 
@@ -96,7 +100,7 @@ async def measurement_lessons(
 
 
 def _row(metric: str, period: str, source: dict[str, Any] | None, scoped_agent: bool, partial: bool = False,
-         grain: Grain | None = None, first_presence_period: str | None = None, source_start: str | None = None,
+         first_presence_period: str | None = None, source_start: str | None = None,
          breaks: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Apply registry-owned thresholds and presentation flags to one aggregate row.
 
@@ -124,16 +128,11 @@ def _row(metric: str, period: str, source: dict[str, Any] | None, scoped_agent: 
         value = (source.get("raised", 0) + source.get("user_holds", 0) + source.get("corrections", 0)) / n if n else None
     elif metric in COVERAGE_METRICS: value, n = coverage_value(metric, source)
     elif metric in MACHINERY_METRICS: value, n = machinery_value(metric, source)
-    elif metric == "took_recommendation_pct":
-        n = int(source.get("answered", 0) or 0)
-        value = source.get("recommendation", 0) / n if n else None
-    elif metric == "answered_other_pct":
-        n = int(source.get("answered", 0) or 0)
-        value = source.get("other", 0) / n if n else None
-    elif metric == "answered_neither_pct":
-        n = int(source.get("answered", 0) or 0)
-        value = source.get("neither", 0) / n if n else None
+    elif metric in {"took_recommendation_pct", "answered_other_pct", "answered_neither_pct"}:
+        n, answer = int(source.get("answered", 0) or 0), {"took_recommendation_pct": "recommendation", "answered_other_pct": "other"}.get(metric, "neither")
+        value = source.get(answer, 0) / n if n else None
     elif metric == "under_workflow_pct": value = source.get("under_workflow", 0) / n if n else None
+    elif metric in UPDATE_METRICS: value, n = update_value(metric, source)
     elif metric == "fresh_tokens":
         # The calls behind the period: it is measured when any were recorded. A period whose
         # every call carried no count has no figure, and is never served as zero tokens.
@@ -223,7 +222,7 @@ async def series_payload(requested: list[str], project: str, agent: str, page_gr
         by_period = {row["period"]: row for row in family_rows[family]}
         sources = by_period if family != "tokens" else {}
         source_start = first_availability_period(breaks[metric])
-        eligible_periods = metric_spine(metric, spine, first_limit_period, first_presence, source_start, page_grain)
+        eligible_periods = metric_spine(metric, spine, first_limit_period, first_presence, source_start)
         drawn = [period for period in eligible_periods if period in page_grain.served]
         eligible_periods = recorded_periods(family, eligible_periods, by_period)
         eligible, first_row = set(eligible_periods), len(rows)
@@ -247,15 +246,15 @@ async def series_payload(requested: list[str], project: str, agent: str, page_gr
                 # The total starts at its first recorded period; no leading gap or uncounted mark precedes it.
                 recorded = [period for period in periods if measured(metric, period) and (by_period.get(period) or {}).get("usage_rows")]
                 periods = [period for period in periods if recorded and period >= recorded[0]]
-            rows.extend(_row(metric, period, by_period.get(period), selected_scope["agent"] is not None, period == current_period and metric == "fresh_tokens", page_grain, first_presence, source_start, breaks[metric]) for period in periods)
+            rows.extend(_row(metric, period, by_period.get(period), selected_scope["agent"] is not None, period == current_period and metric == "fresh_tokens", first_presence, source_start, breaks[metric]) for period in periods)
         else:
-            rows.extend(_row(metric, period, sources.get(period), selected_scope["agent"] is not None, grain=page_grain, first_presence_period=first_presence, source_start=source_start, breaks=breaks[metric]) for period in drawn)
+            rows.extend(_row(metric, period, sources.get(period), selected_scope["agent"] is not None, first_presence_period=first_presence, source_start=source_start, breaks=breaks[metric]) for period in drawn)
             if metric in COVERAGE_METRICS and measured(metric, current_period):
-                rows.append(_row(metric, current_period, sources.get(current_period), selected_scope["agent"] is not None, True, page_grain, first_presence, source_start, breaks[metric]))
+                rows.append(_row(metric, current_period, sources.get(current_period), selected_scope["agent"] is not None, True, first_presence, source_start, breaks[metric]))
             if metric == "outcomes" and outcomes_so_far is not None:
-                rows.append(_row(metric, current_period, {"outcomes": outcomes_so_far}, False, True, page_grain, first_presence, source_start, breaks[metric]))
+                rows.append(_row(metric, current_period, {"outcomes": outcomes_so_far}, False, True, first_presence, source_start, breaks[metric]))
         pooling = {"measured": rate_measured, "size_minimum_n": REGISTRY[metric].minimum_n if family == "size" else None,
-                   "row": lambda name, period, source: _row(name, period, source, selected_scope["agent"] is not None, grain=page_grain, first_presence_period=first_presence, source_start=first_availability_period(breaks[name]), breaks=breaks[name])}
+                   "row": lambda name, period, source: _row(name, period, source, selected_scope["agent"] is not None, first_presence_period=first_presence, source_start=first_availability_period(breaks[name]), breaks=breaks[name])}
         # Every series pools the window its card names; a size series' comparability marks its rows, never its window.
         windows[metric] = series_windows(metric, page_grain, by_period, periods=set(eligible_periods), **pooling)
         add_averages(rows[first_row:], metric, page_grain, eligible, by_period, **pooling)
@@ -278,15 +277,9 @@ async def measurement_index(project: str = Query(...), agent: str = Query(...),
         try:
             selected_scope = validate_scope(db, user["id"], project, agent)
             params = selected_scope.params(user["id"])
-            cost = db.execute(scope_cte() + """
-                SELECT COALESCE(SUM(cost_usd),0) AS known_cost_usd, COUNT(*) AS n,
-                  COUNT(*)-COUNT(cost_usd) AS unknown_cost_rows
-                FROM llm_usage WHERE thread_id IN (SELECT id FROM scope_threads)
-            """, params).fetchone()
-            total = int(cost["n"] or 0)
+            cost_metadata = index_cost(db, params)
             breaks = derive_breaks(db, REGISTRY, resolve_grain("days", zone))
-            return selected_scope.response(), {"known_cost_usd": float(cost["known_cost_usd"] or 0),
-                                               "unknown_cost_share": (int(cost["unknown_cost_rows"] or 0) / total if total else 0)}, presence_coverage(db, user["id"], zone), breaks
+            return selected_scope.response(), cost_metadata, presence_coverage(db, user["id"], zone), breaks
         finally:
             db.close()
 
@@ -398,3 +391,4 @@ async def measurement_models(
 
 
 register_cost_route(router, require_user=require_user, resolve_grain=resolve_grain)
+register_corrected_mistakes_routes(router, require_user=require_user)

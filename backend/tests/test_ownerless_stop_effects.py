@@ -22,7 +22,7 @@ async def test_ownerless_stop_receipt_does_not_depend_on_successor(
     import ws
     from infra import state, thread_execution
     from infra.input_admission import accept_thread_input
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
     from ws.subagent_control import handle_subagent_stop
 
     identity, _event = _active_turn(main_db, "orphan")

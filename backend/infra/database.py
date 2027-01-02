@@ -6,24 +6,28 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from time import thread_time
 from typing import Callable, Iterator
 
 import infra.startup_progress as startup_progress
 import infra.write_admission as write_admission  # mypy resolves a new submodule only this way
-from infra import write_effects, write_lock_window
+from infra import db_hold_spans, write_effects, write_lock_window
 from infra.db_loop_guard import guard_write_off_event_loop
 from infra.db_hold_callers import hold_callers
 from infra.db_wal_checkpoint import WalCheckpoint, checkpoint_after_write
 from infra.config import DB_PATH
 from infra.db_connection import (
-    _NoOpClose, PooledConnection, ThreadConnectionLifetime, apply_thread_lane, checkpoint_and_close,
-    refuse_lane_write, register_message_sql_functions,
+    _NoOpClose, PooledConnection, ThreadConnectionLifetime, apply_thread_lane, checkpoint_wal,
+    is_lock_refusal, refuse_lane_write, register_message_sql_functions, report_unfinished_statements,
+    retire_connections,
 )
 
 log = logging.getLogger(__name__)
 
 _thread_local = threading.local()
-_pool_lock = threading.Lock()
+# No lock: a connection's finalizer can interrupt any thread here and would wait for a lock that thread
+# holds. Use only append, remove, len and list(): on Python 3.11 a finalizer can also run inside
+# .copy() or a slice, after it has read the length, and the copy comes out wrong.
 _all_connections: list[sqlite3.Connection] = []
 
 CONNECTION_BUSY_TIMEOUT_MS = 5000
@@ -36,47 +40,34 @@ CONNECTION_BUSY_TIMEOUT_SECONDS = CONNECTION_BUSY_TIMEOUT_MS / 1000
 # CORSIA_ADMISSION_* (errorcode=None) apart. _log_database_lock, write_admission.sqlite_errorname_tag
 # and write_admission._log_slow_wait, plus write_lock_window, are that fix's acceptance evidence: delete them in the change
 # that settles it (24 h of production with zero in-process lock refusals), and no later than
-# 2026-12-14.
+# 2027-01-15.
 # (2) Slow write holds stall every other writer on the file. The slow-hold warning names the
-# holding callers (hold_callers) so each slow writer can be fixed: delete it once production
-# logs show no hold over WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than
-# 2026-12-14. Keeping either past its date needs a reviewed change that says why and sets a new one.
+# holding callers (hold_callers), inclusive timings and process CPU, page-ins and block I/O (db_hold_spans).
+# Spans: digest, status, commit, sql, turn-end effects, harvest, live_project, worker_end, rollup, deleg_facts, account_fs, dispatch, mut_wake, touched, account_holds, and an upgrade's backup_sync, backup_clone, backup_open, backup_fold, step_<from version> and validate; status can nest in digest.
+# Delete them together once production logs show no hold over
+# WRITE_TRANSACTION_SLOW_SECONDS for 7 consecutive days, and no later than 2027-01-15.
+# Keeping either diagnostic past its date needs a reviewed change that says why and sets a new one: (2) moved from 2026-12-14 to 2027-01-15: write holds of 1 to 4.4 s with no CPU were still logged on Dec 20, 2026, and their cause is not yet named. (1) moved from 2026-12-14 to 2027-01-15: in-process admission refusals still occurred on Dec 25, 2026 (one 38 s hold refused four callers), so its settle condition is not met, and the per-minute window line is read together with the slow-hold warning.
 WRITE_TRANSACTION_SLOW_SECONDS = 1.0
 
 
-def _finish_write_hold(scope: str, started_at: float | None, admission: write_admission.Admission | None) -> None:
+def _finish_write_hold(scope: str, started_at: float | None, admission: write_admission.Admission | None,
+                       spans: dict[str, tuple[int, float]], started_thread: int | None,
+                       started_cpu: float | None, started_usage: db_hold_spans.Usage | None = None) -> None:
     if started_at is None:  # BEGIN never succeeded, so nothing was held
         return
     held_for = time.monotonic() - started_at
     if admission is not None and admission.ticket is write_admission.MAIN_TICKET:
         write_lock_window.window.hold(scope, held_for, held_for < WRITE_TRANSACTION_SLOW_SECONDS)
     if held_for >= WRITE_TRANSACTION_SLOW_SECONDS:
-        log.warning(
-            "SQLite write transaction held: scope=%s held=%.3fs callers=%s",
-            scope, held_for, hold_callers(),
-        )
-
-
-def is_lock_refusal(error: BaseException) -> bool:
-    """Whether SQLite refused this write because another writer holds the lock.
-
-    Classify on the exception type as well as the message: this codebase builds
-    strings like "bridge error: OperationalError: database is locked" and can
-    re-raise them as ordinary errors, so matching on text alone would report a
-    downstream report of a lock as if it were fresh contention. By code, only
-    the BUSY family names another writer; LOCKED is a table lock within one
-    connection or shared cache that waiting never clears, so it is not one.
-    """
-    code = getattr(error, "sqlite_errorcode", None)
-    return isinstance(error, sqlite3.OperationalError) and (
-        "database is locked" in str(error).lower()
-        or (isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY)
-    )
+        cpu = (f"held_cpu={thread_time() - started_cpu:.3f}s"
+               if started_thread == threading.get_ident() and started_cpu is not None else "same_thread=0")
+        log.warning("SQLite write transaction held: scope=%s held=%.3fs spans=%s callers=%s %s%s", scope, held_for,
+                    db_hold_spans.format_spans(spans), hold_callers(), cpu, db_hold_spans.format_hold(started_usage, spans))
 
 
 def _log_database_lock(scope: str, error: BaseException) -> None:
-    """Report lock contention, and only lock contention, with its holders."""
-    if is_lock_refusal(error):
+    """Distinguish unfinished statements from lock contention in diagnostics."""
+    if not report_unfinished_statements(scope, error) and is_lock_refusal(error):
         log.error("SQLite database is locked: refused_scope=%s holders=%s errorcode=%s errorname=%s",
                   scope, write_admission.holders_summary(),
                   getattr(error, "sqlite_errorcode", None), getattr(error, "sqlite_errorname", None))
@@ -98,16 +89,22 @@ def _make_connection(path: str) -> sqlite3.Connection:
     except BaseException:
         conn.close()
         raise
-    with _pool_lock:
-        _all_connections.append(conn)
+    _all_connections.append(conn)
     return conn
 
 
-def get_db() -> sqlite3.Connection:
-    """Return this thread's pooled connection, reopened if ``DB_PATH`` (read once) changed outside a transaction."""
-    path = str(DB_PATH)
+def _open_thread_connection() -> sqlite3.Connection | None:
+    """This thread's pooled connection, or None when it has none or a pool close already closed it."""
     conn = getattr(_thread_local, "conn", None)
-    if conn is not None and getattr(_thread_local, "path", path) != path and not conn.in_transaction:
+    return None if getattr(conn, "closed", False) else conn
+
+
+def get_db() -> sqlite3.Connection:
+    """This thread's pooled connection, reopened once the pool has closed or ``DB_PATH`` changed outside a transaction."""
+    path = str(DB_PATH)
+    conn = _open_thread_connection()
+    stale = getattr(conn, "retired", False) or getattr(_thread_local, "path", path) != path
+    if conn is not None and stale and not conn.in_transaction:
         close_thread_db()
         conn = None
     if conn is None:
@@ -123,12 +120,12 @@ class TransactionOwnershipError(RuntimeError):
 
 
 class SchemaVersionError(RuntimeError):
-    """The database is not the exact clean-cutover schema."""
+    """The database cannot reach the current schema: any upgrade MigrationError, or empty at another version."""
 
 
 def _rollback_thread_transaction() -> bool:
     """Rollback this thread's pooled transaction, if one is open."""
-    connection = getattr(_thread_local, "conn", None)
+    connection = _open_thread_connection()
     if connection is None or not connection.in_transaction:
         return False
     try:
@@ -185,16 +182,14 @@ def write_transaction(
 ) -> Iterator[sqlite3.Connection]:
     """Run one write transaction whose ownership is declared, not guessed.
 
-    ``get_db()`` hands every caller on a thread the *same* connection, so "is a
-    transaction open?" cannot answer "is it mine?".  Ownership is therefore
-    declared by the ``db`` argument and enforced here:
+    ``get_db()`` shares a connection on each thread, so an open transaction
+    does not identify its owner. The ``db`` argument declares ownership:
 
     * ``db=None`` claims the outermost boundary: this frame owns the connection
       and the transaction, so it requires a clean connection and is the only
       frame that may ``BEGIN``, ``commit``, ``rollback``, or ``close``.  A
-      pooled connection that is already in a transaction has an owner this
-      frame cannot see; nesting under it and then closing would silently
-      discard that owner's work, so it raises instead.
+      pooled connection already in a transaction has an unseen owner; nesting
+      and closing would discard that owner's work, so this raises instead.
     * ``db=<connection>`` names the owner explicitly.  If that connection is
       already in a transaction, an enclosing frame on this call stack owns it:
       this frame nests with a ``SAVEPOINT`` and never commits, never rolls the
@@ -204,9 +199,8 @@ def write_transaction(
     * ``db=<clean connection>`` delegates the transaction but not the
       connection: this frame begins and commits, and leaves the connection open
       for its owner.
-    ``scope`` names the savepoint so a failure identifies the frame that opened
-    it.  It is interpolated into SQL, so it must be a bare identifier; callers
-    pass a literal, and this keeps that provable at the one place it is used.
+    ``scope`` names the savepoint and is interpolated into SQL, so it must be
+    a bare identifier; callers pass a literal.
     """
     if not scope.isidentifier():
         raise ValueError(f"transaction scope must be a bare identifier: {scope!r}")
@@ -227,17 +221,22 @@ def write_transaction(
             write_effects.run(write_effects.leave(connection, effects_mark, ok=True))
             return
         started_at: float | None = None
+        started_thread, started_cpu, started_usage = None, None, None
         admission: write_admission.Admission | None = None
         committed: list[write_effects.Effect] = []
+        spans: dict[str, tuple[int, float]] | None = None
         try:
             guard_write_off_event_loop(scope)
             admission = write_admission.admit(connection, scope)
             connection.execute("BEGIN IMMEDIATE")
+            spans = db_hold_spans.begin(connection)
             write_effects.begin(connection)
+            started_thread, started_cpu, started_usage = threading.get_ident(), thread_time(), db_hold_spans.usage()
             started_at = time.monotonic()
-            with startup_progress.database_writes(connection):
+            with startup_progress.database_io(connection):
                 yield connection
-                connection.commit()
+                with db_hold_spans.span("commit"):
+                    connection.commit()
             committed = write_effects.take(connection)
         except BaseException:
             write_effects.abort(connection)
@@ -245,7 +244,9 @@ def write_transaction(
                 connection.rollback()
             raise
         finally:
-            _finish_write_hold(scope, started_at, admission)
+            if spans is not None:
+                db_hold_spans.end()
+            _finish_write_hold(scope, started_at, admission, {} if spans is None else spans, started_thread, started_cpu, started_usage)
             write_admission.release(admission)  # before effects, which may write
             if owns_connection:
                 connection.close()
@@ -260,10 +261,10 @@ def write_transaction(
 
 def _release_connection(conn: sqlite3.Connection) -> None:
     """Claim physical close once, against thread exit, explicit close or shutdown."""
-    with _pool_lock:
-        if conn not in _all_connections:
-            return
+    try:
         _all_connections.remove(conn)
+    except ValueError:  # already claimed
+        return
     try:
         conn.close()
     except sqlite3.Error as error:
@@ -284,15 +285,17 @@ def shutdown_pool(reconfigure: Callable[[], None] | None = None) -> None:
     from infra.db_async import close_pool
 
     def close() -> None:
-        global _thread_local
-        with _pool_lock:
-            conns = list(_all_connections)
-            _all_connections.clear()
-        checkpoint_and_close(conns)
-        _thread_local = threading.local()
+        listed = len(_all_connections)
+        close_thread_db()
+        for conn in retire_connections(list(_all_connections)):
+            _release_connection(conn)
+        if not listed:
+            wal = "no checkpoint run"
+        else:
+            wal = "WAL checkpointed" if checkpoint_wal(str(DB_PATH)) else "WAL not fully checkpointed"
         if reconfigure is not None:
             reconfigure()
-        log.info("SQLite pool shut down (%d connections closed, WAL checkpointed)", len(conns))
+        log.info("SQLite pool shut down (%d connections, %s)", listed, wal)
 
     close_pool(close)
 
@@ -338,28 +341,31 @@ def initialize_schema(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def init_db():
-    """Create or open the exact current schema; never upgrade an older one."""
+def init_db() -> str:
+    """Create or migrate the schema, then return each step's seconds for the start-up log (#3978)."""
+    step = startup_progress.StepTimes()
     conn = get_db()
-    initialize_schema(conn)
-
-    conn.close()
+    step("upgrade", initialize_schema, conn)
+    # Before serving, where the migrations ran: never inside a request.
+    from core.node_usage_groups import ensure as ensure_node_usage_groups
+    step("usage_groups", ensure_node_usage_groups, conn)
+    step("close", conn.close)
 
     from connections import seed_builtin_connections
-    seed_builtin_connections()
-
+    step("connections", seed_builtin_connections)
     from events.observe_rules import sync_shipped_rules
-    sync_shipped_rules(get_db())
+    step("observe_rules", sync_shipped_rules, get_db())
     from events.connectors.github_screen.install import sync as sync_github_screen
-    sync_github_screen(get_db())
+    step("github_screen", sync_github_screen, get_db())
 
     from infra.subagent_caps import seed_subagent_caps
-    seed_subagent_caps()
+    step("subagent_caps", seed_subagent_caps)
 
     from infra.config import WORKSPACE
     from infra.corsia_agent_role_files import carry_workspace_conductor_role_files
-    carry_workspace_conductor_role_files(WORKSPACE)
-    startup_progress.mark("recovering")
+    step("role_files", carry_workspace_conductor_role_files, WORKSPACE)
+    step("progress", startup_progress.mark, "recovering")
+    return str(step)
 
 
 def _init_fts(conn: sqlite3.Connection) -> None:

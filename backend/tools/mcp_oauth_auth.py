@@ -20,6 +20,7 @@ import time
 import httpx
 from loguru import logger
 
+from infra.background_tasks import track_background_task
 from infra.db_async import run_in_db
 import tools.mcp_oauth_protocol as protocol
 import tools.mcp_oauth_secrets as mcp_oauth_secrets
@@ -29,7 +30,6 @@ from tools.mcp_config import MCPConfigError, url_origin
 # Refresh a little before expiry; and never twice in this many seconds (a 401 storm).
 _SKEW = 30.0
 _COOLDOWN = 5.0
-_background: set[asyncio.Task] = set()
 
 
 def _has_challenge(response: httpx.Response) -> bool:
@@ -157,9 +157,7 @@ class OAuthGrantAuth(httpx.Auth):
 
 
 def _spawn(coroutine) -> None:
-    task = asyncio.create_task(coroutine)
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+    track_background_task(asyncio.create_task(coroutine, name="mcp_oauth_auth:report_lost"))
 
 
 async def _report_lost(app_id: str) -> None:

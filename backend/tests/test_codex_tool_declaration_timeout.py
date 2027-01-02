@@ -13,7 +13,7 @@ async def test_unreleased_declaration_barrier_rejects_and_releases_the_lock(
     isolated_db, monkeypatch,
 ) -> None:
     from codex_runtime_fixtures import _admit_active_turn
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_event_delivery import (
         arm_delivery_event_barrier,
@@ -27,7 +27,7 @@ async def test_unreleased_declaration_barrier_rejects_and_releases_the_lock(
     provider_thread_id = "held-provider"
     provider_turn_id = "held-provider-turn"
     call_id = "held-call"
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id, turn_id="held-turn")
     session = CodexAppServerSession(
         binary="unused", task=None, codex_thread_id=provider_thread_id,

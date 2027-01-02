@@ -7,6 +7,7 @@ from typing import Any
 import plans.bulk_fields as bulk_fields
 import plans.service as service
 from plans import later_fields
+from plans.intent_creation import MAX_INTENT_CHARS
 from plans.size_fields import require_task_size, validate_size
 
 #: Re-exported so this module's raise sites read against one taxonomy. The class
@@ -41,7 +42,15 @@ _CREATE = {
     "depends_on_node_id",
     "instructions_artifact_id",
     "later",
+    "due", "clear_due",  # the asker's day for a user task (plans.ask_due)
+    # What the agent said about how the work runs and what it hands over: kept on the
+    # node_created event only (``stated_fields``); the tool layer decides when they're required.
+    "no_workflow_reason",
+    "deliverable",
 }
+
+#: Creation fields kept only on the node_created event, with intent's length bound.
+STATED_FIELDS = ("no_workflow_reason", "deliverable")
 
 #: Operations that end their executor's work on a task.
 CLOSING_OPERATIONS = frozenset({
@@ -64,7 +73,7 @@ OPERATION_FIELDS = {
     "resume": {"expected_revision"},
     "insert": _CREATE | {"before_node_id"},
     "edit": {
-        "node_id", "node_ids", "parent_id", "title", "description",
+        "node_id", "node_ids", "parent_id", "title", "description", "due", "clear_due",
         "acceptance_criteria", "intent", "watchdog_budget_seconds",
         "difficulty_rerated", "size", "later", "reason", "expected_revision",
     },
@@ -79,7 +88,7 @@ OPERATION_FIELDS = {
     },
     "reorder": {"node_id", "order_key", "expected_revision"},
     # Positioning in the dependency graph, not settlement — same shape as
-    # reorder, and deliberately absent from node_settlement.SETTLING_OPERATIONS.
+    # reorder, and allowed beside it in node_settlement.PLACEMENT_OPERATIONS.
     "add_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
     "remove_dependency": {"node_id", "depends_on_node_id", "expected_revision"},
     # A non-blocking sidetrack from a live node, and the retirement of one.
@@ -102,23 +111,25 @@ OPERATION_FIELDS = {
     "resume_node": {"node_id", "hold_id", "expected_revision"},
     "block_node": {
         "node_id", "reason_key", "reason", "owner_kind", "owner_id",
-        "condition", "ask_artifact_id", "expected_revision",
+        "condition", "ask_artifact_id", "expected_revision", "due", "clear_due",
     } | _NEXT,
     "resolve_blocker": {"node_id", "hold_id", "expected_revision"},
     "request_review": {
-        "node_id", "evidence", "artifact_ids", "expected_revision",
+        "node_id", "evidence", "artifact_ids", "verdict", "expected_revision",
     } | _NEXT,
-    "reject": {"node_id", "feedback", "expected_revision"},
+    "reject": {"node_id", "feedback", "expected_revision", "version"},
     "fail": {"node_id", "evidence", "expected_revision"} | _NEXT,
     "attach_spawned_thread": {
         "node_id",
         "spawned_thread_id",
         "expected_revision",
+        "version",
     },
     "replace_spawned_thread": {
         "node_id",
         "spawned_thread_id",
         "expected_revision",
+        "version",
     },
     "accept": {
         "node_id", "verification_result", "evidence", "expected_revision",
@@ -180,6 +191,9 @@ OPERATION_REQUIRED_FIELDS = {
     "request_review": {
         "node_id", "evidence", "expected_revision",
     },
+    # `version` is optional on all three and required by none of them here: the
+    # step its settle script settles is what makes a reviewer need one, which
+    # `plans.review_settle_script.require_step_version` decides at the boundary.
     "reject": {"node_id", "feedback", "expected_revision"},
     "fail": {"node_id", "expected_revision"},
     "attach_spawned_thread": {
@@ -277,6 +291,7 @@ def node_fields(
     skill, never read from caller params.
     """
     _user_step_description(params)
+    stated = stated_fields(params)
     kind = params.get("kind", "task")
     missing_size = kind == "task" and params.get("size") is None
     missing_intent = kind == "task" and intent_required and params.get("intent") is None
@@ -285,7 +300,7 @@ def node_fields(
     if missing_intent:
         raise PlanInputError("task creation requires intent")
     size = require_task_size(params.get("size")) if kind == "task" or run else validate_size(params.get("size"))
-    later = later_fields.creation_flag(kind, params.get("later", False))
+    later = later_fields.creation_flag(kind, params.get("later"))
     return {
         "kind": kind,
         "title": text(params, "title"),
@@ -305,7 +320,23 @@ def node_fields(
         "later": later,
         **({"before_node_id": params["before_node_id"]}
            if include_before and "before_node_id" in params else {}),
+        **({"stated": stated} if stated else {}),
     }
+
+
+def stated_fields(params: dict[str, Any]) -> dict[str, str]:
+    """The creation fields kept only on the node_created event, each a non-blank string."""
+    stated: dict[str, str] = {}
+    for name in STATED_FIELDS:
+        if params.get(name) is None:
+            continue
+        value = params[name]
+        if not isinstance(value, str) or not value.strip():
+            raise PlanInputError(f"{name} must be non-blank text")
+        if len(value.strip()) > MAX_INTENT_CHARS:
+            raise PlanInputError(f"{name} exceeds the {MAX_INTENT_CHARS}-character limit")
+        stated[name] = value.strip()
+    return stated
 
 
 def edit_fields(params: dict[str, Any]) -> dict[str, Any]:
@@ -348,6 +379,16 @@ def text(params: dict[str, Any], field: str) -> str:
     value = params.get(field)
     if not isinstance(value, str) or not value.strip():
         raise PlanInputError(f"{field} is required")
+    return value.strip()
+
+
+def optional_text(params: dict[str, Any], field: str) -> str | None:
+    """Return one optional textual argument, or None when it is absent."""
+    value = params.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise PlanInputError(f"{field} must be a non-empty string when supplied")
     return value.strip()
 
 

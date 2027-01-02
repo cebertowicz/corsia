@@ -1,3 +1,5 @@
+import { readerPlaced } from '$lib/components/messageListScrollControl';
+
 /** The nearest ancestor that scrolls on its own, or null when the page itself is the scroller. */
 export function scroller(node: HTMLElement): HTMLElement | null {
 	for (let parent = node.parentElement; parent; parent = parent.parentElement) {
@@ -45,15 +47,22 @@ function pinnedBottom(owner: HTMLElement | null): number {
  * around that block; a block too tall for the scroller keeps the node-into-view
  * behaviour, and a node itself taller than the scroller shows its end.
  *
+ * `clearAfter` is how much a reveal leaves clear below the node (a line that belongs under a field). It is the node's own
+ * scroll margin, given up as far as the node needs the room: a node that fits the scroller on its own is shown whole, and
+ * only what is left over after it stays clear; a node taller than the room keeps the whole margin, so its end and what sits under it show.
+ * Without `clearAfter`, the node's own CSS end margin is given up the same way, so a margin kept for its foot never cuts the top of a node that fits.
+ *
  * A sticky row pinned to the scroller's bottom (`[data-pin-bottom]`) is room the field must not land under: while the node is revealed alone the
  * scroller carries that row's height as scroll padding, so the browser's own caret reveal after each typed character leaves it clear too, and
  * a reveal that still ends under the row (the browser does not always honour the padding for a field taller than the room above the row)
  * scrolls the scroller by what is left. A revealed block holds that row at its own end, so it needs none.
  *
- * A resize brings the node back only while its end was in view: a reader who scrolled away from the field (up to
- * read the thread above a long reply) is not pulled back to it when the scroller or viewport changes size. The scroll a
- * reveal makes is not the reader's: a sheet still shrinking can leave the field below its end by the time that scroll's
- * event arrives.
+ * A resize brings the node back while its end was in view, and always while the node has focus: a reader who scrolled away
+ * from an unfocused field (up to read the thread above a long reply) is not pulled back to it when the scroller or viewport
+ * changes size, but a field the person is typing into is. A scroll the browser makes on its own (after a sheet's last shrink,
+ * say) can read the field as below the end, so for a focused field that reading never stops the resize from bringing it back.
+ * The scroll a reveal makes is not the reader's: a sheet still shrinking can leave the field below its end by the time that
+ * scroll's event arrives.
  *
  * Typing at the end of a field brings its end back as growing does: the browser's own caret reveal stops at the caret
  * line, leaving the field's padding and the Send beside it past the scroller's end when the text did not wrap.
@@ -62,10 +71,13 @@ function pinnedBottom(owner: HTMLElement | null): number {
  * in) is never scrolled for its own or the viewport's change of size: that would move the text under the reader. There
  * the field is brought back only for its own growth, for typing at its end, and for the on-screen keyboard coming up
  * over it: while the field has focus and the viewport got shorter, a field now outside the scroller's visible band is
- * scrolled back by the least that shows it. The person tapped to type, so that move is theirs.
+ * scrolled back by the least that shows it. The person tapped to type, so that move is theirs. Every such move is said
+ * to the transcript (`readerPlaced`), so its follow of the newest message never undoes it.
  */
-export function keepInView(node: HTMLElement, options: { enabled: boolean; whole?: HTMLElement }) {
-	let { enabled, whole } = options;
+export function keepInView(node: HTMLElement, options: { enabled: boolean; whole?: HTMLElement; clearAfter?: number }) {
+	let { enabled, whole, clearAfter } = options;
+	/** The end margin the node's own CSS asks for, read before any reveal writes one inline. */
+	const ownMargin = parseFloat(getComputedStyle(node).scrollMarginBlockEnd) || 0;
 	let frame = 0;
 	const owner = scroller(node);
 	const reading = owner?.matches('[data-reading-scroller]') ?? false;
@@ -83,8 +95,10 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 		const view = owner?.getBoundingClientRect() ?? { top: 0, bottom: window.visualViewport?.height ?? window.innerHeight };
 		endShown = end >= view.top && end <= view.bottom - held + 1;
 	};
+	const placedFrom = (from: number) => { if (owner && reading && topOf() !== from) readerPlaced(owner); };
 	const reveal = () => {
 		if (!enabled) return;
+		const from = topOf();
 		const room = owner ? roomOf(owner) + held : window.visualViewport?.height ?? window.innerHeight;
 		const fits = whole !== undefined && owner !== null && whole.getBoundingClientRect().height + scrollMargins(whole) <= room;
 		const target = fits ? whole! : node;
@@ -93,6 +107,11 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 			const own = (parseFloat(getComputedStyle(owner).scrollPaddingBottom) || 0) - held;
 			owner.style.scrollPaddingBottom = `${own + pinned}px`;
 			held = pinned;
+		}
+		const after = clearAfter ?? ownMargin;
+		if (after || node.style.scrollMarginBlockEnd) {
+			const spare = room - pinned - node.getBoundingClientRect().height;
+			node.style.scrollMarginBlockEnd = `${spare >= 0 ? Math.min(after, Math.floor(spare)) : after}px`;
 		}
 		// A node taller than the room shows its end, where the caret of a growing field and its Send are.
 		const block = !fits && node.getBoundingClientRect().height + scrollMargins(node) > room - pinned ? 'end' : 'nearest';
@@ -105,12 +124,13 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 		}
 		endShown = true;
 		revealedTop = topOf();
+		placedFrom(from);
 	};
 	const schedule = () => {
 		cancelAnimationFrame(frame);
 		frame = requestAnimationFrame(reveal);
 	};
-	const resized = () => { if (endShown) schedule(); };
+	const resized = () => { if (endShown || document.activeElement === node) schedule(); };
 	const typed = () => {
 		if (node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement) {
 			if (node.selectionEnd === node.value.length) schedule();
@@ -131,7 +151,9 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 		const bottom = Math.min(box.bottom - (parseFloat(style.scrollPaddingBottom) || 0), vBottom);
 		const rect = node.getBoundingClientRect();
 		const shift = rect.bottom > bottom ? rect.bottom - bottom : rect.top < top ? rect.top - top : 0;
+		const from = topOf();
 		if (shift) owner.scrollTop += shift;
+		placedFrom(from);
 	};
 	const keyboard = () => {
 		const now = viewportHeight(), shorter = now < lastViewport;
@@ -154,8 +176,8 @@ export function keepInView(node: HTMLElement, options: { enabled: boolean; whole
 	queueMicrotask(reveal);
 
 	return {
-		update(next: { enabled: boolean; whole?: HTMLElement }) {
-			({ enabled, whole } = next);
+		update(next: { enabled: boolean; whole?: HTMLElement; clearAfter?: number }) {
+			({ enabled, whole, clearAfter } = next);
 			reveal();
 		},
 		destroy() {

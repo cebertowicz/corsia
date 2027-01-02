@@ -9,7 +9,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _clear_live_turn_state():
     from infra import state
-    from subagents import cc_runtime, codex_runtime
+    from subagents import cc_runtime, codex_runtime, codex_runtime_support
 
     state._active_turns.clear()
     state._active_llm_tasks.clear()
@@ -20,6 +20,8 @@ def _clear_live_turn_state():
     state._active_llm_tasks.clear()
     cc_runtime._LIVE.reset()
     codex_runtime._LIVE.reset()
+    # Stop keeps an app-server whose exit it couldn't confirm, and a fake one never confirms it.
+    codex_runtime_support._SET_ASIDE_SESSIONS.clear()
 
 
 def _active_turn(main_db, turn_id: str, thread_id: str = "main-1"):
@@ -59,7 +61,7 @@ def _active_turn(main_db, turn_id: str, thread_id: str = "main-1"):
     return identity, event
 
 
-def _insert_child_session(main_db, thread_id: str = "child-1"):
+def _insert_child_thread(main_db, thread_id: str = "child-1"):
     main_db.execute(
         "INSERT INTO threads "
         "(id, user_id, model, created_at, updated_at, spawned_by) "
@@ -70,10 +72,14 @@ def _insert_child_session(main_db, thread_id: str = "child-1"):
 
 
 async def _settle_stop_work() -> None:
-    from ws.ingress import background_tasks
+    """Join this loop's stop work; a task another test left on a closed loop is not ours."""
+    from infra.background_tasks import background_tasks
 
-    while background_tasks:
-        await asyncio.gather(*tuple(background_tasks), return_exceptions=True)
+    here = asyncio.get_running_loop()
+    while pending := {task for task in background_tasks
+                      if task.get_loop() is here and not task.done()}:
+        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 def _use_fixture_db(monkeypatch, main_db):
@@ -105,7 +111,7 @@ async def test_stop_returns_stopped_receipt_for_exact_native_turn(main_db, monke
     event.completion.set_result(True)
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", event, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
 
     assert receipt.payload() == {
@@ -154,7 +160,7 @@ async def test_runtime_stop_receipt_reflects_exact_durable_terminal_winner(
     monkeypatch.setattr(codex_runtime, "stop", stop_after_terminal)
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", None, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
 
     assert receipt.outcome == receipt_outcome
@@ -185,7 +191,7 @@ async def test_idle_runtime_handle_after_terminal_reports_already_terminal(
     monkeypatch.setattr(codex_runtime, "stop", AsyncMock(return_value=False))
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", None, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
 
     assert receipt.outcome == "already_terminal"
@@ -231,7 +237,7 @@ async def test_native_stopped_receipt_waits_for_exact_terminal_settlement(
     provider_task = asyncio.create_task(_provider_work())
     state._active_llm_tasks["main-1"] = provider_task
     stop_action = asyncio.create_task(ws_mod._do_stop(
-        {"id": "steve"}, "main-1", event, provider_task, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     ))
     try:
         await cancelled.wait()
@@ -297,7 +303,7 @@ async def test_native_stop_never_cancels_warm_registered_by_successor(
     await asyncio.sleep(0)
     try:
         receipt = await ws_mod._do_stop(
-            {"id": "steve"}, "main-1", event, provider_task, identity.turn_id,
+            {"id": "steve"}, "main-1", identity.turn_id,
         )
 
         assert receipt.outcome == "stopped"
@@ -354,7 +360,7 @@ async def test_explicit_stop_cancels_and_joins_exact_thread_warm(
 
     try:
         receipt = await ws_mod._do_stop(
-            {"id": "steve"}, "main-1", event, None, identity.turn_id,
+            {"id": "steve"}, "main-1", identity.turn_id,
         )
 
         assert receipt.outcome == "stopped"
@@ -382,7 +388,7 @@ async def test_stale_stop_receipt_is_observational_and_never_signals_successor(
     monkeypatch.setattr(codex_runtime, "is_live", lambda _sid: False)
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", successor, None, "turn-stale",
+        {"id": "steve"}, "main-1", "turn-stale",
     )
 
     assert receipt.payload() == {
@@ -416,7 +422,7 @@ async def test_subagent_stop_cancels_and_joins_exact_native_turn(
     from subagents import cc_runtime, codex_runtime
     from ws.subagent_control import handle_subagent_stop
 
-    _insert_child_session(main_db)
+    _insert_child_thread(main_db)
     identity, event = _active_turn(main_db, "turn-child", "child-1")
     _use_fixture_db(monkeypatch, main_db)
     monkeypatch.setattr(cc_runtime, "has_pending_or_live", lambda _sid: False)
@@ -479,7 +485,7 @@ async def test_subagent_stop_never_signals_successor_after_ingress(
     from subagents import cc_runtime, codex_runtime
     from ws.subagent_control import handle_subagent_stop
 
-    _insert_child_session(main_db)
+    _insert_child_thread(main_db)
     identity, source = _active_turn(main_db, "turn-child", "child-1")
     successor = TurnCancelEvent()
     successor.bind_turn_identity(TurnIdentity("turn-successor", 2))
@@ -595,7 +601,7 @@ async def test_runtime_stop_that_leaves_turn_active_still_ends_it(
     monkeypatch.setattr(codex_runtime, "stop", AsyncMock(return_value=False))
 
     receipt = await ws_mod._do_stop(
-        {"id": "steve"}, "main-1", None, None, identity.turn_id,
+        {"id": "steve"}, "main-1", identity.turn_id,
     )
     await _settle_stop_work()
 

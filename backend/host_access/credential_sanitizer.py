@@ -7,72 +7,60 @@ in explicit headers, assignments, URLs, cookies, and private-key blocks.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 import re
 from typing import Any
+
+from host_access.credential_value_forms import labelled_values, line_breaks
+from host_access.credential_value_patterns import (
+    ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, STRING_ON_NEXT_LINE,
+    WORD_START, before_quote, end_after_break, past_breaks,
+)
 
 
 REDACTION_MARKER = "[REDACTED]"
 
-_CREDENTIAL_KEY = (
-    r"(?:pgpassword|"
-    r"(?:[A-Za-z0-9]+[-_])*(?:"
-    r"api[-_]?key|token|secret|password|passwd|credentials?|"
-    r"private[-_]?key|secret[-_]access[-_]key))"
-)
 _SENSITIVE_KEY_RE = re.compile(
-    rf"^(?:{_CREDENTIAL_KEY}|authorization|cookie)$",
-    re.IGNORECASE,
-)
-_TEXT_ASSIGNMENT_KEY = _CREDENTIAL_KEY
-_ASSIGNMENT_RE = re.compile(
-    rf"(?P<prefix>(?<![A-Za-z0-9_-])"
-    rf"(?:(?P<key_quote>[\"']){_TEXT_ASSIGNMENT_KEY}(?P=key_quote)"
-    rf"|{_TEXT_ASSIGNMENT_KEY})\s*[:=]\s*)"
-    r"(?:(?P<quote>[\"'])(?P<quoted>.*?)(?P=quote)"
-    r"|(?P<bare>[^\s,;&}\]]+))",
-    re.IGNORECASE,
-)
-_COOKIE_ASSIGNMENT_RE = re.compile(
-    r"(?P<prefix>(?<![A-Za-z0-9_-])cookie\s*=\s*)"
-    r"(?:(?P<quote>[\"'])(?P<quoted>.*?)(?P=quote)"
-    r"|(?P<bare>[^\s,;&}\]]+))",
+    rf"^(?:{CREDENTIAL_KEY}|authorization|cookie)$",
     re.IGNORECASE,
 )
 # GitHub's ``token`` scheme is also an everyday word ("authorization token expired"), so in
 # free text it counts only before a credential-shaped value.
 _TOKEN_SCHEME = r"token\s+(?=[A-Za-z0-9_.-]{20,})"
+# The header name and value may each be quoted, as in a headers dict or a JSON object.
 _AUTH_SCHEME_RE = re.compile(
-    r"(?P<prefix>\b(?:(?:proxy-)?authorization|auth)\s*[:=]\s*"
+    rf"(?P<prefix>{WORD_START}(?:(?:proxy-)?authorization|auth)(?:\\?[\"'])?\s*[:=]\s*(?:\\?[\"'])?"
     rf"(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
-    r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
+    r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]\\]+)",
     re.IGNORECASE,
 )
 _AUTH_SPACE_SCHEME_RE = re.compile(
-    rf"(?P<prefix>\bauthorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
+    rf"(?P<prefix>{WORD_START}authorization\s+(?:(?:bearer|basic)\s+|{_TOKEN_SCHEME}))"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _NETRC_PASSWORD_RE = re.compile(
-    r"(?P<prefix>\b(?:machine\s+\S+|default)\s+"
+    rf"(?P<prefix>{WORD_START}(?:machine\s+\S+|default)\s+"
     r"(?:login\s+\S+\s+)?password\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
 _OAUTH_TOKEN_RE = re.compile(
-    r"(?P<prefix>(?<![A-Za-z0-9_-])oauth[-_]?token\s+)"
+    rf"(?P<prefix>{NAME_START}oauth[-_]?token\s+)"
     r"(?P<value>(?!\[REDACTED\])[^\s\"'`,;}\]]+)",
     re.IGNORECASE,
 )
-_AUTH_VALUE_RE = re.compile(
-    r"(?P<scheme>bearer|basic|token)\s+(?P<value>.+)",
-    re.IGNORECASE,
-)
+_AUTH_VALUE_RE = re.compile(r"(?P<scheme>bearer|basic|token)(?:\s+(?P<value>[\s\S]*))?", re.IGNORECASE)
+# The backslashes before a quote are that quote's. After an escaped tab, the next escaped break with as many
+# backslashes ends the value. The next line's own name and string are never part of it.
+_COOKIE_CHARACTER = rf"(?!(?<!\\)\\++[\"']|{STRING_ON_NEXT_LINE})[^\r\n\"']"
+_COOKIE_NAME = r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
 _COOKIE_HEADER_RE = re.compile(
-    r"(?P<boundary>^|[^A-Za-z0-9_-]|\\[rn])"
-    r"(?P<prefix>(?P<kind>set-cookie|cookie)\s*:\s*)"
-    r"(?P<value>[^\r\n\"']*)",
-    re.IGNORECASE,
+    rf"(?P<boundary>^|[^A-Za-z0-9_-]|\\[nr]){_COOKIE_NAME}(?P<value>(?:{_COOKIE_CHARACTER})*+)", re.IGNORECASE,
+)
+_COOKIE_AFTER_TAB_RE = re.compile(
+    rf"(?P<boundary>(?<!\\)(?P<escape>\\++)(?-i:t)){_COOKIE_NAME}"
+    rf"(?P<value>(?:(?!(?<!\\)(?:(?P=escape){{2}})*+(?P=escape)(?-i:[nrt])){_COOKIE_CHARACTER})*+)", re.IGNORECASE,
 )
 _URL_USERINFO_RE = re.compile(
     r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)"
@@ -104,11 +92,49 @@ _PLACEHOLDERS = frozenset(
 
 
 class CredentialSafeText(str):
-    """Text already redacted by a source-aware boundary."""
+    """Text already redacted by a source-aware boundary.
+
+    Only content is marked safe (read_file, grep and knowledge search text); a
+    failure is plain "Error..." text. So safe text reports success, the verdict
+    ``infra.tool_result_errors.is_error_result`` reads.
+    """
+
+    failed = False
+
+
+_PLACEHOLDER_REFERENCE_RE = re.compile(
+    r"(?:\$[A-Z_][A-Z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\}|"
+    r"\{[A-Za-z_]+(?:\.[A-Za-z_]+)*\}|<[A-Za-z][A-Za-z_ -]*>|"
+    r"[Yy][Oo][Uu][Rr][_-][A-Za-z_-]+)"
+)
+
+
+# A placeholder holding a letter-and-digit run this long could hide a real token body, so it is
+# masked rather than kept. 16 is the shortest body _TOKEN_PREFIX_RE below already treats as a
+# live key after a known prefix (and a JWT signature's minimum), so both rules agree on length.
+_PLACEHOLDER_MAX_ALNUM_RUN = 16
+_PLACEHOLDER_LONG_RUN_RE = re.compile(r"[A-Za-z0-9]{%d}" % _PLACEHOLDER_MAX_ALNUM_RUN)
 
 
 def _is_placeholder(value: str) -> bool:
-    return value.strip().casefold() in _PLACEHOLDERS
+    value = value.strip()
+    return value.casefold() in _PLACEHOLDERS or bool(
+        _PLACEHOLDER_REFERENCE_RE.fullmatch(value)
+        and not _PLACEHOLDER_LONG_RUN_RE.search(value)
+        and not _TOKEN_SHAPE_ANYWHERE_RE.search(value)
+        and not _PEM_PRIVATE_KEY_RE.search(value)
+    )
+
+
+def _is_placeholder_at(text: str, start: int, end: int) -> bool:
+    if _is_placeholder(text[start:end]):
+        return True
+    following = text[end + 1:end + 2]
+    return bool(
+        text[end:end + 1] == "}"
+        and (not following or following.isspace() or following in "\"'`\\,;)]}")
+        and _is_placeholder(text[start:end + 1])
+    )
 
 
 def _is_credential_key(name: object) -> bool:
@@ -121,14 +147,34 @@ def is_credential_name(name: object) -> bool:
     return isinstance(name, str) and _is_credential_key(name.strip().strip("\"'").casefold())
 
 
-def _redact_assignment(match: re.Match[str]) -> str:
-    value = match.group("quoted")
-    if value is None:
-        value = match.group("bare") or ""
-    if _is_placeholder(value):
-        return match.group(0)
-    quote = match.group("quote") or ""
-    return f"{match.group('prefix')}{quote}{REDACTION_MARKER}{quote}"
+def _assigned_values(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """What to hide of each value given to a name; of a header's string, all but its scheme."""
+    for value in labelled_values(pattern, text):
+        if value.before:
+            yield value.before
+        start = value.start
+        if pattern is AUTH_ASSIGNMENT_RE and value.kind == "string":
+            written = text[start:value.end].strip()
+            if scheme := _AUTH_VALUE_RE.fullmatch(written):
+                start = text.index(written, start) + (scheme.end() if scheme["value"] is None else scheme.start("value"))
+        if value.kind == "parts" or start < value.end and not _is_placeholder_at(text, start, value.end):
+            yield start, value.end
+
+
+def _next_words(pattern: re.Pattern[str], text: str) -> Iterator[tuple[int, int]]:
+    """The word after each match's prefix; it may itself open the next match."""
+    at = 0
+    while match := pattern.search(text, at):
+        at = match.end("prefix")
+        start, end = match.span("value")
+        if in_string := end_after_break(text, match.start("prefix")):
+            start = past_breaks(in_string, text, start, end)
+            # The quote that ended the match counts too: the backslashes before it are the string's.
+            end = found.start("end") if (found := in_string.search(text, start, end + 1)) else end
+            if text[end:end + 1] in ('"', "'"):
+                end = before_quote(in_string, text, start, end)
+        if start < end and not _is_placeholder_at(text, start, end):
+            yield start, end
 
 
 def _redact_cookie_header(match: re.Match[str]) -> str:
@@ -166,36 +212,42 @@ def _redact_private_key(match: re.Match[str]) -> str:
     return f"{match.group('begin')}\n{REDACTION_MARKER}{suffix}"
 
 
-def _redact_space_value(match: re.Match[str]) -> str:
-    if _is_placeholder(match.group("value")):
-        return match.group(0)
-    return match.group("prefix") + REDACTION_MARKER
-
-
-def _redact_auth_scheme(match: re.Match[str]) -> str:
-    return match.group("prefix") + REDACTION_MARKER
-
-
 def _redact_token_prefix(_match: re.Match[str]) -> str:
     return REDACTION_MARKER
 
 
 _TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-(?:ant-)?|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xoxe\.xox[a-z]-|xapp-|AIza|ya29\.|dop_v1_)"
-    r"[A-Za-z0-9_-]{16,}|\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
+    rf"{WORD_START}(?:(?:sk-(?:ant-)?|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xoxe\.xox[a-z]-|xapp-|AIza|ya29\.|dop_v1_)"
+    r"[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{12,}\b"
+    # A signed JWT, made of a base64url JSON header and payload (both open with eyJ) and a signature.
+    r"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,})"
 )
 
-# Applied in this order; sanitize_credential_text and credential_spans share it.
-_RULES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = (
+# Detect embedded shapes even where a preceding word character hides their boundary.
+_TOKEN_SHAPE_ANYWHERE_RE = re.compile(_TOKEN_PREFIX_RE.pattern.replace(WORD_START, "").replace(r"\b", ""))
+
+_Finder = Callable[[re.Pattern[str], str], Iterator[tuple[int, int]]]
+_Rewriter = Callable[[re.Match[str]], str]
+# Applied in this order; sanitize_credential_text and credential_spans share them.
+_WHOLE_VALUE_RULES: tuple[tuple[re.Pattern[str], _Rewriter], ...] = (
     (_PEM_PRIVATE_KEY_RE, _redact_private_key),
     (_URL_USERINFO_RE, _redact_url_userinfo),
     (_COOKIE_HEADER_RE, _redact_cookie_header),
-    (_AUTH_SCHEME_RE, _redact_auth_scheme),
-    (_AUTH_SPACE_SCHEME_RE, _redact_space_value),
-    (_NETRC_PASSWORD_RE, _redact_space_value),
-    (_OAUTH_TOKEN_RE, _redact_space_value),
-    (_ASSIGNMENT_RE, _redact_assignment),
-    (_COOKIE_ASSIGNMENT_RE, _redact_assignment),
+)
+# These find what follows a name, which may itself be a name. Each reads the text as it was
+# before the others changed it, so a name one of them hides still hides its own value.
+_NAMED_VALUE_RULES: tuple[tuple[re.Pattern[str], _Finder], ...] = (
+    (_AUTH_SCHEME_RE, _next_words),
+    (_AUTH_SPACE_SCHEME_RE, _next_words),
+    (_NETRC_PASSWORD_RE, _next_words),
+    (_OAUTH_TOKEN_RE, _next_words),
+    (ASSIGNMENT_RE, _assigned_values),
+    (COOKIE_ASSIGNMENT_RE, _assigned_values),
+    (AUTH_ASSIGNMENT_RE, _assigned_values),
+)
+# These run last, on what the rules above left.
+_LAST_RULES: tuple[tuple[re.Pattern[str], _Rewriter], ...] = (
+    (_COOKIE_AFTER_TAB_RE, _redact_cookie_header),
     (_TOKEN_PREFIX_RE, _redact_token_prefix),
 )
 # Rules that recognize a credential by its own text, not by a key or header
@@ -204,7 +256,7 @@ _SHAPE_PATTERNS = frozenset({_PEM_PRIVATE_KEY_RE, _TOKEN_PREFIX_RE})
 # Rules whose matches are never code or prose, whatever the text lexes as: a
 # credential's own shape, URL userinfo, and cookie values.
 _NEVER_CODE_PATTERNS = _SHAPE_PATTERNS | {
-    _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_ASSIGNMENT_RE,
+    _URL_USERINFO_RE, _COOKIE_HEADER_RE, _COOKIE_AFTER_TAB_RE, COOKIE_ASSIGNMENT_RE,
 }
 
 
@@ -212,7 +264,14 @@ def sanitize_credential_text(value: str) -> str:
     """Redact recognized credential values while retaining useful context."""
     if not isinstance(value, str) or not value:
         return value
-    for pattern, callback in _RULES:
+    for pattern, callback in _WHOLE_VALUE_RULES:
+        value = pattern.sub(callback, value)
+    kept, end = [], 0
+    for start, stop in _merged(span for pattern, find in _NAMED_VALUE_RULES for span in find(pattern, value)):
+        kept += [value[end:start], REDACTION_MARKER, line_breaks(value[start:stop])]
+        end = stop
+    value = "".join(kept) + value[end:]
+    for pattern, callback in _LAST_RULES:
         value = pattern.sub(callback, value)
     return value
 
@@ -228,29 +287,38 @@ def credential_spans(
     ``never_code`` adds URL userinfo and cookie values to those.
     """
     selected = _SHAPE_PATTERNS if shape_only else _NEVER_CODE_PATTERNS if never_code else None
-    spans: list[tuple[int, int]] = []
-    for pattern, callback in _RULES:
-        if selected is not None and pattern not in selected:
-            continue
-        for match in pattern.finditer(value):
-            old, new = match.group(0), callback(match)
-            limit = min(len(old), len(new))
-            # Trim only text outside the markers: a value whose edge happens
-            # to equal a marker character is still part of the span.
-            first = new.find(REDACTION_MARKER)
-            if first >= 0:
-                head_limit = first
-                tail_limit = len(new) - new.rfind(REDACTION_MARKER) - len(REDACTION_MARKER)
-            else:
-                head_limit = tail_limit = limit
-            head = 0
-            while head < min(limit, head_limit) and old[head] == new[head]:
-                head += 1
-            tail = 0
-            while tail < min(limit - head, tail_limit) and old[-1 - tail] == new[-1 - tail]:
-                tail += 1
-            if head + tail < len(old):
-                spans.append((match.start() + head, match.end() - tail))
+    spans = [
+        span for pattern, rewrite in (*_WHOLE_VALUE_RULES, *_LAST_RULES) if selected is None or pattern in selected
+        for match in pattern.finditer(value) if (span := _changed_span(match, rewrite(match)))
+    ]
+    for pattern, find in _NAMED_VALUE_RULES:
+        if selected is None or pattern in selected:
+            spans += find(pattern, value)
+    return _merged(spans)
+
+
+def _changed_span(match: re.Match[str], new: str) -> tuple[int, int] | None:
+    """The part of a match that its rewritten text changes."""
+    old = match.group(0)
+    limit = min(len(old), len(new))
+    # Trim only text outside the markers: a value whose edge happens
+    # to equal a marker character is still part of the span.
+    first = new.find(REDACTION_MARKER)
+    if first >= 0:
+        head_limit = first
+        tail_limit = len(new) - new.rfind(REDACTION_MARKER) - len(REDACTION_MARKER)
+    else:
+        head_limit = tail_limit = limit
+    head = 0
+    while head < min(limit, head_limit) and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(limit - head, tail_limit) and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    return (match.start() + head, match.end() - tail) if head + tail < len(old) else None
+
+
+def _merged(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
@@ -288,7 +356,7 @@ def sanitize_credential_data(value: Any) -> Any:
                     sanitized = sanitize_credential_text(child)
                     authorization = (
                         _AUTH_VALUE_RE.fullmatch(child.strip())
-                        if normalized_key == "authorization"
+                        if normalized_key == "authorization" and len(child.split()) > 1
                         else None
                     )
                     if (
@@ -301,7 +369,7 @@ def sanitize_credential_data(value: Any) -> Any:
                             f"{authorization.group('scheme')} "
                             f"{REDACTION_MARKER}"
                         )
-                    if sanitized == child and not _is_placeholder(child):
+                    if sanitized == child and not _is_placeholder(authorization.group("value") if authorization else child):
                         sanitized = REDACTION_MARKER
                 else:
                     sanitized = REDACTION_MARKER

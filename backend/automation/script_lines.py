@@ -43,9 +43,13 @@ class ParsedOutput:
     refused: list[LineRefusal] = field(default_factory=list)
     over_cap: int = 0
     problems: list[str] = field(default_factory=list)
+    verdict_count: int = 0
+    verdict: dict[str, str] | None = None
+    #: Why the one verdict line was unusable, when it was shaped right but said nothing.
+    verdict_problem: str = ""
 
 
-def parse_output(stdout: bytes, registered: dict[str, store.Series]) -> ParsedOutput:
+def parse_output(stdout: bytes, registered: dict[str, store.Series], *, step_run: bool = False) -> ParsedOutput:
     """Read stdout once. Output that is not UTF-8 admits nothing."""
     parsed = ParsedOutput()
     try:
@@ -61,6 +65,28 @@ def parse_output(stdout: bytes, registered: dict[str, store.Series]) -> ParsedOu
             item = json.loads(line)
         except json.JSONDecodeError:
             parsed.problems.append(f"line {number}: not a JSON object")
+            continue
+        if isinstance(item, dict) and set(item) == {"verdict"}:
+            if step_run:
+                parsed.verdict_count += 1
+                value = item["verdict"]
+                if (parsed.verdict_count == 1 and isinstance(value, dict)
+                        and set(value) == {"result", "findings", "version"}
+                        and value["result"] in ("pass", "fail")
+                        and isinstance(value["findings"], str) and isinstance(value["version"], str)):
+                    if value["findings"].strip():
+                        parsed.verdict = value
+                    else:
+                        # A pass or fail with nothing in its findings settles nothing; saying so
+                        # is the cause the step's author needs to hear.
+                        parsed.verdict_problem = "findings_empty"
+                else:
+                    # Two lines, or one that is not a verdict at all: which one to believe is
+                    # the problem, and it outranks a first line's empty findings.
+                    parsed.verdict = None
+                    parsed.verdict_problem = ""
+            elif not _over_cap(parsed):
+                parsed.refused.append(LineRefusal(UNNAMED_LINE, "verdict line ignored outside a step run."))
             continue
         if isinstance(item, dict) and set(item) == {"measure"}:
             _take_measure(parsed, number, item["measure"])

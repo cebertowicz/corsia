@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from core import side_run_after_summary
 from infra import state
 from infra.config import WORKSPACE
 from infra.default_port import DEFAULT_BACKEND_PORT
@@ -164,11 +165,13 @@ async def _settle_cc_tool_result(live, thread_id: str, result, identity) -> bool
         canonical=result.delivery, bcast=state.broadcast_to_thread,
     ):
         # Other replies may have counted while this settlement awaited observers.
-        return await maintain_external_tool_boundary(
+        summarized = await maintain_external_tool_boundary(
             live, thread_id, "claude-code",
             current_tool_call_id=result.delivery.provider_tool_call_id,
             complete_input_tokens=session.tool_context.tokens,
         )
+        side_run_after_summary.step_settled(thread_id, identity, summarized=summarized)
+        return summarized
     return False
 
 
@@ -203,9 +206,10 @@ async def settle_codex_tool_result(app_session: Any, result: str, reply: dict) -
             maintain_external_tool_boundary,
         )
 
-        await maintain_external_tool_boundary(
+        summarized = await maintain_external_tool_boundary(
             live, thread_id, "codex", complete_input_tokens=complete_input,
         )
+        side_run_after_summary.step_settled(thread_id, identity, summarized=summarized)
 
 
 
@@ -287,7 +291,6 @@ async def _with_notice_and_marker(
     # The notice classifies the tool the call dispatches to, not its
     # ``tool_call`` wrapper.
     dispatched_name, dispatched_args, _dispatcher = resolve_dispatch(name, arguments)
-    result_text = projected
     notice = await asyncio.to_thread(
         plan_notice,
         thread_id=thread_id,
@@ -308,12 +311,13 @@ async def _with_notice_and_marker(
     projected = with_notice(projected, await asyncio.to_thread(
         pr_event_notice, thread_id=thread_id, tool_name=name, arguments=arguments,
     ))
+    # The attention notice reads the canonical receipt, not a bounded model projection.
     projected = with_notice(projected, await asyncio.to_thread(
         attention_notice,
         thread_id=thread_id,
         tool_name=dispatched_name,
         arguments=dispatched_args,
-        result=result_text,
+        result=delivery.content,
         workspace=workspace,
     ))
     return with_invocation_reference(projected, delivery.invocation_id)

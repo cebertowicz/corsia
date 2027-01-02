@@ -238,6 +238,10 @@ def _run_claude() -> None:
                 ]}
             elif subtype == "set_model":
                 selected_model = str(request.get("model") or selected_model)
+            elif subtype == "get_usage":
+                # A signed-in login answers its login check; an errored Turn asks for one.
+                response_body = {"rate_limits_available": True, "rate_limits": {
+                    "five_hour": {"utilization": 10, "resets_at": "2099-01-01T00:00:00+00:00"}}}
             elif subtype == "get_context_usage":
                 window = 131_072 if selected_model.endswith("-pressure") else 393_216
                 response_body = {
@@ -414,6 +418,10 @@ class _CodexFixture:
         if method == "initialize":
             self.emit({"id": request_id, "result": {}})
         elif method == "model/list":
+            # An online catalog read leaves its cache in the session's home, as discovery requires.
+            if codex_home := os.environ.get("CODEX_HOME"):
+                (Path(codex_home) / "models_cache.json").write_text(json.dumps(
+                    {"models": [{"slug": "fixture-codex", "multi_agent_version": None}]}))
             self.emit({
                 "id": request_id,
                 "result": {"data": [
@@ -447,6 +455,13 @@ class _CodexFixture:
                     "model": "fixture-codex",
                 },
             })
+        elif method == "account/rateLimits/read":
+            # A signed-in login answers its login check; an errored Turn asks for one.
+            self.emit({"id": request_id, "result": {
+                "ordinaryUsageAllowed": True,
+                "rateLimits": {"limitId": "codex", "planType": "pro", "primary": {
+                    "usedPercent": 10, "windowDurationMins": 10080, "resetsAt": 4070908800}},
+            }})
         elif method == "thread/inject_items":
             self.emit({"id": request_id, "result": {}})
         elif method in {"turn/start", "turn/steer"}:
@@ -503,6 +518,12 @@ def main(harness: str) -> None:
     if harness == "claude-code":
         _run_claude()
     elif harness == "codex":
-        _run_codex()
+        # A login check refreshes the account's catalog, which reads the CLI's version and metadata.
+        if sys.argv[1:] == ["--version"]:
+            print("codex-cli 0.0.0")
+        elif sys.argv[1:] == ["debug", "models"]:
+            print(json.dumps({"models": [{"slug": "fixture-codex", "multi_agent_version": None}]}))
+        else:
+            _run_codex()
     else:  # pragma: no cover - generated wrappers pass literals above
         raise SystemExit(f"unknown matrix harness {harness}")

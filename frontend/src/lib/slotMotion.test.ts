@@ -120,3 +120,14 @@ describe('inlineSlot', () => {
 		}
 	});
 });
+
+describe('blockSlot, still', () => {
+	it('gives up its room at once, but never ends at once, so rows leaving with it are not stranded', () => {
+		expect(blockSlot(slot, { still: true }, { direction: 'out' })).toEqual({ duration: 1 });
+		expect(slot.style.display).toBe('none');
+		expect(animate).not.toHaveBeenCalled();
+		// Brought back before it left: it shows again, still without motion.
+		expect(blockSlot(slot, { still: true }, { direction: 'in' })).toEqual({ duration: 0 });
+		expect(slot.style.display).toBe('');
+	});
+});

@@ -173,6 +173,39 @@ def test_unowned_projected_surface_is_preserved(tmp_path: Path) -> None:
     assert not (tmp_path / ".corsia" / "MANIFEST.json").exists()
 
 
+def test_interrupted_first_projection_completes_on_the_next_call(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A first write that fails partway is the projection's own; the next call finishes it."""
+    projection = tmp_path / ".corsia"
+    real_write = system_projection._atomic_write
+    content_writes: list[Path] = []
+
+    def fail_the_second_content_write(target: Path, raw: bytes) -> None:
+        if target.parent != projection:
+            content_writes.append(target)
+            if len(content_writes) == 2:
+                raise OSError("planted: no space left on device")
+        real_write(target, raw)
+
+    monkeypatch.setattr(system_projection, "_atomic_write", fail_the_second_content_write)
+    assert ensure_system_projection(tmp_path) is None
+    landed, interrupted = content_writes
+    assert landed.is_file() and not interrupted.exists()
+
+    monkeypatch.setattr(system_projection, "_atomic_write", real_write)
+    assert ensure_system_projection(tmp_path) == projection
+    manifest = json.loads((REAL_PACKAGE / "MANIFEST.json").read_text(encoding="utf-8"))
+    required = [
+        item for item in manifest["files"] if item["path"].split("/")[0] in ("skills", "context")
+    ]
+    for item in required:
+        target = projection / item["path"]
+        assert hashlib.sha256(target.read_bytes()).hexdigest() == item["sha256"], item["path"]
+        assert target.stat().st_mode & 0o777 == 0o444, item["path"]
+    assert interrupted.is_file()
+
+
 def test_manifest_drop_removes_stale_projected_file(copied_package: Path, tmp_path: Path) -> None:
     projection = ensure_system_projection(tmp_path)
     assert projection is not None
@@ -327,3 +360,19 @@ def test_projection_is_advertised_only_inside_ordinary_read_scope(monkeypatch) -
     monkeypatch.setattr("core.system_projection._agent_readable", real_agent_readable)
     assert ensure_system_projection(STATE_ROOT / "ws") is None
     assert not (STATE_ROOT / "ws" / ".corsia").exists()
+
+
+def test_the_app_bundle_carries_the_coordination_models_beside_its_backend() -> None:
+    """The locator finds the models at ``docs/`` beside ``backend/``, so the app must ship them there."""
+    repo = Path(__file__).resolve().parents[2]
+    backend_dir = repo / "backend"
+    assert coordination_models_dir() == backend_dir.parent / "docs" / "coordination-models"
+
+    resources = json.loads((repo / "desktop" / "src-tauri" / "tauri.conf.json").read_text())["bundle"]["resources"]
+    assert resources["../bundle/backend"] == "backend"
+    assert resources["../bundle/docs"] == "docs"
+
+    build = (repo / "desktop" / "scripts" / "build-macos-bundle.sh").read_text()
+    assert 'rsync -a --delete "$ROOT/docs/coordination-models/" "$BUNDLE_ROOT/docs/coordination-models/"' in build
+    assert 'PYTHONPATH="$APP/Contents/Resources/backend"' in build
+    assert '|| fail "$APP does not carry every System manifest source"' in build

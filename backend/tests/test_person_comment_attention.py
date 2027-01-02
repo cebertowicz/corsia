@@ -12,6 +12,32 @@ from plans import artifact_links, person_comment_task, public, service
 from plans.boundary import PlanActor
 
 
+@pytest.mark.parametrize(('owner', 'holder'), [('ui', 'conductor'), ('project:example', 'conductor'), ('agent-owner', 'agent-owner')])
+def test_person_comment_task_uses_conductor_for_person_owned_documents(isolated_db, monkeypatch, owner, holder):
+    from doceditor import comments, feedback_batches
+
+    db = get_db()
+    try:
+        seed_thread(db, 'conductor')
+        seed_thread(db, 'agent-owner')
+        seed_thread(db, 'author')
+        db.execute("INSERT INTO projects(id,name,conductor_thread_id,created_at,updated_at) VALUES ('example','Example','conductor','t','t')")
+        monkeypatch.setattr(person_comment_task, '_supervisor', lambda _db, _artifact: 'conductor')
+        artifact = seed_document(db, owner)
+        with write_transaction(db, scope='test_person_comment') as connection:
+            comment, created = comments.create_with_status(
+                artifact, body='Please review', author='Author', author_kind='agent',
+                author_thread_id='author', tagged_user_id='owner-token', db=connection,
+            )
+            feedback_batches.record_comment(connection, comment, created=created, delivery_policy=feedback_batches.IMMEDIATE)
+            task = person_comment_task.reconcile(connection, artifact)
+        row = db.execute('SELECT n.state, p.owner_id FROM plan_nodes n JOIN plans p ON p.id=n.plan_id WHERE n.id=?',
+                         (task,)).fetchone()
+        assert tuple(row) == ('pending', holder)
+    finally:
+        db.close()
+
+
 def test_one_task_per_document_closes_and_can_reopen(isolated_db):
     db = get_db()
     try:
@@ -695,8 +721,10 @@ def test_review_bar_reads_the_comment_task_with_its_counts(isolated_db):
             task = person_comment_task.reconcile(connection, artifact)
     finally:
         db.close()
-    step = _review_bar(artifact, "owner-token")["person_step"]
-    # The bar and the plan menu read the same marker, so neither offers Done or Won't do for this task.
+    bar = _review_bar(artifact, "owner-token")
+    step = bar["comment_task"]
+    # Never the bar's person step: neither the bar nor the plan menu offers Done or Won't do for this task.
+    assert "person_step" not in bar
     assert step["node_id"] == task
     assert step["comment_attention"] == {
         "artifact_id": artifact, "comments": 1, "suggestions": 0, "system_task": True,

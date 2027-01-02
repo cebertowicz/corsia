@@ -27,7 +27,7 @@ def _accounts(world, monkeypatch, *, rollover: bool, sibling: str, scope_model: 
     """
     from connections import harness_usage
     from connections.account_evidence import mark_discovery
-    from connections.account_policy import set_policy
+    from connections.provider_policy import set_policy
     from connections.account_receipts import capture_receipt
     from connections.vendor_accounts import add_account, default_account, set_account_state
     from infra.database import get_db
@@ -47,7 +47,7 @@ def _accounts(world, monkeypatch, *, rollover: bool, sibling: str, scope_model: 
     else:
         harness_usage.record_limited(provider=PROVIDER, receipt=default_receipt(PROVIDER, db=db), db=db,
                                      **({"scope_model": scope_model} if scope_model else {}), **LIMIT)
-    set_policy(world["project"], PROVIDER, rollover=rollover, order=[default["id"], added["id"]],
+    set_policy(world["project"], PROVIDER, rollover=rollover,
                disabled=[], expected_revision=0, db=db)
     checks = []
     monkeypatch.setattr("connections.harness_usage_check.schedule_account_check",

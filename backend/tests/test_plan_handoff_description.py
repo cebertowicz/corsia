@@ -24,7 +24,7 @@ import pytest
 from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
 from doceditor import feedback_batches
 from infra.database import get_db, write_transaction
-from plans import admission, handoff_brief, review_requests, service
+from plans import admission, closure, handoff_brief, review_requests, service
 from plans.boundary import PlanActor, mutate
 from plans.feedback_nodes import AGENT_FRAMING, PROVENANCE
 from tests.plan_close_next_helpers import (
@@ -91,7 +91,9 @@ def _without_creation_event(db, node_id: str):
     """Return a task with no ``node_created`` event, as a row older than the log is.
 
     The event log is append-only, so the event cannot be removed: the row is
-    copied from the real task instead, and the copy never had one.
+    copied from the real task instead, and the copy never had one. The real
+    task is closed, so the copy is the only one: an open original would rank
+    above it, and the app's pick never passes ready work above.
     """
     row = dict(service._node_row(db, node_id), id=uuid.uuid4().hex)
     row["order_key"] += 1
@@ -101,6 +103,7 @@ def _without_creation_event(db, node_id: str):
     assert db.execute(
         "SELECT COUNT(*) FROM plan_node_events WHERE node_id=?", (row["id"],),
     ).fetchone()[0] == 0
+    closure.close_node(node_id, reason="Replaced by its copy", db=db)
     return service.get_node(row["id"], db=db)
 
 
@@ -307,12 +310,18 @@ def test_a_task_already_running_before_the_close_is_not_described_again(db):
 
 
 def _park(db, plan_id: str, node_id: str, **extra) -> tuple[dict, str]:
-    """Set one task aside on a watch as its executor; return the result and the watch id."""
-    deadline = (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()
+    """Park one task on an artifact's event as its executor; return the result and the watch id.
+
+    A deadline alone is the agent's own check-back, which still ranks the task
+    above lower work (plans.triage_lines), so the wait names an artifact.
+    """
+    from tests.test_plan_reconcile_release import watched_artifact
+
     result = plan_update(db, plan_id, "arm_watch", {
         "node_id": node_id, "expected_revision": revision(db, node_id),
-        "condition": {"type": "deadline", "value": deadline},
-        "reason": "Waiting on the vendor", **extra,
+        "condition": {"type": "event", "value": "proof.ready"},
+        "artifact_id": watched_artifact(db, node_id), "expected_event": "proof.ready",
+        **extra,
     })
     return result, result["watch"]["id"]
 
@@ -510,12 +519,11 @@ def test_a_feedback_task_reaches_a_busy_owner_in_the_close_that_selects_it(isola
         db.close()
 
 
-def test_feedback_sent_after_a_batch_was_delivered_arrives_as_its_own_task(isolated_db):
-    """A delivered batch's task is never rewritten, so a later batch is a first hand-over.
+def test_feedback_sent_after_a_batch_was_delivered_joins_the_pages_one_task(isolated_db):
+    """Later feedback on the same page joins its one open task.
 
-    A parked feedback task therefore gains nothing while it waits: more feedback
-    on the same document is a new task, carried whole the first time it is handed
-    over like any other.
+    The join appends the new batch's block to the task; the first block is kept
+    as it was, and another agent's feedback leaves the task's intent as it was.
     """
     db = get_db()
     try:
@@ -537,13 +545,17 @@ def test_feedback_sent_after_a_batch_was_delivered_arrives_as_its_own_task(isola
         [first] = deliver()
         again = deliver()
 
-        assert [row["id"] for row in again][0] == first["id"] and len(again) == 2
-        assert again[0]["description"] == first["description"]
-        assert db.execute(
-            "SELECT COUNT(*) FROM plan_node_events WHERE node_id=? "
+        assert [row["id"] for row in again] == [first["id"]]
+        joined = again[0]["description"]
+        assert joined.startswith(first["description"])
+        assert joined.count("Feedback: Please check this point.") == 2
+        # The join is one amend through the node's edit path (its recounted title and acceptance), never a review note.
+        events = [row[0] for row in db.execute(
+            "SELECT event FROM plan_node_events WHERE node_id=? "
             "AND event IN ('node_restated','review_request_note_appended')",
             (first["id"],),
-        ).fetchone()[0] == 0
+        ).fetchall()]
+        assert events == ["node_restated"]
     finally:
         db.close()
 

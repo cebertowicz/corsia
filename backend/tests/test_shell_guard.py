@@ -10,6 +10,9 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from tools import shell_guard  # noqa: E402
+from tools import shell_worktree_guard  # noqa: E402
+from tools import repo_sandbox_profile  # noqa: E402
+from tools import git_command_shape  # noqa: E402
 from tools.workspace_git_paths import workspace_git_rules  # noqa: E402
 from tools.sandbox_git import worktree_folder_rules  # noqa: E402
 from infra.project_repo_policy import RepoPolicy  # noqa: E402
@@ -34,11 +37,16 @@ def _set_pinned_repo(monkeypatch, tmp_path):
     marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
     (gitdir / "gitdir").write_text(f"{marker}\n", encoding="utf-8")
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
     )
-    monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
+    monkeypatch.setattr(
+        git_command_shape,
+        "list_registered_repo_policies",
+        lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", True)],
+    )
+    monkeypatch.setattr(shell_worktree_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     return repo, worktree
 
@@ -86,6 +94,10 @@ def _assert_verified_worktree_grant_keeps_controls_denied(
         "git branch new-branch",
         "git branch -m renamed",
         "git branch -D old-branch",
+        "git branch --unset-up",
+        "git branch --set-upstream-t=main",
+        "git branch --edit-desc",
+        "git branch -a -m x y",
         "git symbolic-ref HEAD refs/heads/renamed",
         "git symbolic-ref --delete HEAD",
         "git -C {repo} switch feature",
@@ -99,7 +111,7 @@ def test_pinned_base_rejects_direct_branch_mutation_with_recovery(
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     command = command_template.format(repo=repo)
 
-    error = shell_guard.check_worktree_targets(command, str(repo))
+    error = shell_worktree_guard.check_worktree_targets(command, str(repo))
 
     assert error is not None
     assert "branch-pinned" in error
@@ -114,6 +126,7 @@ def test_pinned_base_rejects_direct_branch_mutation_with_recovery(
         "git branch",
         "git branch --show-current",
         "git branch --list feature",
+        "git branch --cont abc",
         "git symbolic-ref HEAD",
     ],
 )
@@ -124,7 +137,7 @@ def test_pinned_base_allows_direct_read_only_git_queries(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is None
 
 
 @pytest.mark.parametrize(
@@ -143,19 +156,19 @@ def test_verified_worktree_allows_direct_branch_mutation(
 ):
     _, worktree = _set_pinned_repo(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(worktree)) is None
+    assert shell_worktree_guard.check_worktree_targets(command, str(worktree)) is None
 
 
 def test_unpinned_repo_allows_direct_branch_mutation(monkeypatch, tmp_path):
     repo = tmp_path / "single-checkout"
     repo.mkdir()
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), None, False)],
     )
 
-    assert shell_guard.check_worktree_targets("git switch feature", str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets("git switch feature", str(repo)) is None
 
 
 @pytest.mark.parametrize(
@@ -182,7 +195,7 @@ def test_repository_profile_keeps_pin_and_checkout_protection_independent(
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [
             RepoPolicy(
@@ -213,12 +226,17 @@ def test_protected_unpinned_base_gets_only_literal_configured_fetch_exception(
     (repo / ".git").mkdir(parents=True)
     policy = RepoPolicy("p1", "app", repo.resolve(), None, True)
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
         "list_registered_repo_policies",
         lambda: [policy],
     )
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
@@ -263,13 +281,13 @@ def test_controlled_fast_forward_classifier_accepts_only_exact_base_command(
     policy = RepoPolicy("p1", "app", repo.resolve(), "main", True)
     policies = [policy]
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: policies,
     )
 
     assert (
-        shell_guard.controlled_fast_forward_policy(
+        shell_worktree_guard.controlled_fast_forward_policy(
             "git pull --ff-only",
             str(repo),
             policies=policies,
@@ -285,7 +303,7 @@ def test_controlled_fast_forward_classifier_accepts_only_exact_base_command(
         "git pull $FLAGS",
     ):
         assert (
-            shell_guard.controlled_fast_forward_policy(
+            shell_worktree_guard.controlled_fast_forward_policy(
                 command,
                 str(repo),
                 policies=policies,
@@ -297,7 +315,7 @@ def test_controlled_fast_forward_classifier_accepts_only_exact_base_command(
         "/usr/bin/git pull --ff-only",
         "git pull --ff-only && printf composed",
     ):
-        assert shell_guard.check_worktree_targets(command, str(repo)) is not None
+        assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is not None
 
 
 def test_repository_enforcement_error_gets_no_shell_write_exception(
@@ -315,7 +333,12 @@ def test_repository_enforcement_error_gets_no_shell_write_exception(
         "current branch mismatch",
     )
     monkeypatch.setattr(
-        shell_guard,
+        repo_sandbox_profile,
+        "list_registered_repo_policies",
+        lambda: [policy],
+    )
+    monkeypatch.setattr(
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [policy],
     )
@@ -331,7 +354,7 @@ def test_repository_enforcement_error_gets_no_shell_write_exception(
         not in profile
     )
     assert (
-        shell_guard.controlled_fast_forward_policy(
+        shell_worktree_guard.controlled_fast_forward_policy(
             "git pull --ff-only",
             str(repo),
             policies=[policy],
@@ -358,7 +381,7 @@ def test_composed_git_forms_use_verified_worktree_grant_but_protect_controls(
 ):
     repo, worktree = _set_pinned_repo(monkeypatch, tmp_path)
 
-    error = shell_guard.check_worktree_targets(command, str(repo))
+    error = shell_worktree_guard.check_worktree_targets(command, str(repo))
     if command.startswith("/usr/bin/git"):
         assert error is not None
     else:
@@ -389,7 +412,7 @@ def test_composed_read_only_worktree_queries_remain_available(
 ):
     repo, worktree = _set_pinned_repo(monkeypatch, tmp_path)
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is None
     profile = shell_guard.pinned_repo_sandbox_profile(
         command,
         str(repo),
@@ -417,12 +440,12 @@ def test_pinned_base_allows_literal_fetch_and_fast_forward_pull(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) is None
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is None
 
 
 @pytest.mark.parametrize(
@@ -442,12 +465,12 @@ def test_pinned_base_rejects_broad_fetch_and_pull(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
 
-    assert shell_guard.check_worktree_targets(command, str(repo)) is not None
+    assert shell_worktree_guard.check_worktree_targets(command, str(repo)) is not None
 
 
 @pytest.mark.parametrize(
@@ -464,7 +487,7 @@ def test_protected_base_requires_fresh_worktree_tool_for_new_branch(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
 
-    error = shell_guard.check_worktree_targets(command, str(repo))
+    error = shell_worktree_guard.check_worktree_targets(command, str(repo))
 
     assert error is not None
     assert "worktree_create" in error
@@ -477,13 +500,13 @@ def test_unprotected_pinned_base_keeps_raw_worktree_creation(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "list_registered_repo_policies",
         lambda: [RepoPolicy("p1", "app", repo.resolve(), "main", False)],
     )
 
     assert (
-        shell_guard.check_worktree_targets(
+        shell_worktree_guard.check_worktree_targets(
             "git worktree add --no-track -b new .worktrees/new origin/dev",
             str(repo),
         )
@@ -507,7 +530,7 @@ def test_pinned_repo_rejects_worktree_paths_outside_its_container(
 ):
     repo, _ = _set_pinned_repo(monkeypatch, tmp_path)
 
-    error = shell_guard.check_worktree_targets(command, str(repo))
+    error = shell_worktree_guard.check_worktree_targets(command, str(repo))
 
     assert error is not None
     assert ".worktrees" in error
@@ -525,7 +548,7 @@ def test_worktree_mutation_requires_exact_owning_base(
     cwd = worktree if location == "worktree" else base_subdir
     command = "git worktree add .worktrees/nested -b nested HEAD"
 
-    error = shell_guard.check_worktree_targets(command, str(cwd))
+    error = shell_worktree_guard.check_worktree_targets(command, str(cwd))
     profile = shell_guard.pinned_repo_sandbox_profile(command, str(cwd))
 
     assert error is not None
@@ -688,7 +711,7 @@ def test_base_checkout_chained_git_uses_verified_grant_and_keeps_teaching(
     """Verified inventory grants Git while worktree-add remains base-denied."""
     repo, worktree = _set_pinned_repo(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        shell_guard,
+        git_command_shape,
         "_configured_remote_names",
         lambda _repo: {"origin"},
     )
@@ -714,12 +737,12 @@ def test_base_checkout_chained_git_uses_verified_grant_and_keeps_teaching(
     )
     assert worktree_folder_rules(repo.resolve())[1] in profile
 
-    teaching = shell_guard.chained_base_git_denial_guidance(command, str(repo))
+    teaching = shell_worktree_guard.chained_base_git_denial_guidance(command, str(repo))
     assert teaching is not None
     assert "one command at a time" in teaching
     # The residual guidance never fires for a single literal Git command.
     assert (
-        shell_guard.chained_base_git_denial_guidance("git fetch origin", str(repo))
+        shell_worktree_guard.chained_base_git_denial_guidance("git fetch origin", str(repo))
         is None
     )
 
@@ -735,7 +758,7 @@ def test_chained_base_git_teaching_scoped_to_grantable_and_base_only(
 
     # Worktree cwds just work now; no teaching.
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git add -A && git commit -m x",
             str(worktree),
         )
@@ -744,7 +767,7 @@ def test_chained_base_git_teaching_scoped_to_grantable_and_base_only(
     # A composed base form with no base-grantable segment is a genuine
     # protected-base denial (use a worktree), not a chaining mistake.
     assert (
-        shell_guard.chained_base_git_denial_guidance(
+        shell_worktree_guard.chained_base_git_denial_guidance(
             "git add -A && git commit -m x",
             str(repo),
         )

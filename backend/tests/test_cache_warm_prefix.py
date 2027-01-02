@@ -567,7 +567,7 @@ def test_warm_and_real_send_produce_strict_prefix_match(monkeypatch):
     monkeypatch.setattr("llm.providers.for_provider", lambda _n: fake_provider)
 
     async def _run_warm():
-        await api_runtime.warm_session_cache("sess-eq", token="t")
+        await api_runtime.warm_thread_cache("sess-eq", token="t")
         from infra import state
         pending = state._active_warm_tasks.get("sess-eq")
         if pending is not None:
@@ -658,10 +658,6 @@ def _install_common_mocks(monkeypatch):
         AsyncMock(side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
     )
     monkeypatch.setattr("llm.capabilities.get_model_context_window", lambda m: 128000)
-    monkeypatch.setattr(
-        "core.thread_history.compute_memory_window",
-        lambda model, sid, fallback: 250,
-    )
 
 
 def test_native_owner_map_rides_prefix_not_tail(monkeypatch):

@@ -150,7 +150,7 @@
 				{@const stub = entry.stub}
 				{#if load?.error}
 					<div class="fold-state fold-error" role="alert">
-						<span>Couldn't load this work.</span>
+						<span>Couldn’t load this work.</span>
 						<button type="button" class="fold-action" onclick={() => onLoadRun?.(stub)}>Retry</button>
 					</div>
 				{:else if !load || load.loading}

@@ -201,7 +201,7 @@ def _require_current_input_proof(db, preparation, row) -> None:
         "SELECT id,input_order,delivery_revision,active_turn_id,seq,write_started_at,"
         "write_outcome,target_model FROM messages WHERE thread_id=? "
         "AND target_execution_epoch=? AND delivery_state='queued' "
-        "ORDER BY input_order LIMIT ?",
+        "AND input_order IS NOT NULL ORDER BY input_order LIMIT ?",
         (preparation.thread_id, proof.execution_epoch, len(proof.members)),
     ).fetchall()
     current = tuple((str(item["id"]), int(item["input_order"]), int(item["delivery_revision"])) for item in members)

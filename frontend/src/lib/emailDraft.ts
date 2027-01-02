@@ -1,3 +1,6 @@
+/** Optional enclosing surface callback when a draft is conclusively settled. */
+export const EMAIL_DRAFT_SETTLED = Symbol('email-draft-settled');
+
 /** One email of the conversation a draft replies into. Read-only: it is never part of the draft's text. */
 export interface EmailMessage {
 	id: string;
@@ -45,9 +48,14 @@ export interface ServerHeader {
 }
 
 /** What a document load or live frame says about an email draft: its record's id and its header as the server read it. */
+export type EmailDraftState = 'open' | 'sending' | 'sent' | 'discarded';
+
 export interface EmailDraftInfo {
+	state?: EmailDraftState;
 	id: string;
 	header: ServerHeader;
+	/** The addresses the mail service refused in a send from this page. Only that send's answer names them; no load does. */
+	notDeliveredTo?: string[];
 }
 
 /**
@@ -55,6 +63,10 @@ export interface EmailDraftInfo {
  * are read here from the conversation; an added recipient and a bad address from the server's reading of the header.
  */
 export interface EmailDraftContext {
+	state?: EmailDraftState;
+	readAt?: string | null;
+	/** Which stored target (attachments, account, reply) this read showed; Send now carries it back. */
+	targetVersion?: string | null;
 	/** Context the person may want, shown folded into one line under the header. */
 	notes: string[];
 	/** The id of the email the draft answers. Emails above it in `conversation` came after it. Absent: a new email. */
@@ -103,6 +115,14 @@ export function headerLayout(lines: Iterable<string>): { text: string; lines: He
 		at += line.length + 1;
 	}
 	return { text: texts.join('\n'), lines: found };
+}
+
+/** The current subject for an email tab, or its ordinary title if the subject is empty. */
+export function emailTabTitle(draft: EmailDraftInfo | undefined, fallback: string): string {
+	if (!draft) return fallback;
+	const header = headerLayout(draft.header.text.split('\n'));
+	const subject = header.lines.find((line) => line.key === 'subject');
+	return subject ? header.text.slice(subject.valueFrom, subject.to).trim() || fallback : fallback;
 }
 
 /** The server's reading of the recipients while it read this same header text; null while an edit it hasn't read is in. */

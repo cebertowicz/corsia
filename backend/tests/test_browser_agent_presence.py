@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from host_access import browser_cdp, browser_control, browser_dom_write, browser_pane, browser_pane_state
+from host_access import browser_cdp, browser_control, browser_dom_frames, browser_dom_write, browser_pane, browser_pane_state
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
 from host_access.browser_sessions import BrowserSessionOwner
@@ -18,6 +18,17 @@ def _no_presence_state():
     yield
     for registry in (browser_pane_state._panes, browser_pane_state._pane_reports, browser_pane_state._agent_seen):
         registry.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_frame_listing(monkeypatch):
+    # These page fakes contain no frames and do not implement flattened CDP sessions.
+    async def empty_walk(page, *, limited=True):
+        assert limited, "an action with the pane open keeps the frame limit"
+        page.attached = []
+        return browser_dom_frames.FrameWalk([], 0)
+
+    monkeypatch.setattr(browser_dom_write, "walk_frames", empty_walk)
 
 
 def _owner(monkeypatch, password_page):
@@ -91,6 +102,26 @@ async def test_ref_click_is_refused_before_input_when_person_has_control(monkeyp
     with pytest.raises(BrowserSessionError, match=browser_control.PERSON_STEP):
         await owner.run("thread-1", ("click", "@e1"), session="existing")
     assert input_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, events", [
+    (browser_dom_write.PAGE_CHANGED_VALUE, [(("browser_pane", "agent_write_page_changed"), {"command": "fill"})]),
+    ("ok", []),
+], ids=["page_changed", "ok"])
+async def test_a_shared_write_the_page_then_changed_is_counted_as_its_own_outcome(monkeypatch, reply, events):
+    owner = _owner(monkeypatch, {"shown": False})
+    browser_control.pane_connected("thread-1", "pane-1")
+    emitted = []
+
+    async def shared_write(*_args):
+        return reply
+
+    monkeypatch.setattr(browser_dom_write, "shared_action", shared_write)
+    monkeypatch.setattr(browser_dom_write, "emit_product_event",
+                        lambda *args, **kwargs: emitted.append((args, kwargs["properties"])))
+    assert await owner.run("thread-1", ("fill", "@e2", "325"), session="existing") == reply
+    assert emitted == events
 
 
 @pytest.mark.asyncio
@@ -171,6 +202,17 @@ async def test_a_shared_fill_reports_its_fields_box_and_its_labels_in_page_pixel
 
 
 @pytest.mark.asyncio
+async def test_a_shared_fill_the_page_then_changed_is_not_reported_as_ok_and_still_marks_its_field(monkeypatch):
+    cdp = FakeCdp(labelled=False, write={"result": {"type": "string", "value": "page_changed"}})
+    monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
+    marked = []
+    reply = await browser_dom_write.shared_action(_run, "ws://page.test", ("fill", "@e2", "325"),
+                                                  lambda field, label: marked.append((field, label)))
+    assert reply == browser_dom_write.PAGE_CHANGED_VALUE and "Take a snapshot" in reply
+    assert marked == [({"x": 20, "y": 60, "width": 200, "height": 30}, None)]
+
+
+@pytest.mark.asyncio
 async def test_a_shared_click_marks_no_field(monkeypatch):
     cdp = FakeCdp(labelled=True)
     monkeypatch.setattr(browser_dom_write, "CdpClient", lambda _endpoint: cdp)
@@ -197,7 +239,7 @@ async def test_a_shared_write_the_page_did_not_apply_is_refused_with_its_reason(
         await browser_dom_write.shared_action(_run, "ws://page.test", ("select", "@e2", "Missing"),
                                         lambda field, label: marked.append((field, label)))
     assert refused.value.reason == reason and "Nothing was sent as real input" in str(refused.value)
-    assert marked == []
+    assert marked == [] and refused.value.may_have_run  # the page's own handlers had their turn
 
 
 @pytest.mark.asyncio
@@ -462,7 +504,8 @@ async def test_a_target_still_covered_after_scrolling_is_refused_naming_only_the
     with pytest.raises(browser_dom_write.DomWriteRefused, match=r"another element covers it \(a <dialog>\)") as refused:
         await browser_dom_write.shared_action(_recording_run(commands), "ws://page.test", ("click", "@e2"))
     assert refused.value.reason == "covered"
-    assert commands.count(("scrollintoview", "@e2")) == 1 and "Runtime.callFunctionOn" not in cdp.calls
+    # A click may ask the page for the target's lines, but a write starts by resolving the target.
+    assert commands.count(("scrollintoview", "@e2")) == 1 and "DOM.resolveNode" not in cdp.calls
 
 
 @pytest.mark.asyncio

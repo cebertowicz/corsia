@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from '../support/test';
-import { createSession, loginByUrl, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { createThread, loginByUrl, openAppPastLanding, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses } from '../support/mock';
 import { commentEditor, commentOnMessage, openCommentThread } from '../support/chatComments';
 import { selectPhrase } from '../support/chatCommentFrames';
@@ -26,8 +26,8 @@ const FRAMES = process.env.CORSIA_SHEET_FRAMES;
 
 /** A table row many lines tall at 393: the press keeps only its top line above the sheet. */
 const TALL_CELL = 'The crossing at the second bridge needs a new sign, a wider step down to the gravel, a railing on the creek side, and a second look at the drainage after the spring rains have passed.';
-/** A paragraph two or three lines tall at 393: the press keeps all of it above the sheet. */
-const PASSAGE = 'Volunteers meet at the north gate at eight and bring their own gloves and water.';
+/** A heading two lines tall at 393: the press keeps all of it above the sheet. */
+const PASSAGE = 'Volunteers meet at the north gate at eight.';
 const FILLER = Array.from({ length: 24 }, (_, i) => `Section ${i + 1}: the crew walked this stretch, noted the surface, and moved on to the next marker without stopping.`);
 const DOC = [
 	'# Trail survey', '',
@@ -35,7 +35,8 @@ const DOC = [
 	'| Area | Review note |', '| --- | --- |',
 	`| Bridge | ${TALL_CELL} |`,
 	'| Signs | Plain words in a cell. |', '',
-	PASSAGE, '',
+	// A larger heading keeps a two-line highlight whole and exercises the text cap until #2974 is fixed.
+	`# ${PASSAGE}`, '',
 	...FILLER.slice(0, 6).flatMap((line) => [line, '']),
 ].join('\n');
 /** A reply long enough that a thread of several is taller than any sheet a phone can show. */
@@ -54,9 +55,9 @@ type Opened = { title: string; other: string; ids: { cell: string; passage: stri
 async function openDocument(page: Page): Promise<Opened> {
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `sheet-pull-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const other = `${title}-other`;
-	await createSession(request, other);
+	await createThread(request, other);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));
@@ -251,6 +252,13 @@ test.describe(`${TAG} document`, () => {
 		await tapOpen(page, passageMark(page));
 		const rest = await sheetNow(page), at = await place(passageMark(page));
 		expect(rest.cap, 'the sheet is held below its height to leave the passage room above it').not.toBe('');
+		const ceiling = PHONE.height * 0.82, cap = Number.parseFloat(rest.cap);
+		expect(cap, 'the text cap is at least 8px below the 82dvh ceiling').toBeLessThanOrEqual(ceiling - 8);
+		const capped = await sheet(page).last().evaluate(async (panel) => {
+			const modulePath = '/src/lib/sheetClearance.ts';
+			return (await import(/* @vite-ignore */ modulePath)).sheetCapped(panel);
+		});
+		expect(capped, 'the sheet is capped at rest').toBe(true);
 		expect(Math.abs(rest.height - Number.parseFloat(rest.cap)), `the sheet rests at its cap (${rest.height} vs ${rest.cap})`).toBeLessThanOrEqual(1);
 		expect(rest.hidden, 'and its thread runs on past what it shows').toBeGreaterThan(1);
 		await frame(page, 'capped-at-rest');
@@ -268,7 +276,8 @@ test.describe(`${TAG} document`, () => {
 		const seen = await pull(page, steps, async () => ({ place: await place(passageMark(page)), height: (await sheetNow(page)).height }));
 		const raised = await sheetNow(page);
 		expect(raised.cap, 'let go past 40 px, the sheet drops its cap').toBe('');
-		expect(raised.height, 'and grows').toBeGreaterThan(rest.height + 20);
+		expect(Math.abs(raised.height - ceiling), 'the raised sheet reaches the ceiling').toBeLessThanOrEqual(1);
+		expect(raised.height - rest.height, 'and grows by the available room').toBeGreaterThanOrEqual(ceiling - cap - 1);
 		seen.forEach((step, i) => {
 			expect(step.place, `the passage stays put at ${steps[i]} px`).toEqual(at);
 			expect(Math.abs(step.height - Math.min(rest.height - steps[i], raised.height)), `the sheet follows the finger at ${steps[i]} px (${step.height})`).toBeLessThanOrEqual(2);
@@ -331,20 +340,20 @@ test.describe(`${TAG} document`, () => {
 	test('the phone navigation slides over an open sheet and gives it back as it was', async ({ page }) => {
 		const { other, ids } = await openDocument(page);
 
-		// A thread sheet is modal: its scrim covers the screen edge and the menu button, so the navigation cannot come over it.
+		// A thread sheet is modal: its scrim covers the screen edge and the Chat control.
 		await bringLowest(page, cellMark(page));
 		await tapOpen(page, cellMark(page));
 		const modal = await page.evaluate(() => {
-			const menu = document.querySelector('[aria-label^="Toggle sidebar"]')!.getBoundingClientRect();
+			const back = document.querySelector('[aria-label^="Chat"]')!.getBoundingClientRect();
 			const at = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest('[data-adaptive-drawer]');
-			return { edge: at(8, innerHeight / 2), menu: at(menu.left + menu.width / 2, menu.top + menu.height / 2) };
+			return { edge: at(8, innerHeight / 2), back: at(back.left + back.width / 2, back.top + back.height / 2) };
 		});
-		expect(modal, 'the thread sheet\'s scrim takes the edge swipe and the menu button').toEqual({ edge: true, menu: true });
+		expect(modal, 'the thread sheet\'s scrim takes the edge swipe and the Chat control').toEqual({ edge: true, back: true });
 		await sheet(page).last().getByRole('button', { name: /^Close/ }).first().tap();
 		await expect(sheet(page)).toHaveCount(0);
 
 		// The list, jumped from to a comment, rests as a half sheet the reader can reach past; they start a reply in it.
-		await page.locator('.comment-status').tap();
+		await page.locator('[data-comments-entry]').tap();
 		await expect(sheet(page)).toHaveCount(1);
 		await sheet(page).locator(`[data-comment-id="${ids.passage}"] [data-comment-jump]`).tap();
 		await expect(sheet(page)).toHaveClass(/\bhalf\b/);
@@ -365,7 +374,12 @@ test.describe(`${TAG} document`, () => {
 		expect(before.focusInside, 'the reply box holds focus in the sheet').toBe(true);
 
 		const openNav = async () => {
-			await page.getByRole('button', { name: /^Toggle sidebar/ }).tap();
+			// The phone document header has no sidebar button; swipe from the exposed left edge above the half sheet.
+			const touch = await page.context().newCDPSession(page);
+			await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 8, y: 100, id: 1 }] });
+			for (const x of [40, 100, 180, 260, 320]) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: 100, id: 1 }] });
+			await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+			await touch.detach();
 			await expect(sidebar(page)).toHaveClass(/\bopen\b/);
 			await waitForMainSlideToSettle(page);
 		};
@@ -444,7 +458,7 @@ test.describe(`${TAG} chat`, () => {
 	test('the opened chat comment sheet pulls up with the keyboard up, and the transcript stays put', async ({ page, request }) => {
 		await page.addInitScript(() => localStorage.setItem('corsia_theme', 'auto'));
 		const title = `Sheet pull chat ${crypto.randomUUID()}`;
-		const thread = await createSession(request, title);
+		const thread = await createThread(request, title);
 		await injectMessage(request, thread, { role: 'assistant', content: 'Earlier context.\n\n'.repeat(24), metadata: { for_user: true } }, TEST_TOKEN);
 		const id = await injectMessage(request, thread, { role: 'assistant', content: `For Saturday: ${QUOTE}.`, metadata: { for_user: true } }, TEST_TOKEN);
 		await seedMockResponses(request, [{ content: '[c2.1] Noted.' }]);

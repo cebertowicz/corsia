@@ -15,17 +15,29 @@ from host_access.browser_domain import registrable_domain
 from infra import config
 from infra.database import get_db
 from infra.system_package import SYSTEM_VERSION
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
-from tools.browser_runtime import BrowserOwnerError, _execution_context, _run_owned
+from tools.browser_runtime import COMMAND_FAILED, BrowserOwnerError, _execution_context, _run_owned, _run_owned_checked
 
 _SAFE_NAME = re.compile(r"[a-z0-9-]+")
 _RETRY_PAUSE_S = 1.0  # between selector waits, so an instant error is not a tight loop of browser launches
 _GUARD_REFUSALS = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP,
-                   browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED)
+                   browser_control.PASSWORD_DECLINED, browser_control.PERSON_STEP_DECLINED,
+                   browser_control.PASSWORD_SAVED_LOGIN.partition("{site}")[0])  # its words before the site it names
+# The guard answers that put a task for the page in the person's list. Any other one leaves the next move to the agent.
+_HANDED_OVER = (browser_control.PASSWORD_PAGE, browser_control.PERSON_STEP)
+_NATIVE = "agent-browser command failed"  # how browser_cli starts an error in agent-browser's own words
+# How agent-browser 0.31.2 starts its answer when it finds no target to act on. A covered one has its own sentence.
+_NO_TARGET = ("Element not found", "Element exists but is not visible")
 
 
 def _result(**value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
+
+
+def _stopped(**value: object) -> ToolResultText:
+    """A run that stopped short and wasn't handed to the person: an error, or a step not finished or declined."""
+    return ToolResultText(_result(ok=False, **value), failed=True)
 
 
 async def _call(args: list[str], *, thread_id: str) -> str:
@@ -38,8 +50,11 @@ async def _call(args: list[str], *, thread_id: str) -> str:
 
 
 def _allowed(url: str, domains: set[str]) -> bool:
-    parsed = urlparse(url)
-    return parsed.scheme in {"http", "https"} and registrable_domain(parsed.hostname or "") in domains
+    try:
+        parsed = urlparse(url)
+        return parsed.scheme in {"http", "https"} and registrable_domain(parsed.hostname or "") in domains
+    except ValueError:
+        return False
 
 
 def _load(steps: str, thread_id: str, project_id: str | None) -> tuple[dict[str, Any] | None, str | None]:
@@ -109,7 +124,13 @@ class BrowserRunStepsTool(Tool):
     """Run checked foreground setup steps through the guarded browser session."""
 
     name = "browser_run_steps"
-    description = "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard result so you can resume at that step."
+    description = (
+        "Run a browser setup file from a System or installed skill in the visible browser. Returns a safe miss or guard "
+        "result so you can resume at that step. If the browser fails partway, `steps` lists what ran and `step` is the "
+        "one to go on from; `may_have_run` means that step may already have run. If it is a click that creates or "
+        "sends something, don't repeat it, here or by hand, even if a skill says to do the stopped step yourself, and "
+        "don't look at the page to find out: call again with `start_at` set to the step after it."
+    )
     parameters = {
         "type": "object",
         "properties": {
@@ -120,60 +141,88 @@ class BrowserRunStepsTool(Tool):
     }
 
     async def execute(self, steps: str, start_at: str | None = None, **kwargs: Any) -> str:
-        try:
-            return await self._execute(steps, start_at, **kwargs)
-        except BrowserOwnerError as exc:
-            return _result(ok=False, error=exc.text.removeprefix("Error: "))
-
-    async def _execute(self, steps: str, start_at: str | None = None, **kwargs: Any) -> str:
         thread_id, project_id = _execution_context(kwargs)
         data, error = await asyncio.to_thread(_load, steps, thread_id, project_id) if isinstance(steps, str) else (None, "unknown steps file")
         if error or data is None:
-            return _result(ok=False, error=error or "unknown steps file")
+            return _stopped(error=error or "unknown steps file")
         sequence = data["steps"]
         identifiers = [step["id"] for step in sequence]
         if start_at is not None and start_at not in identifiers:
-            return _result(ok=False, error="start_at must name a step")
-        done, domains = [], set(data["domains"])
+            return _stopped(error="start_at must name a step")
         begin = identifiers.index(start_at) if start_at else 0
-        for index in range(begin, len(sequence)):
-            step = sequence[index]
+        return await _run_steps(sequence[begin:], set(data["domains"]), thread_id)
+
+
+async def _run_steps(sequence: list[dict[str, Any]], domains: set[str], thread_id: str) -> str:
+    """Run ``sequence`` in order. A step is done once its command returned, so a stop after that names the next one."""
+    done: list[str] = []
+    sent = False  # the step's own command is out, and the browser's error says whether it may have acted
+    try:
+        for step in sequence:
             identifier, says = step["id"], step["says"]
             expected = step.get("selector", "action")
             if step["action"] in {"click", "type"}:
-                saw, url, refusal = await _saw(thread_id, expected)
+                saw, allowed, refusal = await _saw(thread_id, expected, domains)
                 if refusal:
                     return _guard_result(identifier, says, refusal)
-                if not _allowed(url, domains):
-                    return _result(ok=False, step=identifier, says=says, saw=saw)
-            deadline = time.monotonic() + step.get("timeout", 0)
-            while True:
-                result = await _call(_command(step), thread_id=thread_id)
-                message = result.removeprefix("Error: ")
-                if (step["action"] != "wait_for" or "selector" not in step or
-                    message.startswith(_GUARD_REFUSALS) or
-                    not (result.startswith("Error:") or result == browser_cli.WAIT_TIMED_OUT) or
-                    time.monotonic() >= deadline):
-                    break
-                await asyncio.sleep(_RETRY_PAUSE_S)
-            if result == browser_cli.WAIT_TIMED_OUT:
-                result = "Error: wait timed out"
+                if not allowed:
+                    return _stopped(steps=done, step=identifier, says=says, saw=saw)
+            sent = True
+            result = await _perform(step, thread_id)
+            sent = False
             if result.startswith("Error:"):
                 message = result.removeprefix("Error: ")
                 if message.startswith(_GUARD_REFUSALS):
                     return _guard_result(identifier, says, message)
-                return await _miss(thread_id, identifier, says, expected)
-            saw, url, refusal = await _saw(thread_id, expected)
-            if refusal:
-                done.append(identifier)
-                if index + 1 == len(sequence):
-                    return _result(ok=True, steps=done, message=refusal)
-                next_step = sequence[index + 1]
-                return _guard_result(next_step["id"], next_step["says"], refusal)
-            if not _allowed(url, domains):
-                return _result(ok=False, step=identifier, says=says, saw=saw)
+                return await _miss(thread_id, identifier, says, expected, domains)
             done.append(identifier)
-        return _result(ok=True, steps=done)
+            following = sequence[len(done)] if len(done) < len(sequence) else {}
+            saw, allowed, refusal = await _saw(thread_id, following.get("selector", "action"), domains)
+            if refusal:
+                if not following:
+                    return _result(ok=True, steps=done, message=refusal)
+                return _guard_result(following["id"], following["says"], refusal)
+            if not allowed:
+                return _stopped(steps=done, **_named(sequence, done), saw=saw)
+    except BrowserOwnerError as exc:
+        unsure = {"may_have_run": True} if sent and exc.may_have_run else {}
+        return _stopped(error=exc.text.removeprefix("Error: "), steps=done, **_named(sequence, done), **unsure)
+    return _result(ok=True, steps=done)
+
+
+async def _perform(step: dict[str, Any], thread_id: str) -> str:
+    """Run one step's command and return its answer; a wait for something on the page tries until its own time is up."""
+    deadline = time.monotonic() + step.get("timeout", 0)
+    while True:
+        result = await _call(_command(step), thread_id=thread_id)
+        message = result.removeprefix("Error: ")
+        if step["action"] != "wait_for" and result.startswith("Error:") and not _came_first(message):
+            # agent-browser's own words can quote the page, so a fixed sentence stands in for them.
+            raise BrowserOwnerError(f"Error: {COMMAND_FAILED}" if message.startswith(_NATIVE) else result)
+        if (step["action"] != "wait_for" or "selector" not in step or message.startswith(_GUARD_REFUSALS) or
+                not (result.startswith("Error:") or result.startswith(browser_cli.WAIT_TIMED_OUT)) or
+                time.monotonic() >= deadline):
+            break
+        await asyncio.sleep(_RETRY_PAUSE_S)
+    # A note may follow the sentence. Another step's answer can start with the page's own title.
+    if step["action"] == "wait_for" and result.startswith(browser_cli.WAIT_TIMED_OUT):
+        return "Error: wait timed out"
+    return result
+
+
+def _came_first(message: str) -> bool:
+    """Whether an error is known to come before the step's command acts: a guard's refusal, or a target that can't be used.
+
+    Any other one may follow the action: a client that gave up, a lost connection, an answer that was withheld.
+    """
+    answer = message.removeprefix(f"{_NATIVE}: ")
+    return (message.startswith(_GUARD_REFUSALS) or answer.startswith(_NO_TARGET) or
+            answer.startswith("Element '") and "' is covered by <" in answer)
+
+
+def _named(sequence: list[dict[str, Any]], done: list[str]) -> dict[str, str]:
+    """The step to go on from, or nothing when every step ran."""
+    return {"step": sequence[len(done)]["id"], "says": sequence[len(done)]["says"]} if len(done) < len(sequence) else {}
 
 
 def _command(step: dict[str, Any]) -> list[str]:
@@ -188,25 +237,40 @@ def _command(step: dict[str, Any]) -> list[str]:
 
 
 def _guard_result(identifier: str, says: str, message: str) -> str:
-    return _result(ok=False, step=identifier, says=says, message=message, start_at=identifier)
+    """A step the page guard stopped, resumed at ``start_at``: done only when it was handed to the person."""
+    if message.startswith(_HANDED_OVER):
+        return _result(ok=False, step=identifier, says=says, message=message, start_at=identifier)
+    return _stopped(step=identifier, says=says, message=message, start_at=identifier)
 
 
-async def _saw(thread_id: str, expected: str) -> tuple[dict[str, str], str, str | None]:
+async def _saw(thread_id: str, expected: str, domains: set[str]) -> tuple[dict[str, str], bool, str | None]:
     title = await _call(["get", "title"], thread_id=thread_id)
     message = title.removeprefix("Error: ") if title.startswith("Error:") else ""
     if message.startswith(_GUARD_REFUSALS):
-        return {"title": "", "url_path": "", "missing": expected}, "", message
-    url = await _call(["get", "url"], thread_id=thread_id)
+        return {"title": "", "url_path": "", "missing": expected}, False, message
+    try:
+        url, allowed = await _run_owned_checked(
+            ["get", "url"], thread_id=thread_id,
+            trusted_check=lambda text: _allowed(browser_cli.rendered_field(text, "url") or "", domains),
+        )
+    except BrowserOwnerError as exc:
+        if exc.text.removeprefix("Error: ").startswith(_GUARD_REFUSALS):
+            return {"title": "", "url_path": "", "missing": expected}, False, exc.text.removeprefix("Error: ")
+        raise
     message = url.removeprefix("Error: ") if url.startswith("Error:") else ""
     if message.startswith(_GUARD_REFUSALS):
-        return {"title": "", "url_path": "", "missing": expected}, "", message
+        return {"title": "", "url_path": "", "missing": expected}, False, message
     safe_title = browser_cli.rendered_field(title, "title") or ""
     safe_url = browser_cli.rendered_field(url, "url") or ""
-    return {"title": safe_title, "url_path": urlparse(safe_url).path, "missing": expected}, safe_url, None
+    try:
+        path = urlparse(safe_url).path
+    except ValueError:
+        path = ""
+    return {"title": safe_title, "url_path": path, "missing": expected}, allowed, None
 
 
-async def _miss(thread_id: str, identifier: str, says: str, expected: str) -> str:
-    saw, _url, refusal = await _saw(thread_id, expected)
+async def _miss(thread_id: str, identifier: str, says: str, expected: str, domains: set[str]) -> str:
+    saw, _allowed_site, refusal = await _saw(thread_id, expected, domains)
     if refusal:
         return _guard_result(identifier, says, refusal)
-    return _result(ok=False, step=identifier, says=says, saw=saw)
+    return _stopped(step=identifier, says=says, saw=saw)

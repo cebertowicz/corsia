@@ -2,7 +2,11 @@
 
 from typing import Any
 
+from host_access.browser_cli import WAIT_TIMED_OUT
+from host_access.browser_login_fill import MAX_MINUTES
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
+from tools.browser_input import BrowserInputTool as BrowserInputTool
 from tools.browser_runtime import _declare_person_step, _execution_context, _run
 
 
@@ -77,6 +81,8 @@ class BrowserClickTool(Tool):
         "- Click buttons, links, checkboxes\n"
         "- Navigate between pages\n"
         "- Trigger UI actions\n\n"
+        "To attach files to a file upload field, use browser_upload instead of clicking it; it is in the web "
+        "pack (tools_load(names=[\"browser_upload\"])).\n\n"
         "Get element refs from browser_snapshot (e.g. @e42)."
     )
     parameters = {
@@ -108,7 +114,19 @@ class BrowserFillTool(Tool):
         "These actions work alongside the person; password pages are for the person to handle.\n\n"
         "USE THIS to:\n"
         "- Fill form fields, search boxes, text areas\n"
-        "- Enter credentials or test data\n\n"
+        "- Enter test data\n"
+        "- Sign in with a login the person saved: pass saved_login (and no selector or text) on the site's "
+        "sign-in page. CORSIA asks the person to approve, then types it; you never see the password.\n"
+        "- After your approved saved_login fill, check for a code even if it says signed in. Only in that "
+        "uninterrupted sign-in, on the same tab, site and account, read and fill the one new sign-in code that "
+        "site sent for this account after your fill, from connected mail or texts, naming the field by its @ref "
+        "from browser_snapshot. You are not told if the person ends the approval after the fill, and your "
+        "commands may still succeed. If you learn access ended, the code page or tab disappears, a ref no longer "
+        "matches or a command is refused, stop and report it. Never reopen the site to retry. After interruption or if the "
+        "match is unclear, leave the code alone and use browser_person_step. Never read or use other codes or share "
+        "a code in chat.\n"
+        "- Fill another saved item (an API key, an account number): pass saved_item and the field's selector (no "
+        "text). CORSIA asks the person to approve it for that site, then fills it in; you never see it.\n\n"
         "Get element refs from browser_snapshot (e.g. @e5)."
     )
     parameters = {
@@ -122,12 +140,47 @@ class BrowserFillTool(Tool):
                 "type": "string",
                 "description": "Text to fill into the element"
             },
+            "saved_login": {
+                "type": "object",
+                "description": "A saved login to sign in with, instead of selector and text. If none matches, "
+                               "the result lists the site and usernames you may use on this page.",
+                "properties": {
+                    "site": {"type": "string", "description": "The site's https address, e.g. 'https://example.com'"},
+                    "username": {"type": "string"},
+                },
+                "required": ["site", "username"],
+            },
+            "saved_item": {
+                "type": "string",
+                "description": "The name of a saved item to fill into selector, instead of text. If none "
+                               "matches, the result lists the items you may ask for.",
+            },
+            "minutes": {
+                "type": "integer",
+                "description": "With saved_login or saved_item: how long your task needs it, 1-"
+                               f"{MAX_MINUTES} minutes. The person decides.",
+            },
         },
-        "required": ["selector", "text"],
+        "required": [],
     }
 
-    async def execute(self, selector: str, text: str, **kwargs: Any) -> str:
+    async def execute(self, selector: str | None = None, text: str | None = None, saved_login: Any = None,
+                      minutes: Any = None, saved_item: Any = None, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
+        if saved_item is not None:
+            import tools.browser_saved_login as browser_saved_login
+
+            if not isinstance(selector, str) or not selector or text is not None or saved_login is not None:
+                return browser_saved_login.ITEM_EXCLUSIVE
+            return await browser_saved_login.fill_item(thread_id, saved_item, selector, minutes)
+        if saved_login is not None or minutes is not None:
+            import tools.browser_saved_login as browser_saved_login
+
+            if selector is not None or text is not None:
+                return browser_saved_login.EXCLUSIVE
+            return await browser_saved_login.fill(thread_id, saved_login, minutes)
+        if selector is None or text is None:
+            return "Error: browser_fill needs selector and text, saved_login, or selector and saved_item."
         return await _run(
             ["fill", selector, text],
             thread_id=thread_id,
@@ -141,11 +194,12 @@ class BrowserEvalTool(Tool):
     name = "browser_eval"
     description = (
         "Run JavaScript in the current browser page and return the result. "
+        "It is refused in a browser session with a saved sign-in (on macOS, the shared browser agents normally "
+        "get), so don't plan on it there. Read a page with browser_snapshot (its text, controls and "
+        "refs; its list_tabs option gives each tab's title and URL) or browser_screenshot (what it shows, a canvas or chart "
+        "included), and act on it with browser_click, browser_fill or browser_input. "
         "These actions work alongside the person; password pages are for the person to handle.\n\n"
-        "USE THIS to:\n"
-        "- Extract data from the page (e.g. document.title, localStorage)\n"
-        "- Check computed state or values\n"
-        "- Perform actions not possible through the accessibility tree\n\n"
+        "Where it does run, it can check computed state or values, or do what the accessibility tree can't.\n\n"
         "Note: Do NOT use 'return' — the last expression is the result."
     )
     parameters = {
@@ -177,8 +231,9 @@ class BrowserPersonStepTool(Tool):
         "Give the current browser page to the person to complete, then end your turn. "
         "CORSIA puts the step in their Needs you list, which opens the page in their CORSIA pane, and wakes you "
         "when the page changes. The reply says whether their pane is already showing the page. "
-        "Use this for sign-in, account choice, verification, passkeys, or phone prompts; never ask for or "
-        "read a password or code."
+        "Use this for sign-in, account choice, verification, passkeys or phone prompts, including after a "
+        "saved_login fill; the one exception is the sign-in code browser_fill says you may fill yourself. "
+        "Never ask for a password or code."
     )
     parameters = {
         "type": "object",
@@ -222,9 +277,11 @@ class BrowserWaitTool(Tool):
 
     async def execute(self, target: str, **kwargs: Any) -> str:
         thread_id, _project_id = _execution_context(kwargs)
-        return await _run(
+        result = await _run(
             ["wait", target],
             thread_id=thread_id,
             timeout=30,
         )
+        # CORSIA's own line, at the start of the result (a note may follow it); a wait returns nothing from the page.
+        return ToolResultText(result, failed=True) if result.startswith(WAIT_TIMED_OUT) else result
 

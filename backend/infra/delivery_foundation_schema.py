@@ -11,7 +11,7 @@ CHECKPOINT_HOLD_INDEX_SQL = """
 
 DELIVERY_FOUNDATION_DDL = (
     """
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_id_session
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_id_thread
         ON messages(id, thread_id)
     """,
     """

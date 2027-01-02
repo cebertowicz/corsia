@@ -8,12 +8,14 @@ and role files, with their own identity and read semantics.
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any, NamedTuple
 
 from core.context_source_paths import role_file_label
 from core.role_context_sources import ROLE_ORDER
 from core.skill_scanning import skill_files
-from core.workspace_context_sources import is_read_only_context_path
+from core.system_projection import is_system_projection_path
+from core.workspace_context_sources import is_workspace_context_file
 from core.workspace_layout import resolve_workspace_root
 from infra import config
 from registry import service as registry_service
@@ -30,14 +32,14 @@ class FileLookup(NamedTuple):
 
 
 def shared_context_path(path: Path, *, db=None) -> bool:
-    """Whether every scope reads ``path``: a read-only context file, or a workspace skill or role file.
+    """Whether every scope reads ``path``: a workspace context file, a System projection file, or a workspace skill or role file.
 
     Only the files the loaders deliver to every scope qualify: a role file
     they read, and a ``SKILL.md`` in the workspace or a role's skill folder.
     Anything else under those folders stays with the workspace scope, as does
     saving any of them.
     """
-    if is_read_only_context_path(path, config.WORKSPACE, db=db):
+    if is_system_projection_path(path, config.WORKSPACE) or is_workspace_context_file(path, config.WORKSPACE, db=db):
         return True
     root = resolve_workspace_root(config.WORKSPACE).resolve(strict=False)
     resolved = path.resolve(strict=False)
@@ -79,18 +81,29 @@ def checked_read(raw_path: str, bases: list[Path], *, db=None) -> Path:
     return path
 
 
-def lookup_file(raw_path: str, bases: list[Path], *, db=None) -> FileLookup:
+def lookup_file(raw_path: str, bases: list[Path], *, db=None, strict: bool = False) -> FileLookup:
     """Resolve a path to its file and registered identity within the scope."""
     try:
         candidate = Path(raw_path).expanduser().resolve()
     except OSError:
+        if strict:
+            raise
         return FileLookup(None, False, False, None)
     if not path_allowed(candidate, bases, db=db):
         return FileLookup(candidate, False, False, None)
-    if not candidate.is_file():
+    if not _is_file(candidate, strict):
         return FileLookup(candidate, True, False, None)
     identity = registry_service.prepare_file_identity(str(candidate), db=db)
     if identity is None:
         return FileLookup(candidate, True, True, None)
     artifact, has_identity = registry_service.inspect_file_identity(identity, db=db)
     return FileLookup(candidate, True, True, artifact, has_identity)
+
+
+def _is_file(candidate: Path, strict: bool) -> bool:
+    if not strict:
+        return candidate.is_file()
+    try:
+        return S_ISREG(candidate.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False

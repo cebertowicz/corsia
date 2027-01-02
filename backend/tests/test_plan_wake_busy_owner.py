@@ -24,7 +24,7 @@ from infra.input_writes import (
 )
 from infra.thread_inputs import claim_safe_boundary
 from plans import admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 _PAST = "2000-01-01T00:00:00+00:00"
 _NOW = "2099-01-01T00:00:00+00:00"
@@ -35,7 +35,7 @@ def _owner(thread_id: str):
     """An owner with one actionable task, an armed due wake and a running Turn."""
     from infra.database import get_db
 
-    mk_session(thread_id)
+    mk_thread(thread_id)
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     task = service.add_node(

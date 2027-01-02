@@ -25,19 +25,30 @@ import subprocess
 from infra.backend_git import git_argv
 from infra.bulletins import PUBLIC_REPOSITORY
 
+# Hang guards. Basis: a requirement, not a speed reading -- one hung child (a file
+# on a network mount, a stuck lock, a stalled network call) must not stall the
+# pass -- and on any machine, however slow, an expiry costs only a retry:
+# - GIT: the call raises ReaperGitError and every caller fails closed (the
+#   worktree is skipped as status_error, or counted as unpublished and kept), so
+#   the next pass checks it again. Skips are counted in run_completed.
+# - REMOVE: the tree is already in quarantine with its record, so remove_error is
+#   logged and the next pass's sweep_quarantine finishes it.
+# - LSOF: the worktree is skipped as unknown_process and checked next pass.
+# - GH: the open-PR list is unknown, so every worktree keeps the longer idle
+#   threshold; nothing is removed early.
+# Readings on one Mac, for scale only: the slowest probe call took 0.63 s (worktree
+# list over 968 worktrees, Nov 18); lsof +D up to 2.60 s (Nov 18, a lower bound: the
+# agent sandbox hides other processes); removing a real worktree, dependencies
+# included, took 27-55 s (Nov 12), which is why REMOVE is longer than GIT: at the
+# 30 s default, removals were cut off mid-delete. The open-PR list has no reading.
 GIT_TIMEOUT_SECONDS = 30.0
-# Removing a worktree deletes its whole tree, dependencies and build caches
-# included; the owner measured 27-55 s on this Mac's real worktrees on Nov 12, so
-# the default git timeout cut removals off mid-delete and stranded the entries.
-# It stays bounded -- one hung child must not stall the nightly pass -- and
-# whatever this timeout still cuts off, the next pass finishes: sweep_quarantine.
 WORKTREE_REMOVE_TIMEOUT_SECONDS = 300.0
 LSOF_TIMEOUT_SECONDS = 60.0
 GH_TIMEOUT_SECONDS = 60.0
 
 # Ignored directories rebuilt from lockfiles or caches, gate scratch directories,
 # generated build metadata, and symlinked dependency entries. Any other ignored
-# path (``.env``, seeded databases, local notes) requires salvage before removal.
+# path (``.env``, seeded databases, local notes) counts as work.
 DISPOSABLE_DIRS = frozenset({
     "node_modules", ".venv", "__pycache__", ".pytest_cache", "dist", "build",
     ".svelte-kit", ".mypy_cache", ".ruff_cache", "test-results", "playwright-report",
@@ -57,7 +68,7 @@ DISPOSABLE_NON_DIRECTORY_NAMES = frozenset({"node_modules", ".venv"})
 # context and schemas `tauri build` generates. They apply only in that repository
 # (``generated_trees``) and only on the whole path: another repository may keep
 # data at the same path, a `bundle` or `gen` directory elsewhere is somebody's
-# work, and the top-level `.qa/` that salvage must still copy is not frontend/.qa.
+# work, and the top-level `.qa/` is not frontend/.qa.
 # The names in DISPOSABLE_DIRS (`build`, `target` ...) are disposable anywhere.
 CORSIA_GENERATED_TREES = frozenset({
     "frontend/.qa",
@@ -276,28 +287,22 @@ def _inside_generated_tree(directories: list[str], generated: frozenset[str]) ->
     )
 
 
-def is_tool_output_dir(path: Path) -> bool:
-    """Return whether a directory marks itself as a virtualenv or a cache.
-
-    The marker, not the name, decides: a directory merely named ``build`` or
-    ``results_cache`` may hold someone's work.
-    """
-    return (path / "pyvenv.cfg").is_file() or (path / "CACHEDIR.TAG").is_file()
-
-
 def status_skip_reason(
-    worktree: Path, git_env: dict[str, str], *, tracked_only: bool = False,
+    worktree: Path, git_env: dict[str, str], *, merged: bool = False,
     generated: frozenset[str] = frozenset(),
 ) -> str | None:
     """Return ``submodule``, ``dirty``, ``untracked`` or ``ignored_data``, or None when clean.
 
-    ``tracked_only`` reports only uncommitted edits to tracked files: a merged
-    worktree's untracked and ignored files are scratch, not unshipped work.
+    ``merged`` leaves ignored files out: in a merged worktree they are scratch.
+    A file never added to Git still counts, since the merge doesn't hold it.
     ``generated`` is the repository's ``generated_trees``.
     """
-    files = ["--untracked-files=no"] if tracked_only else [
-        "--untracked-files=all", "--ignored=matching",
-    ]
+    # One untracked entry decides a merged worktree, so ask for a new folder as one
+    # record: its files are neither listed nor held in memory.
+    files = (
+        ["--untracked-files=normal"] if merged
+        else ["--untracked-files=all", "--ignored=matching"]
+    )
     index = git(worktree, ["ls-files", "--stage", "-z"], git_env=git_env)
     if index.returncode != 0:
         raise ReaperGitError(f"index failed: {git_detail(index)}")
@@ -306,7 +311,9 @@ def status_skip_reason(
     result = git(
         worktree, ["status", "--porcelain=v2", "--ignore-submodules=all", *files], git_env=git_env,
     )
-    if result.returncode != 0:
+    # Git exits 0 with only a warning when it can't read a folder, and leaves what is
+    # in it out of the answer.
+    if result.returncode != 0 or result.stderr.strip():
         raise ReaperGitError(f"status failed: {git_detail(result)}")
     reasons: set[str] = set()
     for line in result.stdout.splitlines():

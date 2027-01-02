@@ -1,10 +1,11 @@
 import * as Y from 'yjs';
-import { DocOpenError, docOpenRefusal, liveUnavailable, sessionRefusal, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
+import { DocOpenError, docOpenRefusal, liveUnavailable, sessionRefusal, UNAVAILABLE_TITLE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 import { get, writable } from 'svelte/store';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { connectionState } from './connection';
 import { on } from '$lib/ws/events';
 import { ws } from '$lib/ws/state';
+import { unsavedDraftKeys } from './docSaveActivity';
 import { DeviceDocument } from './deviceDocument';
 import { readDeviceRecovery, type DeviceRecovery } from './deviceRecovery';
 import { decodeUpdate, type DocumentFrame } from './documentWire';
@@ -84,10 +85,11 @@ function awaitConnection(opening: Opening): void {
 	}, Math.max(0, opening.deadline! - Date.now()));
 }
 
-export function openLiveDocument(target: DocViewerTarget, registeredArtifactId?: string): Promise<LiveOpenOutcome> {
-	const existing = bindings.get(target.instanceId);
-	if (existing?.session) return Promise.resolve(existing.session);
-	const binding = existing ?? { target, session: null };
+/** Opens this tab's session, or answers the one it has. One held read-only is opened again when the file can now be written. */
+export function openLiveDocument(target: DocViewerTarget, registeredArtifactId?: string, writable = false): Promise<LiveOpenOutcome> {
+	const binding: Binding = bindings.get(target.instanceId) ?? { target, session: null }, held = binding.session;
+	if (held && !(writable && !held.writable && held.connection === 'connected')) return Promise.resolve(held);
+	if (held) return reopen(binding, held).then(() => bindings.get(target.instanceId) === binding ? binding.session : Promise.reject(new Error('The document closed while opening')));
 	bindings.set(target.instanceId, binding);
 	return new Promise((resolve, reject) => {
 		const opening: Opening = { binding, controller: new AbortController(), deadline: Date.now() + LIVE_OPEN_WAIT_MS, registeredArtifactId,
@@ -126,6 +128,7 @@ async function freshSession(frame: DocumentFrame, signal: AbortSignal, previous?
 	try {
 		device = new DeviceDocument(session.artifactId, session.storeId, doc);
 		await whileOpening(device.ready, signal);
+		session.durability.deviceReplayed();
 		let recovery: DeviceRecovery[] = [];
 		let error = '';
 		try { recovery = await whileOpening(readDeviceRecovery(session.artifactId, session.storeId), signal); }
@@ -185,7 +188,7 @@ async function opened(frame: DocumentFrame): Promise<void> {
 	} catch (error) {
 		// A closed opening is already settled; one cut by a disconnect waits under a new request.
 		if (openings.get(frame.request_id!) !== request) return;
-		request.reject(error instanceof Error ? error : new Error('Could not open live document'));
+		request.reject(error instanceof Error ? error : new Error('Couldn’t open live document'));
 	} finally {
 		openings.delete(frame.request_id!);
 	}
@@ -197,8 +200,8 @@ async function handle(frame: DocumentFrame): Promise<void> {
 	const opening = openings.get(frame.request_id ?? '');
 	if (frame.type === 'doc_error' && opening) {
 		openings.delete(frame.request_id!);
-		const refusal = docOpenRefusal(frame);
-		opening.reject(refusal ? new DocOpenError(refusal) : new LiveOperationError(frame.kind, frame.message ?? 'Could not open live document'));
+		const refusal = docOpenRefusal({ title: UNAVAILABLE_TITLE, ...frame, code: frame.kind });
+		opening.reject(refusal ? new DocOpenError(refusal) : new LiveOperationError(frame.kind, frame.message ?? 'Couldn’t open live document'));
 		return;
 	}
 	if (frame.artifact_id) sessions.get(frame.artifact_id)?.handle(frame);
@@ -226,25 +229,24 @@ function connectionChanged(state: string): void {
 	for (const session of sessions.values()) reopenLiveSession(session);
 }
 
-/**
- * Re-runs an existing session's own open, on reconnect and from its refusal's Retry. It never
- * takes the non-live path: a non-live answer or a typed refusal refuses the session in place.
- */
+/** Re-runs an existing session's own open, on reconnect and from its refusal's Retry. */
 export function reopenLiveSession(session: LiveDocumentSession): void {
 	const binding = [...bindings.values()].find(binding => binding.session === session);
-	if (!binding) return;
-	session.reconnecting();
-	const opening: Opening = { binding, controller: new AbortController(), expectedArtifactId: session.artifactId,
-		resolve: outcome => {
-			if (!outcome || typeof outcome === 'string') session.refuse(sessionRefusal(outcome));
-		},
+	if (binding) { session.reconnecting(); void reopen(binding, session); }
+}
+
+/** Never takes the non-live path: a non-live answer or a refusal refuses the session in place, with Retry when the server's error gave no reason. Settles once answered. */
+function reopen(binding: Binding, session: LiveDocumentSession): Promise<void> {
+	return new Promise(done => requestOpen({ binding, controller: new AbortController(), expectedArtifactId: session.artifactId,
+		resolve: outcome => { if (!outcome || typeof outcome === 'string') session.refuse(sessionRefusal(outcome)); done(); },
 		reject: error => {
-			const refusal = docOpenRefusal(error);
-			if (refusal) { session.refuse(refusal); return; }
-			session.disconnected();
-			console.error('document reconnect failed', error);
-		} };
-	requestOpen(opening);
+			const untyped = error instanceof LiveOperationError;
+			const refusal = docOpenRefusal(error) ?? (untyped ? { ...sessionRefusal(null), retryable: true } : null);
+			if (refusal) session.refuse(refusal);
+			else if (session.connection === 'reconnecting') session.disconnected();
+			if (!refusal || untyped) console.error('document reopen failed', error);
+			done();
+		} }));
 }
 
 export function closeLiveDocument(instanceId: string): void {
@@ -267,9 +269,14 @@ export function closeLiveDocument(instanceId: string): void {
 	sessions.delete(session.artifactId);
 }
 
+/** Text in a tab without live editing is only in this page until it is saved; a live tab answers through its session. */
+function unsavedWithoutLive(): boolean {
+	return unsavedDraftKeys().some(id => !bindings.get(id)?.session);
+}
+
 function leaving(event: BeforeUnloadEvent): void {
 	for (const session of sessions.values()) session.sync();
-	if ([...sessions.values()].some(session => session.leavePrompt)) {
+	if (unsavedWithoutLive() || [...sessions.values()].some(session => session.leavePrompt)) {
 		event.preventDefault();
 		event.returnValue = '';
 	}

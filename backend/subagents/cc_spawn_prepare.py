@@ -6,7 +6,8 @@ import uuid
 from dataclasses import dataclass, replace
 
 from infra.database import write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
+from infra.local_only import names_ready_models
 from core.installed_context import persist_installed_delivery
 from llm.resolution import ExecutionTarget
 from subagents.cc_accept import _source_artifact
@@ -84,6 +85,7 @@ def _validate_target(request: CCSpawnRequest) -> str:
     return target.transport_model
 
 
+@names_ready_models
 def _register_lineage(
     request: CCSpawnRequest,
     *,
@@ -102,6 +104,7 @@ def _register_lineage(
             model=request.target.catalog_id,
             project_id=request.project_id,
             account_id=request.account_id,
+            reasoning_effort=request.effort,
             db=connection,
         )
         # On the row too, so no later model switch launches it unconfined.
@@ -222,7 +225,7 @@ async def prepare_spawn(request: CCSpawnRequest, db) -> PreparedCCSpawn:
         persist_cc_session,
         child_id, child_id, title=name, cwd=working_dir,
     )
-    notify_cc_session(child_id, child_id, session_row)
+    await run_read(notify_cc_session, child_id, child_id, session_row)
     live, resolved_dir = await _build_live(
         request, db, child_id=child_id, name=name,
         working_dir=working_dir, cc_alias=cc_alias,

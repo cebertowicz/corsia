@@ -15,7 +15,7 @@ from connections.connected_accounts import MESSAGES_PROVIDER, create_account, ge
 from connections.messages import account
 from infra.database import get_db
 from tests.messages_fixtures import make_chat_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools import messages_db
 from tools import messages_texts as texts
 from tools.messages_tools import MessagesConnectTool
@@ -80,7 +80,7 @@ async def test_connect_looks_and_adds_in_one_transaction(isolated_db, monkeypatc
     monkeypatch.setattr(account, "create_account_for_thread", add)
     db = get_db()
     try:
-        thread = make_session(db, prefix="corsia")
+        thread = make_thread(db, prefix="corsia")
         first, created = await account.connect(thread)
         second, created_again = await account.connect(thread)
         assert created and not created_again and second["id"] == first["id"]
@@ -94,7 +94,7 @@ async def test_connect_looks_and_adds_in_one_transaction(isolated_db, monkeypatc
 async def test_agent_connect_adds_the_app_off_with_an_audit_and_one_lifecycle_event(isolated_db, events) -> None:
     db = get_db()
     try:
-        thread = make_session(db, prefix="corsia")
+        thread = make_thread(db, prefix="corsia")
         row, created = await account.connect(thread)
         assert created and row["state"] == "needs_sign_in"
         assert await account.usable_for_thread(thread) is None
@@ -112,7 +112,7 @@ async def test_the_connect_tool_tells_the_agent_the_person_turns_it_on(isolated_
     monkeypatch.setattr(tools_module, "conductor_user", lambda *_args: "user")
     db = get_db()
     try:
-        thread = make_session(db, prefix="corsia")
+        thread = make_thread(db, prefix="corsia")
         result = await MessagesConnectTool().execute(_thread_id=thread)
         assert result == texts.WAITING and "Full Disk Access" in result and "press Enable" in result
         assert all("press Enable" in instruction for instruction in (texts.CONNECT, texts.NOT_CONNECTED, texts.WAITING))
@@ -127,7 +127,7 @@ async def test_the_connect_tool_tells_the_agent_the_person_turns_it_on(isolated_
 async def test_sign_in_turns_the_app_on_when_messages_is_readable(isolated_db, readable, events) -> None:
     db = get_db()
     try:
-        thread = make_session(db, prefix="corsia")
+        thread = make_thread(db, prefix="corsia")
         row, _ = await account.connect(thread)
         account_id = str(row["id"])
         assert await _post(PERSON, {"account_id": account_id}) == {"url": "", "account_id": account_id}

@@ -154,7 +154,11 @@ def _tool_group_proved(
     required = set(boundary.tool_call_ids)
     if not required or not required.issubset(result_ids):
         return False
-    return sum(calls == required for calls in assistant_groups.values()) == 1
+    # The messages holding these calls hold no other call, and each call once. A
+    # transcript Claude wrote has one such message; one CORSIA rebuilt gives each
+    # saved row its own.
+    owning = [calls for calls in assistant_groups.values() if calls & required]
+    return set().union(*owning) == required and sum(map(len, owning)) == len(required)
 
 
 def _trailing_batch_results(
@@ -301,20 +305,44 @@ def tool_prefix_from_stream(
     )
 
 
+def _message_unsaved(boundary, matched_key, assistant_groups: dict[str, set[str]], following) -> bool:
+    """Whether the boundary's own message goes on in the file past its saved rows: it holds a call they
+    don't, or ``following``, the first record after the cut, is more of it. The history is read before the
+    file, so a running agent can write that in between. A call named by two messages isn't that."""
+    saved = set(boundary.tool_call_ids)
+    own = {key: calls for key, calls in assistant_groups.items()
+           if calls & saved or ("assistant", key) == matched_key}
+    held = set().union(*own.values())
+    goes_on = bool(held - saved) or (following is not None and following[0] in own)
+    return goes_on and saved <= held and sum(map(len, own.values())) == len(held)
+
+
 def _boundary_group_cut(
-    offset: int,
-    matches: int,
-    boundary: ClaudeTranscriptBoundary,
-    assistant_groups: dict[str, set[str]],
-    result_ids: set[str],
+    offset: int, matches: int, boundary: ClaudeTranscriptBoundary, matched_key,
+    assistant_groups: dict[str, set[str]], result_ids: set[str], following=None,
 ) -> int | str:
     if matches == 0:
         return f"boundary_not_found:{boundary.role}"
     if matches > 1:
         return f"boundary_ambiguous:{boundary.role}"
+    if boundary.role == "tool" and not set(boundary.tool_call_ids) <= result_ids:
+        # The file doesn't hold every result of the step yet: its send isn't written, so the caller
+        # passes this row over for an older one.
+        return f"results_unwritten:{boundary.role}"
+    if _message_unsaved(boundary, matched_key, assistant_groups, following):
+        return f"message_unsaved:{boundary.role}"
     if not _tool_group_proved(boundary, assistant_groups, result_ids):
         return f"group_unproved:{boundary.role}"
     return offset
+
+
+def _same_step_results(record: dict, boundary: ClaudeTranscriptBoundary) -> bool:
+    """A record holding only results of the boundary's own parallel step, which Claude writes in its
+    own order: they belong inside the cut, wherever CORSIA's last result row falls among them."""
+    if boundary.role != "tool" or record.get("type") != "user":
+        return False
+    results = set(_tool_result_ids(record))
+    return bool(results) and results <= set(boundary.tool_call_ids)
 
 
 def boundary_prefix_from_stream(
@@ -346,10 +374,14 @@ def boundary_prefix_cut(
         if record.get("type") == "assistant" and assistant is None:
             return "transcript_invalid"
         semantic_key = _semantic_key(record)
-        if semantic_key is not None and matched_key is not None and semantic_key != matched_key:
+        if (
+            semantic_key is not None
+            and matched_key is not None
+            and semantic_key != matched_key
+            and not _same_step_results(record, boundary)
+        ):
             return _boundary_group_cut(
-                offset, matches, boundary, assistant_groups, result_ids,
-            )
+                offset, matches, boundary, matched_key, assistant_groups, result_ids, assistant)
         if assistant is not None:
             assistant_groups.setdefault(assistant[0], set()).update(
                 _assistant_tool_ids(record)
@@ -362,6 +394,4 @@ def boundary_prefix_cut(
         offset += len(line)
     if matched_key is None:
         return f"boundary_not_found:{boundary.role}"
-    return _boundary_group_cut(
-        offset, matches, boundary, assistant_groups, result_ids,
-    )
+    return _boundary_group_cut(offset, matches, boundary, matched_key, assistant_groups, result_ids)

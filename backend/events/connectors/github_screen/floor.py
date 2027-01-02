@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shlex
 from pathlib import PurePosixPath
 
 ENCODED_BOUND = 256
@@ -68,17 +67,33 @@ def _encoded_hit(lines: list[str]) -> bool:
     return False
 
 
+def _header_names(text: str) -> set[str]:
+    """One path as git writes it in a header, where a tab may follow it.
+
+    A name git quotes counts under both spellings, the escaped one the diff shows and the real one.
+    """
+    text = text.removesuffix("\t")
+    if not text.startswith('"'):
+        return {text}
+    shown = text[1:-1]
+    real = shown.encode().decode("unicode_escape", "replace").encode("latin-1", "replace").decode("utf-8", "replace")
+    return {shown, real}
+
+
 def diff_paths(diff: str) -> set[str]:
-    """Extract old and new paths from diff headers, including renames."""
+    """Extract old and new paths from diff headers, including renames.
+
+    Names come from each file's own header lines; the "diff --git" line is read only when there are none.
+    """
     paths: set[str] = set()
-    for line in diff.splitlines():
-        if not line.startswith("diff --git "):
-            continue
-        try:
-            fields = shlex.split(line)
-        except ValueError:
-            continue
-        paths.update(field[2:] for field in fields[2:4] if field.startswith(("a/", "b/")))
+    for entry in re.split(r"^diff --git ", diff, flags=re.MULTILINE)[1:]:
+        both, *header = entry.split("\n@@", 1)[0].split("\n")
+        found = {name[2:] for line in header
+                 if line.startswith(("--- ", "+++ ")) and line[4:] != "/dev/null" for name in _header_names(line[4:])}
+        found |= {name for line in header if line.startswith(("rename from ", "rename to ", "copy from ", "copy to "))
+                  for name in _header_names(line.split(" ", 2)[2])}
+        # A mode-only, binary or empty-file change has only this line, which then names one path twice.
+        paths |= found or {name[2:] for name in _header_names(both[:len(both) // 2])}
     return paths
 
 
@@ -101,7 +116,7 @@ def floor_hits(diff: str, *, ci_paths: set[str] | None = None) -> set[str]:
     ci = ci_paths or set()
     for path in diff_paths(diff):
         hits.update(_path_rules(path, ci))
-    lines = diff.splitlines()
+    lines = diff.split("\n")
     for line in lines:
         if line.startswith(("Binary files ", "GIT binary patch")):
             hits.add("floor.binary")

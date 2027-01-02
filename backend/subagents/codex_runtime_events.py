@@ -16,18 +16,20 @@ from core.turn_core import (
     TurnTerminalResult,
     commit_turn_terminal,
 )
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.plan_limit_continue import rerun_queued
 from infra.queries import insert_message
 from infra.send_broadcast import broadcast_message_rows, broadcast_stored_message
 from llm.error_cause import codex_failure_meta
-from registry.observer import observe_settled_tool_result
+from registry.observation_result import observe_settled_tool_result
 from registry.registration_writer import RegistrationOrigin
 from registry.service import notify_changed, register_codex_thread
 from subagents.assistant_step_display import assistant_step_payload
+from subagents.completed_tool_terminal import save_stand_in
 from subagents.codex_runtime_support import (
     CodexOnEventContext as _CodexOnEventContext,
     reasoning_representation_kind as _reasoning_representation_kind,
+    thread_registration_metadata,
 )
 from tools.tool_display import SettledResult, tool_done_frame, tool_start_frame
 from subagents.codex_runtime_terminal import (
@@ -37,6 +39,7 @@ from subagents.codex_runtime_terminal import (
     settle_failed_turn_usage as _settle_failed_turn_usage,
 )
 from subagents.codex_runtime_state import release_and_drive_terminal
+from subagents.codex_runtime_state import mark_provider_context_untrusted
 from subagents.codex_usage_calls import on_call_usage as _on_call_usage
 from subagents import terminal_marker_writer
 
@@ -173,20 +176,19 @@ async def settle_missing_tool_results(
             (tool_id, live.tool_names.get(tool_id, "tool"))
         )
     for step_id, calls in calls_by_step.items():
-        for tool_id, name in calls:
-            await run_in_db(
-                persist_tool_result,
-                thread_id,
+        stood_in = [
+            (tool_id, name) for tool_id, name in calls
+            if await save_stand_in(identity.turn_id, ends_turn=True, save=functools.partial(
+                run_in_db, persist_tool_result, thread_id,
                 turn_id=identity.turn_id,
                 tool_use_id=tool_id,
                 name=name,
-                content=_PROVIDER_MISSING_TOOL_RESULT,
-                is_error=True,
+                content=_PROVIDER_MISSING_TOOL_RESULT, is_error=True,
                 assistant_step_id=step_id,
-                synthetic_tool_result=True,
-                synthetic_reason=PROVIDER_MISSING_RESULT_REASON,
-            )
-        for tool_id, name in calls:
+                synthetic_tool_result=True, synthetic_reason=PROVIDER_MISSING_RESULT_REASON,
+            ))
+        ]
+        for tool_id, name in stood_in:
             bcast(thread_id, _turn_frame(identity, tool_done_frame(
                 thread_id, tool_id, name, missing, _PROVIDER_MISSING_TOOL_RESULT,
             )))
@@ -297,9 +299,8 @@ async def _on_thread_started(ctx, ev: dict) -> None:
     ctx.live.codex_thread_id = codex_thread_id
     ctx.thread_registry[ctx.thread_id] = codex_thread_id
     log.info(
-        "codex_runtime: thread_id=%s captured for session=%s (rollout=%s)",
+        "codex_runtime: codex_thread=%s captured for corsia_thread=%s (rollout=%s)",
         codex_thread_id, ctx.thread_id, rollout_path)
-    from subagents.codex_runtime_support import thread_registration_metadata
 
     artifact = await run_in_db(
         register_codex_thread, ctx.thread_id, codex_thread_id,
@@ -307,13 +308,13 @@ async def _on_thread_started(ctx, ev: dict) -> None:
             ctx.live.session, rollout_path, ev.get("_corsia_checkpoint_generation_id")),
     )
     if artifact:
-        notify_changed(artifact)
+        await run_read(notify_changed, artifact)
 
 
 async def _on_text_delta(ctx, ev: dict) -> None:
     ctx.bcast(ctx.thread_id, _frame(ctx, ev, {
         "type": "text_delta", "thread_id": ctx.thread_id,
-        "content": ctx.live.answer_stream.feed(ev.get("text", "")),
+        "content": await ctx.live.answer_stream.feed(ev.get("text", "")),
     }))
 
 
@@ -570,8 +571,6 @@ async def _on_turn_failed(ctx, ev: dict) -> None:
         if cause in ("quota_exhausted", "auth_failed"):
             ctx.dead_set.add(ctx.thread_id)
         if overflow:
-            from subagents.codex_runtime_state import mark_provider_context_untrusted
-
             mark_provider_context_untrusted(ctx.thread_id)
             ctx.thread_registry.pop(ctx.thread_id, None)
         meta_f = {
@@ -641,7 +640,7 @@ async def _dispatch_on_event(ctx, ev: dict) -> None:
                 )
             # A natural terminal owes its own declared calls their durable
             # results exactly like every destructive one: one settlement.
-            from subagents.codex_runtime import _settle_live_tool_debt
+            from subagents.codex_turn_settlement import _settle_live_tool_debt
 
             await _settle_live_tool_debt(ctx.thread_id, ctx.live, ctx.bcast)
         if kind in {

@@ -84,10 +84,11 @@ class _ControlProcess:
 @pytest.fixture
 def connections_db(tmp_path, monkeypatch):
     db_path = tmp_path / "connections.db"
+    from tests.schema_template import new_database
+
+    new_database(db_path)
     db = sqlite3.connect(db_path)
     db.row_factory = sqlite3.Row
-    from infra.schema import SCHEMA_SQL
-    db.executescript(SCHEMA_SQL)
     from connections import models
 
     def _get_db():
@@ -839,6 +840,7 @@ def _context_probe_call(monkeypatch, responses: list[dict]):
     Returns the un-awaited coroutine so each test can assert on how it fails.
     """
     import connections.harness_models as harness_models
+    from connections import claude_discovery
 
     class _Process(_ControlProcess):
         def __init__(self):
@@ -850,7 +852,7 @@ def _context_probe_call(monkeypatch, responses: list[dict]):
         return _Process()
 
     monkeypatch.setattr(harness_models.asyncio, "create_subprocess_exec", _spawn)
-    return harness_models._discover_claude_context("/bin/claude", "fable[1m]", context=_account())
+    return claude_discovery._discover_claude_context("/bin/claude", "fable[1m]", context=_account())
 
 
 @pytest.mark.asyncio

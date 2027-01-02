@@ -56,19 +56,19 @@ def _rel_set(output: str) -> set[str]:
     return {line.strip() for line in output.splitlines() if line.strip()}
 
 
-async def _grep(ws, *, all_threads=False, session=_CUR):
+async def _grep(ws, *, all_threads=False, thread_id=_CUR):
     return _rel_set(
         await GrepTool(workspace=ws).execute(
             pattern="NEEDLE", output_mode="files",
-            all_threads=all_threads, _thread_id=session,
+            all_threads=all_threads, _thread_id=thread_id,
         )
     )
 
 
-async def _glob(ws, *, all_threads=False, session=_CUR):
+async def _glob(ws, *, all_threads=False, thread_id=_CUR):
     return _rel_set(
         await GlobTool(workspace=ws).execute(
-            pattern="**/*.md", all_threads=all_threads, _thread_id=session,
+            pattern="**/*.md", all_threads=all_threads, _thread_id=thread_id,
         )
     )
 
@@ -172,7 +172,7 @@ async def test_grep_direct_other_thread_file_isolated_with_ripgrep(
     assert result == f"No matches for pattern 'NEEDLE'\n{THREADS_NOTICE}"
 
 
-async def test_no_session_isolates_every_thread_folder(workspace):
+async def test_no_thread_isolates_every_thread_folder(workspace):
     # With no current-thread id, every thread folder is "other": the conservative default.
     hits = await GrepTool(workspace=workspace).execute(
         pattern="NEEDLE", output_mode="files", _thread_id=None,

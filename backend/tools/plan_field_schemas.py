@@ -30,10 +30,14 @@ _DECISION_REVISION = {
 TEXT = {"type": "string", "minLength": 1}
 NULLABLE_TEXT = {"type": ["string", "null"]}
 
+# The kinds an agent may create. 'track' was never given behavior apart from 'phase';
+# stored tracks stay valid (public.NODE_KINDS keeps it) and read as containers.
+OFFERED_NODE_KINDS = ("phase", "task")
+
 MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
     "kind": {
         "type": "string",
-        "enum": sorted(public.NODE_KINDS),
+        "enum": list(OFFERED_NODE_KINDS),
         "description": "The plan node kind.",
     },
     # The plan pane already renders state and counts. A title only names the
@@ -63,12 +67,32 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         **TEXT,
         "description": "Owned document with a person step's how-to.",
     },
-    # Runtime validation owns the intent byte limit.
-    "intent": {"type": "string"},
+    # ``plans.intent_creation`` owns and enforces the limit; it is stated here
+    # because a caller otherwise learns it only from a refused call (#3929).
+    "intent": {
+        "type": "string",
+        "description": f"At most {public.MAX_INTENT_CHARS} characters.",
+    },
     # Runtime validation owns the 200-character bound; repeating it in each
     # operation schema spends the published contract budget without teaching.
     "workflow_ref": {"type": "string"},
     "workflow_step": {"type": "string"},
+    # When each is required: ``tools.add_needs_workflow``.
+    "no_workflow_reason": {
+        **TEXT,
+        "description": (
+            "Required on a task sized M or larger (or sized unknown) that is not inside a "
+            "workflow run: why no workflow fits. To run the work under a workflow instead, "
+            "add a run (a phase with workflow_ref) under the plain phase that holds the work."
+        ),
+    },
+    "deliverable": {
+        **TEXT,
+        "description": (
+            "Required with no_workflow_reason or workflow_ref on work sized M or larger (or "
+            "sized unknown): what it hands over when done."
+        ),
+    },
     # `workflow_fields` owns the rubric and rejects invalid levels with its
     # agent-facing refusal; keep the published contract to the stored shape.
     "difficulty": {"type": ["string", "null"]},
@@ -171,6 +195,12 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
             "Concrete evidence against the current requirements."
         ),
     },
+    "verdict": {"type": "string", "enum": ["pass", "fail"]},
+    # Every operation that puts a review in front of a reviewer can name the
+    # version its settle script checks the work against, and on a script-settled
+    # step is refused without one. No copy of its own: the published plan_update
+    # schema is byte-budgeted, and that refusal names what to pass.
+    "version": TEXT,
     "artifact_ids": {
         "type": "array",
         "uniqueItems": True,
@@ -253,6 +283,7 @@ MUTATION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "description": "The node that must finish first, in any plan you can read.",
     },
     "next_node_id": {**TEXT, "description": NEXT_NODE_ID_DESCRIPTION},
+    **public.ask_due.schemas(public.ask_due.DUE_PLAN_UPDATE, public.ask_due.CLEAR_PLAN_UPDATE),
 }
 
 # Per-operation mutation semantics are encoded by the exact field contracts below.
@@ -321,6 +352,7 @@ DECISION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "minItems": public.DECISION_MIN_OPTIONS,
         "maxItems": public.DECISION_MAX_OPTIONS,
         "items": _OPTION_SCHEMA,
+        "description": "In context, tradeoff and rationale, name an option by its label: the person never sees ids (A, B).",
     },
     "other_enabled": {
         "type": "boolean",
@@ -332,5 +364,6 @@ DECISION_FIELD_SCHEMAS: dict[str, dict[str, Any]] = {
         "minimum": 0,
         "description": "The target decision order.",
     },
+    **public.ask_due.schemas(public.ask_due.DUE_DECISION, public.ask_due.CLEAR_DECISION),
 }
 # Decision operation semantics share the same exact conditional-schema shape.

@@ -3,10 +3,8 @@ longer carries it, so a spec that disagrees can't flip what ``automation_list`` 
 
 from __future__ import annotations
 
-import pytest
 
 
-@pytest.mark.integration
 def test_the_missing_next_run_alone_says_rules_only_whatever_the_spec(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db, write_transaction
     from tools import automations

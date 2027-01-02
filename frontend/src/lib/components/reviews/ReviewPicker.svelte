@@ -69,8 +69,8 @@
 		<div id={`${id}-options`} role="listbox" aria-label="Agents that can review" hidden></div>
 	{/if}
 	{#if model.loadState === 'loading'}<p class="hint" role="status">Loading reviewers…</p>
-	{:else if model.loadState === 'error'}<p class="hint" role="status">Couldn't load review requests. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
-	{:else if model.rosterError}<p class="hint" role="status">Couldn't load reviewers. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
+	{:else if model.loadState === 'error'}<p class="hint" role="status">Couldn’t load review requests. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
+	{:else if model.rosterError}<p class="hint" role="status">Couldn’t load reviewers. <Button size="sm" variant="ghost" onclick={() => model.load()}>Retry</Button></p>
 	{:else if nobody}<p class="hint" role="status">No agents in this project can review right now.</p>
 	{:else if search.trim() && !matches.length}<p class="hint" role="status">No matching agents.</p>
 	{/if}
@@ -111,7 +111,7 @@
 	textarea { width: 100%; box-sizing: border-box; resize: none; padding: 6px 8px; font: inherit; color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 	textarea:focus-visible { outline: 0; border-color: var(--accent); }
 	.hint { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); overflow-wrap: anywhere; }
-	.error { color: var(--red); font-size: var(--text-footnote); overflow-wrap: anywhere; }
+	.error { color: var(--red-text); font-size: var(--text-footnote); overflow-wrap: anywhere; }
 	.error p { margin: 0; }
 	.error ul { margin: 2px 0 0; padding-left: 16px; }
 	.chip.failed { box-shadow: inset 0 0 0 1px var(--red); }

@@ -8,6 +8,7 @@ from events.connectors.github_pr_quiet_watch import pr_quiet_watch_loop
 from events.connectors.mail_poller import mail_poll_loop
 from infra import state
 from infra.cpu_sampler import apply_cpu_profiler, stop_cpu_sampler
+from infra.loop_stall_stacks import loop_stall_stacks_loop
 from infra.otel_logs.lifecycle import stop_corsia_logs
 from jobs.nightly import nightly_job_loop
 from library.producer import library_refresh_loop
@@ -46,6 +47,7 @@ RUNTIME_LOOP_TASKS: tuple[tuple[str, str], ...] = (
     ("pr quiet watch", "_pr_quiet_watch_task"),
     ("request timing flush", "_request_timing_flush_task"),
     ("live bulletin feed", "_live_bulletin_task"),
+    ("loop stall stacks", "_loop_stall_stacks_task"),
 )
 
 
@@ -95,6 +97,7 @@ async def _cleanup_terminal_lease_processes(lease: dict) -> None:
     await PROCESS_OWNER.terminate_lease(
         str(lease["id"]),
         reason=f"lease_{lease['state']}",
+        shutdown=lease.get("terminal_reason") == "backend_shutdown",
     )
 
 
@@ -172,7 +175,9 @@ def _start_current_corrections_classifier() -> None:
 
 
 def _schedule_pinned_harness_install() -> None:
-    """Install CORSIA's Claude Code and Codex copies off the startup path; nothing waits on the download.
+    """Install CORSIA's Claude Code, Codex and gws copies, and keep its Node and uv at their pinned version.
+
+    All of it runs off the startup path; nothing waits on the downloads.
 
     Disposable test runs fetch nothing.
     """
@@ -180,10 +185,22 @@ def _schedule_pinned_harness_install() -> None:
 
     import infra.app_loop as app_loop
     from connections.pinned_harness import install_used_harnesses
+    from tools.gws_run import install_missing_gws
+    from tools.own_runtime_refresh import refresh_own_runtimes
 
     if os.environ.get("CORSIA_TEST_MODE") == "1":
         return
     app_loop.submit(install_used_harnesses())
+    app_loop.submit(asyncio.to_thread(install_missing_gws))
+    app_loop.submit(asyncio.to_thread(refresh_own_runtimes))
+
+
+def _schedule_comment_search_fill() -> None:
+    """Index chat comments stored before their search index existed, off the startup path, in short batches."""
+    import infra.app_loop as app_loop
+    from infra.comment_search_fill import run_fill
+
+    app_loop.submit(run_fill())
 
 
 def _schedule_current_corrections_classifier() -> None:
@@ -196,7 +213,43 @@ def _schedule_current_corrections_classifier() -> None:
     app_loop.submit(reconcile())
 
 
+def _configure_helper_pool() -> None:
+    """Open the helper pool for this lifespan and choose, once, which callers may use it."""
+    from infra.agent_pool import activate as activate_agent_pool
+    from infra.agent_pool_route import configure as configure_agent_pool_route
+    from infra.search_pool_route import configure as configure_search_pool_route
+
+    activate_agent_pool()
+    configure_search_pool_route()
+    configure_agent_pool_route()
+
+
+async def _reconcile_startup_forks() -> None:
+    """Checkpoints, review forks and side runs: none survives a restart, each settled in this order."""
+    from core.artifact_review_capture import reconcile_startup_reviews
+    from core.checkpoint_runtime import reconcile_startup_checkpoints
+    from core.comment_side_run_runtime import reconcile_startup_side_runs
+
+    await reconcile_startup_checkpoints()
+    await reconcile_startup_reviews()
+    await reconcile_startup_side_runs()
+
+
+def start_head_checks_rearm() -> None:
+    """Startup's last step, so each head's one delayed read falls after webhooks are accepted.
+
+    Started earlier, that read can see a suite still running whose delivery then arrives before
+    the server listens: nothing would read the head again until the next start.
+    """
+    from events.connectors.github_head_checks import rearm_pending_heads
+
+    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
+
+
 async def _start_runtime_services() -> None:
+    # First, so a stall anywhere in the startup work below is recorded too.
+    state._loop_stall_stacks_task = asyncio.create_task(loop_stall_stacks_loop())
+    _configure_helper_pool()
     # The database is initialized by now; capture already started in the
     # lifespan, before the first database write.
     await asyncio.to_thread(_apply_saved_cpu_profiler)
@@ -212,12 +265,7 @@ async def _start_runtime_services() -> None:
     from automation.continuation.recovery import startup_recover
 
     await startup_recover()
-    from core.checkpoint_runtime import reconcile_startup_checkpoints
-
-    await reconcile_startup_checkpoints()
-    from core.artifact_review_capture import reconcile_startup_reviews
-
-    await reconcile_startup_reviews()
+    await _reconcile_startup_forks()
     from connections.mailhost.check import settle_after_restart
 
     await settle_after_restart()
@@ -231,9 +279,12 @@ async def _start_runtime_services() -> None:
     from jobs.corrections_realtime import startup_scan
 
     set_corrections_waker(startup_scan)
-    recover_interrupted_install()
+    # Disk work, off the loop; the await keeps it finished before the step
+    # below verifies the folder this restore may replace.
+    await asyncio.to_thread(recover_interrupted_install)
     _schedule_current_corrections_classifier()
     _schedule_pinned_harness_install()
+    _schedule_comment_search_fill()
     startup_scan()
     from automation.plan_liveness import plan_liveness_sweep_loop
 
@@ -244,9 +295,6 @@ async def _start_runtime_services() -> None:
     state._cc_idle_retirement_task = asyncio.create_task(idle_retirement_loop())
     state._github_notifications_task = asyncio.create_task(notifications_poll_loop())
     state._github_notifications_agents_task = asyncio.create_task(notifications_poll_loop(agents=True))
-    from events.connectors.github_head_checks import rearm_pending_heads
-
-    state._head_checks_rearm_task = asyncio.create_task(rearm_pending_heads())
     # TODO(99e36462316848ccb9dbe2e8299ed066): wire repo-activity polling after lifecycle approval.
     state._mail_poller_task = asyncio.create_task(mail_poll_loop())
     state._library_refresh_task = asyncio.create_task(library_refresh_loop())

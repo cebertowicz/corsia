@@ -13,20 +13,30 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from infra.auth import authenticate, may_access_artifact, require_human_user
-from infra.database import write_transaction
-from infra.db_async import run_in_db
-from infra.product_events import emit_product_event
+from infra import config
+from infra.auth import authenticate_async, may_access_artifact, require_human_user
+from infra.database import get_db, write_transaction
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_thread_for_user
 from registry import models, service
+from registry.document_ownership_change import (
+    AGENT_CHOICE_REFUSAL as AGENT_CHOICE_REFUSAL,
+    PERSON_OR_AGENT_CHOICE_REFUSAL as PERSON_OR_AGENT_CHOICE_REFUSAL,
+    OwnershipBody,
+    apply_change as _apply_change,
+    emit_ownership_events,
+    refusal_for as _refusal_for,
+)
 from registry.ownership_authority import (
     can_rehome,
     can_release,
     rehome_source_thread_id,
     thread_is_wakeable,
 )
+from registry.instruction_owners import check_owner_change
 
 router = APIRouter(prefix="/api")
 
@@ -60,7 +70,7 @@ class ReleaseBody(BaseModel):
 @router.post("/artifacts/rehome")
 async def rehome_artifact(token: str, body: RehomeBody):
     """Explicitly transfer artifact ownership; generic register never does."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -69,6 +79,10 @@ async def rehome_artifact(token: str, body: RehomeBody):
         raise HTTPException(400, "reason is required")
 
     def _rehome() -> tuple[str, dict | None]:
+        # Judged before the write transaction: a standards file's workflow is resolved from disk.
+        judged = models.routing_registrations(body.integration, body.type, body.external_id, db=get_db())
+        check = check_owner_change(
+            (judged.get("identity") or {}).get("path"), body.new_owner_thread_id, workspace=config.WORKSPACE, db=get_db())
         with write_transaction(None, scope="api_rehome_artifact") as db:
             routing = models.routing_registrations(
                 body.integration, body.type, body.external_id, db=db
@@ -104,6 +118,8 @@ async def rehome_artifact(token: str, body: RehomeBody):
                     "current_owner_thread_id": current_owner,
                     "requested_owner_thread_id": body.new_owner_thread_id,
                 }
+            if check.refusal:
+                return "refused", check.refusal
             return "ok", models.rehome_artifact(
                 integration=body.integration,
                 type=body.type,
@@ -123,15 +139,17 @@ async def rehome_artifact(token: str, body: RehomeBody):
         raise HTTPException(404, "Artifact or thread not found")
     if status == "forbidden":
         raise HTTPException(403, result or "Re-home authority denied")
+    if status == "refused":
+        raise HTTPException(409, result)
     assert result is not None
-    service.notify_changed(result["artifact"])
+    await run_read(service.notify_changed, result["artifact"])
     return result
 
 
 @router.post("/artifacts/release")
 async def release_artifact(token: str, body: ReleaseBody):
     """Explicitly clear artifact ownership; no implicit workspace fallback."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -192,88 +210,29 @@ async def release_artifact(token: str, body: ReleaseBody):
     if status == "forbidden":
         raise HTTPException(403, result or "Release authority denied")
     assert result is not None
-    service.notify_changed(body.model_dump())
+    await run_read(service.notify_changed, body.model_dump())
     return result
 
 
-class OwnershipBody(BaseModel):
-    """A field left out stays as it is, so one field's picker never touches the other."""
-
-    owner: str | None = None
-    supervisor_thread_id: str | None = None
-
-
-AGENT_CHOICE_REFUSAL = "Pick one of the agents listed."
-PERSON_OR_AGENT_CHOICE_REFUSAL = "Pick yourself or one of the agents listed."
 NOT_FOUND_REFUSAL = "Couldn’t find this document. Reload the page to see where it is."
 
 
-def _refusal_for(
-    body: OwnershipBody, current: str | None, multi_person: bool, agents: set[str],
-) -> tuple[int, str] | None:
-    """The status and sentence this change is refused with, or ``None``.
-
-    ``agents`` are the payload's choices, the only agents a pick may name. Only
-    a new owner is checked against them; one that stays may be outside them.
-    """
-    from registry.document_supervisor import MULTI_PERSON_REFUSAL, change_refusal
-    from registry.shared_principals import UI_PRINCIPAL
-
-    refusal = change_refusal(current, multi_person=multi_person)
-    if refusal:
-        return 409, refusal
-    new_owner = current if body.owner is None else UI_PRINCIPAL if body.owner == "user" else body.owner
-    if body.owner not in (None, "user") and new_owner != current and new_owner not in agents:
-        return 400, AGENT_CHOICE_REFUSAL if multi_person else PERSON_OR_AGENT_CHOICE_REFUSAL
-    if body.supervisor_thread_id and body.supervisor_thread_id not in agents:
-        return 400, AGENT_CHOICE_REFUSAL
-    if new_owner == UI_PRINCIPAL and current != UI_PRINCIPAL and multi_person:
-        return 409, MULTI_PERSON_REFUSAL
-    return None
-
-
-def _apply_change(db, artifact: dict, body: OwnershipBody, current: str | None) -> tuple[dict, list]:
-    """Make the change inside the caller's transaction; returns the changed artifact and its events.
-
-    Every comparison is against the stored pick, the one value the header and
-    comment delivery read, so the person's explicit choice is always written and
-    an event fires only when what is stored changes.
-    """
-    from registry.document_supervisor import SUPERVISOR_KEY, owner_kind, stored_pick
-    from registry.identity_metadata import merge_identity_metadata
-    from registry.shared_principals import UI_PRINCIPAL
-
-    artifact_id = artifact["id"]
-    stored = stored_pick(artifact)
-    new_owner = current if body.owner is None else UI_PRINCIPAL if body.owner == "user" else body.owner
-    picked = "supervisor_thread_id" in body.model_fields_set
-    supervisor = (body.supervisor_thread_id or None) if picked else stored
-    # The agent a person takes a document from supervises it, unless they picked one.
-    if new_owner == UI_PRINCIPAL and current != UI_PRINCIPAL and supervisor is None and owner_kind(current) == "agent":
-        supervisor = current
-    if new_owner != current:
-        models.rehome_artifact(
-            integration=artifact["integration"], type=artifact["type"], external_id=artifact["external_id"],
-            new_owner_thread_id=new_owner, actor_thread_id=None, authority="signed-in-person",
-            reason="changed by the signed-in person", source_path="api:/api/artifacts/{id}/ownership", db=db,
-        )
-    # The owner supervises by default, so picking the owner stores no pick.
-    supervisor = supervisor if supervisor != new_owner else None
-    events = []
-    if new_owner != current:
-        events.append(("owner_changed", {"from": owner_kind(current), "to": owner_kind(new_owner)}))
-    if supervisor != stored:
-        merge_identity_metadata(db, artifact_id, {SUPERVISOR_KEY: supervisor})
-        events.append(("supervisor_changed", {"from": "agent" if stored else "none", "to": "agent" if supervisor else "none"}))
-    return models.get_artifact(artifact_id, db=db), events
-
-
 def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
-    """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``."""
-    from infra import config
-    from registry.document_supervisor import is_multi_person, ownership
+    """Returns ``(refusal, None)`` or ``(None, (changed artifact, ownership view, events))``.
+
+    A refusal of a document the person can see carries its current ownership view as a third item, so the
+    picker can show what may be picked now instead of the list that led to the refusal.
+    """
+    from registry.document_supervisor import ownership
     from registry.shared_principals import artifact_owner
 
+    # Read once, before the write transaction: the file's allowed agents for the view, and the verdict on an
+    # agent pick from the same read. The person may own any document, so only an agent pick is judged.
+    seen = models.get_artifact(artifact_id, db=get_db()) or {}
+    judged = body.owner not in (None, "user")
+    check = check_owner_change(
+        seen.get("path"), body.owner if judged else None, workspace=config.WORKSPACE, db=get_db(), to_person=True)
+    owner_agents = check.owners
     with write_transaction(None, scope="api_document_ownership") as db:
         artifact = models.get_artifact(artifact_id, db=db)
         # Someone else's document, or an archived or deleted one, reads as missing, the same answer an unknown id gets.
@@ -284,13 +243,17 @@ def _change_ownership(artifact_id: str, body: OwnershipBody, user: dict):
         ):
             return (404, NOT_FOUND_REFUSAL), None
         current = artifact_owner(artifact_id, db=db)
-        multi_person = is_multi_person(db)
-        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person)
-        refusal = _refusal_for(body, current, multi_person, {choice["id"] for choice in view["choices"]})
+        view = ownership(db, artifact, user_id=user["id"], workspace=config.WORKSPACE, owner_agents=owner_agents)
+        refusal = _refusal_for(body, current, {choice["id"] for choice in view["choices"]})
+        if refusal is None and judged and body.owner != current:
+            if check.moved(artifact.get("path")):
+                return (404, NOT_FOUND_REFUSAL), None
+            refusal = (409, check.refusal) if check.refusal else None
         if refusal:
-            return refusal, None
-        changed, events = _apply_change(db, artifact, body, current)
-        return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE, multi_person=multi_person), events)
+            return (*refusal, view), None
+        changed, events, _rehome = _apply_change(db, artifact, body, current, owner_user_id=user["id"])
+        return None, (changed, ownership(db, changed, user_id=user["id"], workspace=config.WORKSPACE,
+                                         owner_agents=owner_agents), events)
 
 
 @router.put("/artifacts/{artifact_id}/ownership")
@@ -298,10 +261,12 @@ async def change_document_ownership(artifact_id: str, body: OwnershipBody, user:
     """The signed-in person changes a document's owner or supervisor."""
     refusal, result = await run_in_db(lambda: _change_ownership(artifact_id, body, user))
     if refusal:
-        raise HTTPException(*refusal)
+        status, detail, *view = refusal
+        if view:
+            return JSONResponse(status_code=status, content={"detail": detail, "ownership": view[0]})
+        raise HTTPException(status, detail)
     assert result is not None
     changed, view, events = result
-    service.notify_changed(changed)
-    for action, properties in events:
-        await asyncio.to_thread(emit_product_event, "documents", action, user_id=user["id"], properties=properties)
+    await run_read(service.notify_changed, changed)
+    await asyncio.to_thread(emit_ownership_events, events, user["id"])
     return {"ownership": view}

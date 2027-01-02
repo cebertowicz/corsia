@@ -89,12 +89,14 @@ async def test_connected_foreign_peer_receives_no_close_bytes(synthetic_browser,
     monkeypatch.setattr(writer, 'write', track)
     monkeypatch.setattr(asyncio, 'open_unix_connection', substituted)
     fake.owner.close_timeout = 0.05
-    with pytest.raises(sessions.BrowserSessionCleanupError):
-        await fake.owner.close_thread('thread')
+    await fake.owner.close_thread('thread')
+    # The foreign peer got no close bytes and its session is untouched; only the thread's own browser went.
     assert not writes
+    assert 'thread' not in fake.owner._sessions and fake.owner._sessions['foreign'].record == foreign
+    assert fake.children[foreign.session].poll() is None
 
 
-async def test_exited_client_with_delayed_detached_daemon_remains_owned(
+async def test_exited_client_with_delayed_detached_daemon_is_never_claimed_closed_or_signalled(
     synthetic_browser, monkeypatch, tmp_path,
 ):
     fake = synthetic_browser
@@ -134,7 +136,10 @@ print('{"success":false,"error":"Daemon failed to start"}')
 sys.exit(1)
 '''
 
+    seen = []
+
     async def delayed(argv, *, timeout):
+        seen.append(owner._sessions['thread'])
         session = argv[argv.index('--session') + 1]
         return await cli.invoke((sys.executable, '-c', client, daemon, str(owner.socket_dir),
                                  session, str(spawned_pid), str(release_daemon)), socket_dir=owner.socket_dir, timeout=EXIT_TIMEOUT)
@@ -142,13 +147,14 @@ sys.exit(1)
     monkeypatch.setattr(owner, '_invoke', delayed)
     pid = None
     try:
-        with pytest.raises(sessions.BrowserSessionCleanupError, match='startup'):
+        # A client ran, so no files yet is not proof that no daemon will start: the startup is not
+        # claimed closed, and the record drops so the thread's next action starts a fresh session.
+        with pytest.raises(sessions.BrowserSessionError, match=r'^managed browser startup failed$'):
             await owner.run('thread', ['snapshot'])
         pid = int(spawned_pid.read_text())
-        runtime = owner._sessions['thread']
+        runtime, = seen
         assert runtime.attempt.completion == 'exited' and runtime.record.binding is None
-        assert owner.live_count() == 1
-        # Release the daemon only after the owner has retained the unresolved startup.
+        assert runtime.leftover and owner.live_count() == 0
         release_daemon.touch()
         # The daemon writes .sock last; wait for it rather than for a fixed time (#2852).
         last_artifact = owner.socket_dir / f'{runtime.record.session}.sock'
@@ -156,9 +162,9 @@ sys.exit(1)
         while not last_artifact.exists():
             assert asyncio.get_running_loop().time() < deadline, 'delayed daemon never wrote its artifacts'
             await asyncio.sleep(0.05)
-        observed = await owner._observe(runtime)
-        assert observed.alive and observed.binding.pid == pid
-        assert runtime.record.binding == observed.binding
+        # The late daemon is left alone (never signalled) and never bound to a later session.
+        assert identity.process_for_identity(pid).is_running()
+        assert runtime.record.binding is None
     finally:
         if spawned_pid.exists():
             try:
@@ -167,3 +173,28 @@ sys.exit(1)
                 await asyncio.to_thread(process.wait, EXIT_TIMEOUT)
             except (identity.BrowserPidAbsent, psutil.NoSuchProcess):
                 pass
+
+
+async def test_an_agent_command_after_chrome_exits_starts_a_fresh_browser_and_says_so_once(synthetic_browser, monkeypatch):
+    from host_access import browser_session_commands
+    events = []
+    monkeypatch.setattr(browser_session_commands, 'emit_product_event',
+                        lambda *args, **kwargs: events.append((args, kwargs)))
+    owner = synthetic_browser.owner
+    await owner.run('thread', ['open', 'about:blank'])
+    first = owner._sessions['thread']
+    dead = first.chrome
+    dead.exited = True
+    # The person's pane command leaves the session as it is.
+    await owner.run('thread', ['get', 'url'], pane=True)
+    assert owner._sessions['thread'] is first
+    # Two agent commands that both find the dead browser restart it once and say so once.
+    replies = await asyncio.gather(owner.run('thread', ['snapshot']), owner.run('thread', ['get', 'url']))
+    assert sum('The browser had closed, so it was started again.' in reply for reply in replies) == 1
+    fresh = owner._sessions['thread']
+    assert fresh is not first and first.record.terminal_state == 'closed'
+    assert dead.close.await_count == 1 and len(synthetic_browser.chrome_calls) == 2
+    assert events == [(('browser_pane', 'chrome_restarted'), {'thread_id': 'thread'})]
+    assert owner._restart_notices == {}
+    assert 'started again' not in await owner.run('thread', ['snapshot'])
+    await owner.shutdown()

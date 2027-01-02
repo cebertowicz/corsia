@@ -7,8 +7,10 @@ import sys
 import threading
 import weakref
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
+from infra.db_hold_sql import SqlCalls, timed
+from infra.db_row_count import CountingCursor, row_counter, stop_counting
 from infra.db_wal_checkpoint import WalCheckpoint
 
 log = logging.getLogger(__name__)
@@ -24,6 +26,13 @@ _lane = threading.local()
 def mark_thread_lane(lane: str) -> None:
     """Bind the current executor thread to a read-only lane (``read`` or ``bulk``)."""
     _lane.name = lane
+
+
+def mark_pool_worker(lane: str | None = None) -> None:
+    """Mark a DB pool's own thread, which runs nothing but admitted DB jobs, and bind it to its lane."""
+    _lane.pool_worker = True
+    if lane is not None:
+        mark_thread_lane(lane)
 
 
 def thread_lane() -> str | None:
@@ -102,23 +111,35 @@ def refuse_lane_write(conn: sqlite3.Connection, scope: str) -> None:
         )
 
 
-def checkpoint_and_close(conns: list[sqlite3.Connection]) -> None:
-    """Checkpoint the WAL through every pooled connection, then close each one.
+def retire_connections(conns: list[sqlite3.Connection]) -> list[sqlite3.Connection]:
+    """Refuse new cursors on every connection, and return those the closing thread may release.
 
-    Admission is closed, so no job is running, and the bulk lane's authorizer,
-    which denies the checkpoint PRAGMA, is lifted first.
+    With admission closed no DB job runs, so a DB pool thread's connection is idle. Any
+    other thread may be inside a statement: closing its connection from here, or running
+    anything on it, can crash free-threaded Python and deadlock a Python with a GIL. That
+    thread closes its own, when it next asks for a connection or ends. Until then a cursor
+    it already holds still works, and what it commits is kept.
     """
-    for conn in conns:
-        try:
-            conn.set_authorizer(None)
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        except sqlite3.Error as error:
-            log.warning("wal_checkpoint on shutdown failed: %s", error)
-    for conn in conns:
-        try:
-            conn.close()
-        except sqlite3.Error as error:
-            log.warning("conn.close() on shutdown failed: %s", error)
+    pooled = [conn for conn in conns if isinstance(conn, PooledConnection)]
+    for conn in pooled:
+        conn.retired = True
+    return [conn for conn in pooled if conn.pool_worker or conn.closed]
+
+
+def checkpoint_wal(path: str) -> bool:
+    """Fold the WAL back through a connection only this thread uses; whether all of it went."""
+    if not os.path.exists(path):  # connecting would create it
+        return False
+    try:
+        with closing(sqlite3.connect(path)) as conn:
+            # Another connection's open transaction comes back as a row, not an exception.
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+    except sqlite3.Error as error:
+        log.warning("wal_checkpoint on shutdown failed: %s", error)
+        return False
+    if busy:
+        log.warning("wal_checkpoint on shutdown failed: another connection has a transaction open")
+    return not busy
 
 
 class PooledConnection(sqlite3.Connection):
@@ -134,8 +155,38 @@ class PooledConnection(sqlite3.Connection):
 
     db_lane: str | None = None  # set by apply_thread_lane on a read or bulk lane
     wal_checkpoint: WalCheckpoint | None = None
+    retired: bool = False  # set by retire_connections when the pool closes
+    closed: bool = False
+    sql_calls: SqlCalls | None = None  # set by db_hold_spans while this connection holds a write
 
-    def cursor(self, factory=sqlite3.Cursor):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._owner_ident = threading.get_ident()
+        self.pool_worker = getattr(_lane, "pool_worker", False)
+        self._owner_name = threading.current_thread().name
+        self._off_thread_producers: set[tuple] = set()
+        self._off_thread_lock = threading.Lock()
+
+    def close(self) -> None:
+        super().close()
+        self.closed = True
+
+    def cursor(self, factory=CountingCursor):
+        if self.retired:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        if threading.get_ident() != self._owner_ident:
+            producer = _producer(sys._getframe(1))
+            with self._off_thread_lock:
+                first = producer not in self._off_thread_producers
+                self._off_thread_producers.add(producer)
+            if first:
+                log.error(
+                    "pooled connection used off its owning thread: scope=%s owner=%s current=%s producer=%s",
+                    getattr(_jobs, "scope", None), self._owner_name,
+                    threading.current_thread().name, _describe(producer),
+                )
+        if self.sql_calls is not None and issubclass(factory, CountingCursor):
+            factory = timed(factory)
         cursor = super().cursor(factory)
         cursors = getattr(_jobs, "cursors", None)
         if cursors is not None:
@@ -170,9 +221,56 @@ def _describe(producer: tuple) -> str:
     return f"{path.rpartition('/backend/')[2] or path}:{code.co_qualname}:{line}"
 
 
+def job_cursor_producers() -> list[str]:
+    """Name tracked producers without stepping or exposing their statements."""
+    cursors = getattr(_jobs, "cursors", None)
+    return sorted({_describe(producer) for producer in cursors.values()}) if cursors is not None else []
+
+
+def has_unfinished_statements(error: BaseException) -> bool:
+    """Whether SQLite refused this write because one of its own statements has not finished.
+
+    The one answer to that question, shared by the report below and the lock
+    classifier that follows: the refusal carries SQLITE_BUSY, but the
+    unfinished statement belongs to the writer that hit it, so no other writer
+    is holding anything.
+    """
+    return isinstance(error, sqlite3.OperationalError) and "sql statements in progress" in str(error).lower()
+
+
+def is_lock_refusal(error: BaseException) -> bool:
+    """Whether SQLite refused this write because another writer holds the lock.
+
+    Classify on the type as well as the message: this codebase re-raises strings
+    like "bridge error: OperationalError: database is locked" as ordinary errors,
+    so text alone would report a downstream report of a lock as fresh contention.
+    By code, only the BUSY family names another writer, and not all of it: a commit
+    refused while one of the writer's own statements still runs carries BUSY too
+    (#3725). LOCKED, a table lock within one connection or shared cache, is not one.
+    """
+    code = getattr(error, "sqlite_errorcode", None)
+    return isinstance(error, sqlite3.OperationalError) and not has_unfinished_statements(error) and (
+        "database is locked" in str(error).lower()
+        or (isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY)
+    )
+
+
+def report_unfinished_statements(scope: str, error: BaseException) -> bool:
+    """Report a pending-statement commit refusal separately from a lock."""
+    if not has_unfinished_statements(error):
+        return False
+    log.error("SQLite commit refused: statements still in progress: scope=%s producers=%s",
+              scope, job_cursor_producers())
+    return True
+
+
 @contextmanager
-def job_cursors(scope: str) -> Iterator[None]:
+def job_cursors(scope: str, rows: list[int] | None = None) -> Iterator[list[int]]:
     """Close every pooled cursor this job opened before the next job can run.
+
+    The window also opens this job's row counter and yields it: every cursor
+    created here adds the rows it hands back, so the caller can report how many
+    rows the job read.
 
     Only cursors created on this thread's pooled connections while this job
     runs are owned; a nested job owns only its own. Private and caller-owned
@@ -185,15 +283,17 @@ def job_cursors(scope: str) -> Iterator[None]:
     private values.
     """
     outer = getattr(_jobs, "cursors", None)
+    outer_scope = getattr(_jobs, "scope", None)
     owned: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-    _jobs.cursors = owned
+    _jobs.cursors, _jobs.scope = owned, scope
     try:
-        yield
+        with row_counter(rows) as counted:
+            yield counted
     except BaseException as error:
-        _jobs.cursors = outer
+        _jobs.cursors, _jobs.scope = outer, outer_scope
         _close(owned, scope, raised=type(error).__name__)
         raise
-    _jobs.cursors = outer
+    _jobs.cursors, _jobs.scope = outer, outer_scope
     _close(owned, scope, raised=None)
 
 
@@ -205,7 +305,9 @@ def _close(owned: weakref.WeakKeyDictionary, scope: str, *, raised: str | None) 
             # row, so a finished SELECT, an empty one and DML return None here
             # without stepping; only a statement still holding a pending row
             # (and its snapshot) yields one. The cursor closes next, so the
-            # probed row is not lost to anyone.
+            # probed row is not lost to anyone. It is detached from the row
+            # counter first: a row the caller never took is not a row it read.
+            stop_counting(cursor)
             query = cursor.fetchone() is not None
         except sqlite3.ProgrammingError:
             continue  # its connection or cursor is already closed: no snapshot remains
@@ -266,18 +368,25 @@ class ThreadConnectionLifetime:
     The pool tracks the raw connection, not this token. Clearing a thread's
     local dictionary therefore releases its slot even if raw handles or Thread
     objects are still referenced elsewhere. Explicit close and shutdown use the
-    same owner callback, which claims each slot only once.
+    same owner callback, which claims each slot only once. It can run at any point in any
+    thread, so it must never wait for a lock.
 
     Only the creating process may release. A fork clears the child's copies of
     other threads' locals before exec (uvloop spawns this way), and a child must
     never close the parent's SQLite handles: doing so can deadlock on a mutex a
     parent thread held at fork time, stranding the inherited listen socket.
+
+    Interpreter exit runs finalizers on the main thread, so only the main thread's own
+    slot is released there. A daemon thread may still be inside a statement on its own;
+    SQLite recovers what it leaves at the next open.
     """
 
     def __init__(
         self, connection: sqlite3.Connection, release: Callable[[sqlite3.Connection], None],
     ) -> None:
-        weakref.finalize(self, _release_in_owner, os.getpid(), release, connection)
+        finalizer = weakref.finalize(self, _release_in_owner, os.getpid(), release, connection)
+        # A settable property; the type stubs list no slot for it.
+        finalizer.atexit = threading.current_thread() is threading.main_thread()  # type: ignore[misc]
 
 
 def _release_in_owner(

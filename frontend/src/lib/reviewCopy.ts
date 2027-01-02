@@ -16,7 +16,8 @@ export function reviewContinuationText(reviewer: string, reason?: string | null)
 
 export function reviewStatus(outcome: DocumentReview['outcome'], state: DocumentReviewLifecycleState, reviewer: string, createdAt: string, reason?: string | null): string {
 	if (outcome === 'ended_without_comments') return 'Ended without comments';
-	if (state === 'forked') return `Requested ${new Date(createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
+	// A review that went straight to the reviewer's task for the page is as new as a fork, not unfinished.
+	if (state === 'forked' || (state === 'handed_back' && reason === 'page_task')) return `Requested ${new Date(createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 	if (state === 'handed_back') return `Unfinished. ${reviewer} will finish it.`;
 	if (reason === 'missing_credentials') return 'Couldn’t finish. Sign in again in Settings › Providers.';
 	if (reason === 'target_unavailable') return 'Couldn’t finish. Choose another model.';

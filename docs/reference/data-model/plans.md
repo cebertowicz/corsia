@@ -6,15 +6,15 @@ These tables store plans, their nodes, events, dependencies and execution state.
 
 ```mermaid
 erDiagram
-    plan_node_holds ||--o| plan_ask_deferrals : hold_id
     plans ||--o{ plan_events : plan_id
+    plans ||--o{ plan_mutation_receipts : plan_id
     plan_nodes ||--o{ plan_node_artifact_links : node_id
     plan_nodes ||--o{ plan_node_attempts : node_id
     plans ||--o{ plan_node_attempts : plan_id
+    plan_nodes ||--o{ plan_node_dependencies : depends_on_node_id
+    plan_nodes ||--o{ plan_node_dependencies : node_id
     plan_node_events o|--o{ plan_node_events : causal_event_id
     plan_nodes ||--o{ plan_node_events : node_id
-    plan_node_events o|--o{ plan_node_holds : clearance_event_id
-    plan_nodes ||--o{ plan_node_holds : node_id
     plan_nodes ||--o{ plan_nodes : commitment_id
     plan_nodes o|--o{ plan_nodes : follow_up_of
     plan_nodes o|--o{ plan_nodes : intent_node_id
@@ -30,14 +30,10 @@ erDiagram
 
 ```mermaid
 erDiagram
-    plans ||--o{ plan_mutation_receipts : plan_id
-    plans o|--o{ plans : parent_plan_id
-```
-
-```mermaid
-erDiagram
-    plan_nodes ||--o{ plan_node_dependencies : depends_on_node_id
-    plan_nodes ||--o{ plan_node_dependencies : node_id
+    plan_node_events o|--o{ plan_node_events : causal_event_id
+    plan_nodes ||--o{ plan_node_events : node_id
+    plan_node_events o|--o{ plan_node_holds : clearance_event_id
+    plan_nodes ||--o{ plan_node_holds : node_id
     plan_nodes ||--o{ plan_nodes : commitment_id
     plan_nodes o|--o{ plan_nodes : follow_up_of
     plan_nodes o|--o{ plan_nodes : intent_node_id
@@ -51,16 +47,92 @@ erDiagram
 
 ## Tables
 
-### `plan_ask_deferrals`
+### `activity_draft_acknowledgements`
 
-Source: `backend/infra/plan_schema.py`.
+Source: `backend/infra/activity_draft_ack_schema.py`.
 
 | Column | Type | Primary key | NOT NULL | Default | References |
 |---|---|---|---|---|---|
-| `hold_id` | TEXT | Yes | No | — | plan_node_holds.id |
-| `deferred_at` | TEXT | No | Yes | — | — |
+| `user_id` | TEXT | Yes | Yes | — | — |
+| `draft_id` | TEXT | Yes | Yes | — | action_drafts.id |
 
-Indexes: `sqlite_autoindex_plan_ask_deferrals_1` (hold_id, unique).
+Indexes: `sqlite_autoindex_activity_draft_acknowledgements_1` (user_id, draft_id, unique).
+
+### `activity_rank_nudges`
+
+Source: `backend/infra/activity_ranking_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `user_id` | TEXT | Yes | Yes | — | — |
+| `scope` | TEXT | Yes | Yes | — | — |
+| `last_enqueued_at` | TEXT | No | Yes | — | — |
+| `seen_keys` | TEXT | No | Yes | '[]' | — |
+| `today_empty` | INTEGER | No | No | — | — |
+| `review_at` | TEXT | No | No | — | — |
+| `review_lead` | TEXT | No | No | — | — |
+| `review_seq` | INTEGER | No | No | — | — |
+| `review_started_at` | TEXT | No | No | — | — |
+| `review_basis` | TEXT | No | No | — | — |
+| `review_pages` | TEXT | No | No | — | — |
+| `reviewed_by` | TEXT | No | No | — | — |
+| `arrivals_upto` | INTEGER | No | No | — | — |
+| `arrivals_pages` | TEXT | No | No | — | — |
+
+Indexes: `sqlite_autoindex_activity_rank_nudges_1` (user_id, scope, unique).
+
+### `activity_ranks`
+
+Source: `backend/infra/activity_ranking_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `user_id` | TEXT | Yes | Yes | — | — |
+| `scope` | TEXT | Yes | Yes | — | — |
+| `item_key` | TEXT | Yes | Yes | — | — |
+| `position` | INTEGER | No | Yes | — | — |
+| `reason` | TEXT | No | Yes | — | — |
+| `ranked_by` | TEXT | No | Yes | — | — |
+| `ranked_at` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_activity_ranks_1` (user_id, scope, item_key, unique).
+
+### `ask_places`
+
+Source: `backend/infra/activity_ranking_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `user_id` | TEXT | Yes | Yes | — | — |
+| `ask_key` | TEXT | Yes | Yes | — | — |
+| `person_place` | TEXT | No | No | — | — |
+| `person_until` | TEXT | No | No | — | — |
+| `person_set_at` | TEXT | No | No | — | — |
+| `lead_place` | TEXT | No | No | — | — |
+| `lead_until` | TEXT | No | No | — | — |
+| `lead_reason` | TEXT | No | No | — | — |
+| `lead_id` | TEXT | No | No | — | — |
+| `lead_marker` | TEXT | No | No | — | — |
+| `lead_set_at` | TEXT | No | No | — | — |
+| `asker_due` | TEXT | No | No | — | — |
+| `asker_id` | TEXT | No | No | — | — |
+| `asker_set_at` | TEXT | No | No | — | — |
+| `ask_instance` | TEXT | No | No | — | — |
+| `orphan_since` | TEXT | No | No | — | — |
+
+Indexes: `idx_ask_places_key` (ask_key), `sqlite_autoindex_ask_places_1` (user_id, ask_key, unique).
+
+### `person_settings`
+
+Source: `backend/infra/activity_ranking_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `user_id` | TEXT | Yes | No | — | — |
+| `time_zone` | TEXT | No | Yes | — | — |
+| `updated_at` | TEXT | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_person_settings_1` (user_id, unique).
 
 ### `plan_events`
 
@@ -319,7 +391,7 @@ Source: `backend/infra/plan_schema.py`.
 | `child_folded_failed` | INTEGER | No | Yes | 0 | — |
 | `child_folded_closed` | INTEGER | No | Yes | 0 | — |
 
-Indexes: `idx_plan_nodes_commitment` (commitment_id, created_at), `idx_plan_nodes_executor_thread` (executor_thread_id), `idx_plan_nodes_folded` (plan_id, parent_id, folded_at, id), `idx_plan_nodes_follow_up` (follow_up_of), `idx_plan_nodes_intent_node` (intent_node_id), `idx_plan_nodes_last_changed` (parent_id, own_last_changed), `idx_plan_nodes_open` (plan_id, parent_id, order_key), `idx_plan_nodes_recent` (plan_id, own_last_changed), `idx_plan_nodes_spawned_thread` (spawned_thread_id), `idx_plan_nodes_stale` (plan_id), `idx_plan_nodes_tree` (plan_id, parent_id, order_key), `idx_plan_nodes_updated` (updated_at), `idx_plan_nodes_user_failed` (plan_id, own_last_changed), `idx_plan_nodes_workflow_ref` (workflow_ref), `sqlite_autoindex_plan_nodes_1` (id, unique).
+Indexes: `idx_plan_nodes_commitment` (commitment_id, created_at), `idx_plan_nodes_executor_thread` (executor_thread_id), `idx_plan_nodes_folded` (plan_id, parent_id, folded_at, id), `idx_plan_nodes_follow_up` (follow_up_of), `idx_plan_nodes_intent_node` (intent_node_id), `idx_plan_nodes_last_changed` (parent_id, own_last_changed), `idx_plan_nodes_open` (plan_id, parent_id, order_key), `idx_plan_nodes_recent` (plan_id, own_last_changed), `idx_plan_nodes_spawned_thread` (spawned_thread_id), `idx_plan_nodes_stale` (plan_id), `idx_plan_nodes_tree` (plan_id, parent_id, order_key), `idx_plan_nodes_updated` (updated_at), `idx_plan_nodes_user_failed` (plan_id, own_last_changed), `idx_plan_nodes_user_open` (plan_id), `idx_plan_nodes_workflow_ref` (workflow_ref), `sqlite_autoindex_plan_nodes_1` (id, unique).
 
 ### `plan_pane_views`
 
@@ -402,5 +474,6 @@ Source: `backend/infra/plan_schema.py`.
 | `top_folded_closed` | INTEGER | No | Yes | 0 | — |
 | `settled_events` | INTEGER | No | Yes | 0 | — |
 | `later_review_at` | TEXT | No | No | — | — |
+| `later_reviewed_at` | TEXT | No | No | — | — |
 
 Indexes: `idx_plans_parent` (parent_plan_id), `sqlite_autoindex_plans_1` (id, unique), `sqlite_autoindex_plans_2` (owner_kind, owner_id, unique).

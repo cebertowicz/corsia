@@ -10,7 +10,7 @@ from connections.connected_accounts import (
 from connections.account_state import record_audit
 from infra.database import get_db
 from infra.time import utc_now_iso
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 def test_project_caller_cannot_create_an_account_with_workspace_reach(isolated_db) -> None:
@@ -22,8 +22,8 @@ def test_project_caller_cannot_create_an_account_with_workspace_reach(isolated_d
             ("project-a", "Project A", now, now),
         )
         db.commit()
-        project_thread = make_session(db, project_id="project-a", prefix="project")
-        workspace_thread = make_session(db, prefix="workspace")
+        project_thread = make_thread(db, project_id="project-a", prefix="project")
+        workspace_thread = make_thread(db, prefix="workspace")
 
         account = create_account_for_thread(GOOGLE_PROVIDER,
             "person@example.test", actor_thread_id=project_thread, created_by=("agent", project_thread), db=db,

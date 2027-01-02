@@ -1,21 +1,23 @@
-"""Session list, creation, and system-message endpoints.
+"""Thread list and creation endpoints.
 
 Message routes live in thread_messages.py.
-Session metadata, model-selection, and deletion routes are in thread_mutations.py.
+Thread metadata, model-selection, and deletion routes are in thread_mutations.py.
 Runtime-state routes (KV-cache warm, active-turn snapshot) are in
 thread_runtime.py.
 """
 
 from __future__ import annotations
 
-import uuid
+import json
+from functools import partial
 from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
 
-from infra.auth import authenticate
+from api.locality_refusal import agent_locality_refused_response
+from infra.auth import authenticate_async
 from infra.chat_comment_answers import strip_answer_tags
-from infra.database import get_db, write_transaction
+from infra.database import get_db
 from infra.db_async import run_in_db, run_read
 from infra.packed_rows import fetch_all
 from infra.sidebar_preview import LAST_MESSAGE_PREVIEW
@@ -23,10 +25,8 @@ from infra.product_events import emit_product_event
 from infra.conductor import get_all_coordination_ids
 from infra.corsia_agent import get_corsia_agent
 from infra.fresh_threads import create_visible_fresh_thread
-from infra.local_only import add_local_only_payload_fields
+from infra.local_only import LocalityRefused, add_local_only_payload_fields, require_startable_model
 from infra.queries import (
-    get_thread_for_user,
-    insert_message,
     thread_available_sql,
     thread_is_explicitly_archived,
 )
@@ -61,11 +61,20 @@ _LIST_INTERNAL_COLUMNS = (
     "switch_requested_at",
 )
 
+#: The listed fields that nobody writes words in. An agent outside a chat's project gets only these
+#: as they are, so a column added later is withheld from it until it is named here.
+_LIST_FACTS = frozenset({
+    "agent_enabled", "agent_status", "archived_at", "archived_reason", "created_at", "dormant_at", "id",
+    "lifecycle_state", "local_only", "model", "parent_thread_id", "pending_model", "pinned", "profile", "project_id",
+    "purged_at", "reasoning_effort", "runtime_context_epoch", "spawned_by", "switch_operation_id", "switch_status",
+    "updated_at", "user_id",
+})
+
 
 @router.get("/threads")
 async def list_threads(token: str, archived: int = 0):
     """Return visible chat threads for the authenticated user."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     def _query():
@@ -79,14 +88,16 @@ async def list_threads(token: str, archived: int = 0):
         # sets it, because every child it creates is a hidden subagent.
         # AP2 forbids re-introducing a semantic classification column that
         # could resurrect the old divergence.
+        from infra.project_fence import HistoryFence, withhold
         from infra.thread_confinement import Reader, hidden_clause, project_thread
 
         reader = Reader.from_user(user)
+        fence = HistoryFence.for_list(reader, db=db)
         visible, identity = hidden_clause(reader, "s")
         sql = f"""SELECT s.*,
                CASE WHEN {visible} THEN {LAST_MESSAGE_PREVIEW} END as last_message
                FROM threads s WHERE s.user_id = ?
-               AND {thread_available_sql('s', include_user_archived=bool(archived))}
+               AND {thread_available_sql('s', include_explicit_archives=bool(archived))}
                AND s.spawned_by IS NULL"""
         params: list = [*identity, user["id"]]
         if conductor_ids:
@@ -100,9 +111,11 @@ async def list_threads(token: str, archived: int = 0):
             projected = []
             coordination = []
             for row in rows:
-                item = project_thread(reader, row)
+                item = fence.without_words(project_thread(reader, row), "switch_error", "last_message")
                 for column in _LIST_INTERNAL_COLUMNS:
                     item.pop(column, None)
+                # A chat with a cut keeps its title, as search_history shows it, and what its agent is for.
+                item = withhold(item, fence.withheld_line(item["project_id"]), *item.keys() - _LIST_FACTS)
                 item['last_message'] = strip_answer_tags(item['last_message'])
                 item['archived'] = 1 if thread_is_explicitly_archived(row) else 0
                 if row['id'] in conductor_ids:
@@ -111,6 +124,15 @@ async def list_threads(token: str, archived: int = 0):
                 else:
                     projected.append(item)
             add_local_only_payload_fields([*projected, *coordination], db=db)
+            if fence.any_walled:  # the chat that keeps one of these local may be in another project
+                kept = [item for item in (*projected, *coordination) if item["local_only_inherited_from_thread_id"]]
+                homes = dict(db.execute(
+                    "SELECT id, project_id FROM threads WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps([item["local_only_inherited_from_thread_id"] for item in kept]),),
+                ).fetchall()) if kept else {}
+                for item in kept:
+                    line = fence.withheld_line(homes.get(item["local_only_inherited_from_thread_id"]))
+                    item.update(withhold(item, line, "local_only_inherited_from_title"))
             return projected, coordination
         finally:
             db.close()
@@ -125,16 +147,19 @@ async def list_threads(token: str, archived: int = 0):
 @router.post("/threads")
 async def create_thread(token: str, body: dict):
     """Create a visible fresh chat thread."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     now = utc_now_iso()
     project_id = body.get("project_id") or None
+    caller = user.get("thread_id")  # the agent calling through its API tool; a person's sign-in has none
     from connections.harness_refresh import prepare_selection
 
-    await prepare_selection(body.get("model"))
-
     try:
+        if caller:
+            await run_in_db(partial(require_startable_model, body.get("model"), project_id=project_id,
+                                    started_by=(caller,)))
+        await prepare_selection(body.get("model"))
         thread_row = await create_visible_fresh_thread(
             user_id=user["id"],
             profile=body.get("profile", "personal"),
@@ -142,43 +167,16 @@ async def create_thread(token: str, body: dict):
             model=body.get("model"),
             project_id=project_id,
             reasoning_effort=body.get("reasoning_effort") or None,
-            created_at=now, account_id=body.get("account_id"),
+            created_at=now, account_id=body.get("account_id"), actor_thread_id=caller,
         )
+    except LocalityRefused as exc:
+        return agent_locality_refused_response(exc)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     thread_id = thread_row["id"]
     emit_product_event(
-        "session", "started",
+        "thread", "started",
         thread_id=thread_id, user_id=user["id"],
         properties={"project_id": project_id},
     )
     return {"thread_id": thread_id}
-
-
-@router.post("/threads/{thread_id}/system-message")
-async def add_system_message(thread_id: str, token: str, body: dict):
-    """Insert a system message (e.g. model switch log) into a session."""
-    user = authenticate(token)
-    if not user:
-        raise HTTPException(401)
-    content = body.get("content", "")
-    if not content:
-        raise HTTPException(400, "content required")
-    msg_id = str(uuid.uuid4())
-    now = utc_now_iso()
-
-    def _insert():
-        with write_transaction(None, scope="add_system_message") as db:
-            thread_row = get_thread_for_user(thread_id, user["id"], db=db)
-            if not thread_row:
-                return False
-            insert_message(
-                thread_id, "system", content, None,
-                msg_id=msg_id, db=db, created_at=now,
-            )
-            return True
-
-    found = await run_in_db(_insert)
-    if not found:
-        raise HTTPException(404)
-    return {"ok": True, "message_id": msg_id}

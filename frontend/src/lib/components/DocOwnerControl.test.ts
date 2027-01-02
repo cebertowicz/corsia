@@ -7,13 +7,11 @@ vi.mock('$lib/api/docOwnership', async (original) => ({ ...(await original<typeo
 import type { DocOwnership } from '$lib/api/docOwnership';
 
 const agent = (id: string, name: string, status = 'ready', responsibility = '') => ({ id, name, status, responsibility });
-const SHARED = 'Everyone here shares this document, so its owner and supervisor can’t be changed while more than one person uses CORSIA. Ask CORSIA to give it an agent as its owner.';
-const MULTI = 'Only an agent can own a document when more than one person uses CORSIA here.';
 function ownership(patch: Partial<DocOwnership> = {}): DocOwnership {
 	return {
 		owner: { kind: 'agent', id: 'a1', name: 'Release planning', label: 'Release planning' },
 		supervisor: { id: 'a2', name: 'Research coordinator', source: 'picked', status: 'ready' },
-		can_act: true, multi_person: false, can_change: true, refusal: null, multi_person_refusal: null, scope: 'project',
+		can_act: true, scope: 'project',
 		choices: [agent('a1', 'Release planning'), agent('a2', 'Research coordinator')],
 		...patch,
 	};
@@ -39,7 +37,7 @@ describe('DocOwnerControl', () => {
 		expect(items().map((button) => button.getAttribute('aria-label'))).toEqual(['Owner: Release planning', 'Supervisor: Research coordinator']);
 		expect(host!.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe('Owner and supervisor');
 	});
-	it('opens a picker for the owner only, offering You on a one-person CORSIA', async () => {
+	it('opens a picker for the owner only, offering You and the agents', async () => {
 		await render(ownership());
 		item('owner').click(); await settle();
 		expect(picker()!.dataset.role).toBe('owner');
@@ -61,29 +59,45 @@ describe('DocOwnerControl', () => {
 		expect(document.body.querySelectorAll('.role-picker')).toHaveLength(1);
 		expect(picker()!.dataset.role).toBe('supervisor');
 	});
-	it('does not offer You when more than one person uses this CORSIA, and says why', async () => {
-		await render(ownership({ multi_person: true, multi_person_refusal: MULTI }));
+	it('offers every agent for a document the person owns, with no note', async () => {
+		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' } }));
 		item('owner').click(); await settle();
-		expect(options()).not.toContain('You');
-		expect(picker()!.textContent).toContain(MULTI);
+		expect(options()).toEqual(['You', 'Release planning', 'Research coordinator']);
+		expect(picker()!.querySelector('.note')).toBeNull();
 	});
-	it('offers no choices on a document everyone shares when more than one person uses this CORSIA, and says why', async () => {
-		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'Everyone' }, multi_person: true, can_change: false, refusal: SHARED, choices: [] }));
-		expect(item('owner').textContent).toContain('Everyone');
-		for (const role of ['owner', 'supervisor'] as const) {
-			item(role).click(); await settle();
-			expect(options()).toEqual([]);
-			expect(picker()!.textContent).toContain(SHARED);
-		}
-		expect(changed).not.toHaveBeenCalled();
+	it('offers only You and the agents who may own a document agents follow as instructions, and every agent as supervisor', async () => {
+		await render(ownership({ owner_choices: ['a2'] }));
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You', 'Research coordinator']);
+		item('supervisor').click(); await settle();
+		expect(options()).toEqual(['Release planning', 'Research coordinator']);
+	});
+	it('offers only You when no agent may own the document', async () => {
+		await render(ownership({ owner_choices: [] }));
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+	});
+	it.each([
+		['project owner with no recorded person', false, true],
+		['person owner with no recorded person', false, true],
+		['person owner recorded to someone else', false, true],
+		['person owner recorded to this viewer', true, false],
+	])('choosing You for %s sends only when needed', async (_case, recorded, shouldSend) => {
+		const value = ownership({ owner: { kind: 'person', id: null, name: null, label: 'You', recorded_viewer: recorded } });
+		changed.mockResolvedValue(value);
+		await render(value);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
+		if (shouldSend) expect(changed).toHaveBeenCalledWith('doc', { owner: 'user' });
+		else expect(changed).not.toHaveBeenCalled();
 	});
 	it('reads You when the person owns the document', async () => {
 		await render(ownership({ owner: { kind: 'person', id: null, name: null, label: 'You' } }));
 		expect(item('owner').getAttribute('aria-label')).toBe('Owner: You');
 	});
-	it('reads Not set for an owner that is not set', async () => {
-		await render(ownership({ owner: { kind: 'none', id: null, name: null, label: 'Not set' } }));
-		expect(item('owner').textContent).toContain('Not set');
+	it('reads Owner: None for a released document', async () => {
+		await render(ownership({ owner: { kind: 'none', id: null, name: null, label: 'None' } }));
+		expect(item('owner').getAttribute('aria-label')).toBe('Owner: None');
 	});
 	it('merges the two when one agent holds both roles, and its picker still reaches the supervisor', async () => {
 		await render(ownership({ supervisor: { id: 'a1', name: 'Release planning', source: 'owner', status: 'ready' } }));
@@ -129,12 +143,42 @@ describe('DocOwnerControl', () => {
 		expect(changed).toHaveBeenCalledWith('doc', { supervisor: expect.any(String) });
 	});
 	it('shows the server’s refusal in the picker when it sent one', async () => {
-		changed.mockRejectedValue(new OwnershipChangeError(409, MULTI));
+		const REFUSED = 'Couldn’t find this document. Reload the page to see where it is.';
+		changed.mockRejectedValue(new OwnershipChangeError(404, REFUSED));
 		await render(ownership());
 		item('owner').click(); await settle();
 		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
 		item('owner').click(); await settle();
-		expect(picker()!.textContent).toContain('Only an agent can own a document');
+		expect(picker()!.textContent).toContain(REFUSED);
+	});
+	it('offers what the refusal says may be picked now, keeping its sentence', async () => {
+		const ONLY_YOU = 'Couldn’t change the owner. Agents follow this document as instructions, so only you can own it.';
+		const now = ownership({ owner_choices: [] });
+		changed.mockRejectedValue(new OwnershipChangeError(409, ONLY_YOU, now));
+		let shown = ownership({ owner_choices: ['a2'] });
+		const onChange = vi.fn((value: DocOwnership) => { shown = value; });
+		await render(shown, onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="Research coordinator"]')!.click(); await settle();
+		expect(onChange).toHaveBeenCalledWith(now);
+		item('owner').click(); await settle();
+		expect(picker()!.textContent).toContain(ONLY_YOU);
+		item('owner').click(); await settle();
+		// The row on screen hands the settled ownership back as the control's prop; a fresh mount stands in for that.
+		unmount(component!); host!.remove();
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(DocOwnerControl, { target: host, props: { artifactId: 'doc', ownership: shown, onChange } });
+		await settle();
+		item('owner').click(); await settle();
+		expect(options()).toEqual(['You']);
+	});
+	it('keeps the list it has when a refusal carries no ownership', async () => {
+		changed.mockRejectedValue(new OwnershipChangeError(400, 'Pick a person or an agent.'));
+		const onChange = vi.fn();
+		await render(ownership(), onChange);
+		item('owner').click(); await settle();
+		document.body.querySelector<HTMLElement>('[role="option"][aria-label="You"]')!.click(); await settle();
+		expect(onChange).not.toHaveBeenCalled();
 	});
 	it('tells agents with the same name apart by what each is responsible for', async () => {
 		await render(ownership({ choices: [agent('a1', 'Planner', 'ready', 'Release planning'), agent('a2', 'Planner', 'paused', 'Research')] }));

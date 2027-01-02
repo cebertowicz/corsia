@@ -28,7 +28,7 @@ def test_managed_launch_preserves_saved_host_and_registers_client(tmp_path, monk
     monkeypatch.setattr(sup.process, "managed_omlx_executable", lambda: "/fake/omlx")
     seen = {}
 
-    def spawn(argv, _path):
+    def spawn(argv, _path, _key):
         seen["argv"] = argv
         return SimpleNamespace(pid=12345)
 
@@ -74,7 +74,7 @@ def test_recovery_and_return_to_private_use_latest_saved_host(tmp_path, monkeypa
     monkeypatch.setattr(sup.process, "managed_omlx_install_error", lambda: None)
     monkeypatch.setattr(sup.process, "managed_omlx_executable", lambda: "/fake/omlx")
     hosts = []
-    monkeypatch.setattr(sup, "_spawn_process", lambda argv, _: hosts.append(argv[argv.index("--host") + 1]) or SimpleNamespace(pid=12345))
+    monkeypatch.setattr(sup, "_spawn_process", lambda argv, *_: hosts.append(argv[argv.index("--host") + 1]) or SimpleNamespace(pid=12345))
 
     async def healthy(*_args, **_kwargs):
         return "healthy"
@@ -168,7 +168,7 @@ def test_ipv6_readiness_uses_valid_http_authority(monkeypatch, preload):
 
 @pytest.mark.parametrize("success", [True, False])
 def test_probe_started_before_replacement_cannot_overwrite_new_state(monkeypatch, success):
-    from llm import network_discovery, network_endpoints
+    from llm import managed_sweep, network_discovery, network_endpoints
     from llm.providers import omlx_public_probe, omlx_supervisor_endpoints
 
     sid = network_discovery.upsert_server("omlx", "host-probe-race", "Managed", "127.0.0.1", 9876, "online")
@@ -177,13 +177,13 @@ def test_probe_started_before_replacement_cannot_overwrite_new_state(monkeypatch
     async def probe(_client, _sid, host, _port):
         entered.set()
         await release.wait()
-        return (host, 1, {"loaded_models": []}) if success else None
+        return ((host, 1, {"loaded_models": []}) if success else None), None
 
     async def observe(*_args, **_kwargs):
         pass
 
-    monkeypatch.setattr(omlx_public_probe, "probe_registered_status", probe)
-    monkeypatch.setattr(network_discovery, "record_reachable", observe)
+    monkeypatch.setattr(omlx_public_probe, "probe_registered_with_cause", probe)
+    monkeypatch.setattr(managed_sweep, "record_reachable", observe)
 
 
     async def race():

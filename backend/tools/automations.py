@@ -12,6 +12,7 @@ from automation import schedules, script_schedules
 from infra.database import get_db
 from infra.db_async import run_in_db
 from tools.base import Tool
+from tools.delegation import read_context
 
 
 def _require_context(kwargs: dict[str, Any]):
@@ -47,6 +48,24 @@ _SERIES_ITEM = _schema(
     },
     ["key"],
 )
+
+_SAVED_ITEMS = {
+    "type": "array",
+    "description": (
+        "script kind, with authenticated=true: the saved items the script uses. "
+        "{\"name\": <Settings › Credentials item>, \"place\": <host>}: CORSIA sends it, only to "
+        "https://<host>; {\"name\": <Settings › Credentials item>, \"given\": true}: the script reads it with "
+        "corsia item; {\"login\": <saved login id>}: its password, sent only to the login's "
+        "own site. Changing the list means registering the script again."
+    ),
+    "items": _schema(
+        {
+            "name": {"type": "string"}, "login": {"type": "string"},
+            "place": {"type": "string"}, "given": {"type": "boolean"},
+        },
+        [],
+    ),
+}
 
 
 def _check_workflow(thread_id: str, project_id: str | None, workflow: Any) -> None:
@@ -97,6 +116,9 @@ def _script_schedule(thread_id: str, scope_id: str, params: dict, project_id: st
     if params.get("workflow") is not None:
         _check_workflow(thread_id, project_id, params["workflow"])
     if reviewed is None:
+        from automation.script_items import declared
+
+        declared(thread_id, params.get("saved_items"), authenticated=False)  # refused: needs authenticated=true
         path, sha256 = script_schedules.pin_script(str(params["script_path"]), workspace=WORKSPACE)
         authentication = None
     else:
@@ -113,6 +135,7 @@ def _script_schedule(thread_id: str, scope_id: str, params: dict, project_id: st
         ),
         workflow=params.get("workflow"),
         authentication=authentication,
+        settle_name=params.get("settle_name"),
         now=datetime.now(timezone.utc).isoformat(),
         db=None,
     )
@@ -124,6 +147,8 @@ def _operate(thread_id, actor_row, operation: str, params: dict, reviewed=None):
         scope_id = actor_row["project_id"] or "__workspace__"
         if params.get("kind") == script_schedules.SCRIPT_KIND:
             return _script_schedule(thread_id, scope_id, params, actor_row["project_id"], reviewed)
+        if params.get("settle_name") is not None:
+            raise ValueError("settle_name is only for script schedules")
         for name in ("spec", "max_runs"):
             if params.get(name) is None:
                 raise ValueError(f"{name} is required for a clock or cadence schedule")
@@ -165,7 +190,7 @@ def _operate(thread_id, actor_row, operation: str, params: dict, reviewed=None):
 
 
 async def _execute(kwargs: dict[str, Any], operation: str) -> str:
-    context = _require_context(kwargs)
+    context = await read_context(kwargs, _require_context)
     if isinstance(context, str):
         return context
     thread_id, actor_row = context
@@ -177,6 +202,15 @@ async def _execute(kwargs: dict[str, Any], operation: str) -> str:
     try:
         reviewed = None
         if operation == "schedule" and params.get("kind") == "script" and params.get("authenticated"):
+            if params.get("settle_name") is not None:
+                from automation.public import coordinator_scope
+                from infra.conductor import get_scope_coordinator
+
+                coordinator = await run_in_db(partial(
+                    get_scope_coordinator, coordinator_scope(actor_row["project_id"]),
+                ))
+                if coordinator != thread_id:
+                    raise ValueError("Ask the scope coordinator to register the script with this settle name.")
             from automation.script_access import review_script
             reviewed = await review_script(thread_id, params)
         result = await run_in_db(
@@ -231,7 +265,12 @@ class AutomationScheduleTool(Tool):
             "For authenticated commands set authenticated=true, purpose, and user_request quoting "
             "the person's request. Once approved, scripts run corsia tool <name> '<json>' as their "
             "agent; tools needing a live conversation, such as shell and sends, are refused. "
-            "corsia github <gh args> runs as the agents' GitHub account."
+            "corsia github <gh args> runs as the agents' GitHub account. "
+            "A script that uses a saved item or saved login lists it in saved_items; the person always "
+            "approves it. corsia send <METHOD> <https-url> [-H 'Name: value']... [--data <text>|@file|-] "
+            "sends a request with {{corsia-item:<name>}} or {{corsia-login:<id>}} in a header or a JSON "
+            "body, and CORSIA puts the value in, only for that item's place. corsia item <name> prints "
+            "an item given to the script."
         )
 
     @property
@@ -274,8 +313,8 @@ class AutomationScheduleTool(Tool):
                 "cadence_seconds": {
                     "type": "integer",
                     "minimum": script_schedules.MIN_CADENCE_SECONDS,
-                    "maximum": schedules.MAX_CADENCE_SECONDS,
-                    "description": "script kind: seconds between runs, at least 300; leave it "
+                    "description": f"script kind: seconds between runs, at least "
+                                   f"{script_schedules.MIN_CADENCE_SECONDS}; leave it "
                                    "out for a script only event_rules run_script rules start.",
                 },
                 "series": {
@@ -288,6 +327,10 @@ class AutomationScheduleTool(Tool):
                     ),
                     "items": _SERIES_ITEM,
                 },
+                "settle_name": {
+                    "type": "string",
+                    "description": "Script kind: a scope coordinator can name a script for step settlement.",
+                },
                 "workflow": {
                     "type": "string",
                     "description": (
@@ -298,6 +341,7 @@ class AutomationScheduleTool(Tool):
                         "Leave it out for agent-level measures."
                     ),
                 },
+                "saved_items": _SAVED_ITEMS,
                 "timeout_seconds": {
                     "type": "integer",
                     "minimum": 1,

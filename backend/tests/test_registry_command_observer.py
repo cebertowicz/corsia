@@ -9,7 +9,7 @@ import pytest
 from infra.database import get_db
 from registry.observer import observe_record
 from registry.service import register_observed_artifact
-from tests.registry_helpers import artifact_rows_for_thread, make_session
+from tests.registry_helpers import artifact_rows_for_thread, make_thread
 
 
 _URL = "https://github.com/owner/repo/pull/42"
@@ -109,7 +109,7 @@ async def test_pr_create_observation_is_cross_harness(
     tool_name,
 ):
     db = get_db()
-    thread_id = make_session(db, prefix="command-observer")
+    thread_id = make_thread(db, prefix="command-observer")
     tool_call_id = f"create-{tool_name}"
     _insert_call(
         db,
@@ -162,8 +162,8 @@ def test_observed_registration_rejects_invalid_caller_thread(isolated_db):
 
 def test_observed_registration_rejects_orphaned_owner_thread(isolated_db):
     db = get_db()
-    owner_id = make_session(db, prefix="command-orphan-owner")
-    caller_id = make_session(db, prefix="command-orphan-caller")
+    owner_id = make_thread(db, prefix="command-orphan-owner")
+    caller_id = make_thread(db, prefix="command-orphan-caller")
     registered = register_observed_artifact(
         owner_id,
         integration="github",
@@ -194,7 +194,7 @@ def test_persisted_observation_is_quiet_after_immediate_registration(isolated_db
     from registry.service import register_observed_artifact
 
     db = get_db()
-    thread_id = make_session(db, prefix="command-dedup")
+    thread_id = make_thread(db, prefix="command-dedup")
     tool_call_id = "dedup-create"
     _insert_call(
         db,
@@ -352,7 +352,7 @@ async def test_each_durable_result_seam_keeps_the_shell_registration_single(
     from tests.event_routing_helpers import pr_payload, route
 
     db = get_db()
-    thread_id = make_session(db, prefix=f"command-{harness}-durable")
+    thread_id = make_thread(db, prefix=f"command-{harness}-durable")
 
     from tests.test_shell_pr_registration import _direct_shell_context, _stub_process
     from tools.shell import BashTool
@@ -389,7 +389,7 @@ async def test_observed_pr_routes_later_webhook_to_creator_thread(isolated_db, m
     from tests.event_routing_helpers import pr_payload, route
 
     db = get_db()
-    thread_id = make_session(db, prefix="command-route")
+    thread_id = make_thread(db, prefix="command-route")
     tool_call_id = "route-create"
     _insert_call(
         db,

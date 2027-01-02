@@ -2,7 +2,7 @@
 
 ``mode='full'`` never carries node bodies (``plan_read(node_id=...)`` does), is
 cut into byte-capped pages in depth-first order with a keyset cursor, and ``known_revision`` turns an unchanged read into a one-line reply.
-Reuses ``test_current_plan_delivery``'s ``db`` fixture and session/proxy helpers
+Reuses ``test_current_plan_delivery``'s ``db`` fixture and thread/proxy helpers
 rather than duplicating them.
 """
 
@@ -16,7 +16,7 @@ from plans import current, node_order, service, status_cursor
 from plans.boundary import PlanActor, ensure_current_plan, read_current_plan
 from plans.close_next_bounds import json_bytes
 from plans.current import read_current_status
-from tests.test_current_plan_delivery import _DbProxy, _session, db  # noqa: F401
+from tests.test_current_plan_delivery import _DbProxy, _insert_thread, db  # noqa: F401
 
 ACTOR = PlanActor("owner", "user-1", None)
 DESCRIPTION = "Context for this step: scope, surfaces, and constraints. " * 11
@@ -30,7 +30,7 @@ IDENTITY_FIELDS = (
 
 def _large_plan(db, *, phases: int = 6, tasks: int = 9):
     """A plan shaped like the largest production plan: phases of body-heavy tasks."""
-    _session(db, "owner")
+    _insert_thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     for p in range(phases):
         phase = service.add_node(
@@ -59,7 +59,7 @@ def _pages(read) -> list[dict]:
 
 
 def test_full_read_omits_bodies_and_keeps_identity_hierarchy_ownership(db):
-    _session(db, "owner")
+    _insert_thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     node = service.add_node(
         plan.id, kind="task", title="Body-bearing node",
@@ -144,7 +144,7 @@ def test_a_status_forged_or_foreign_cursor_is_refused_by_the_full_read(db):
 
 
 def test_a_full_read_of_an_empty_or_missing_plan(db):
-    _session(db, "owner")
+    _insert_thread(db, "owner")
 
     assert read_current_plan(actor=ACTOR, db=db) is None
     ensured = ensure_current_plan(actor=ACTOR, db=db)

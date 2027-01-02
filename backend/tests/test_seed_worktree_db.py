@@ -40,10 +40,10 @@ _SEED_OWNER = "seed-owner"
 
 def _init_schema_db(db_path: Path, *, with_account: bool = True) -> None:
     """Create the current schema, with the account a sanctioned caller provisions."""
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
+    new_database(db_path)
     db = sqlite3.connect(db_path)
-    db.executescript(SCHEMA_SQL)
     if with_account:
         db.execute(
             "INSERT INTO users (id, password_hash, created_at, password_changed_at)"
@@ -67,14 +67,6 @@ def _load_script(run_name: str = "seed_worktree_db_test"):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.__dict__
-
-
-class _EPERMPath(type(Path())):
-    """A Path whose ``exists()`` raises PermissionError, simulating a sandbox
-    denying even a stat of the real home directory."""
-
-    def exists(self, *args, **kwargs):
-        raise PermissionError(1, "Operation not permitted", str(self))
 
 
 # --- Zero production-state dependency ---------------------------------------
@@ -112,7 +104,7 @@ def test_seed_worktree_db_runs_with_no_home_bootstrap_at_all(tmp_path, monkeypat
 
 
 def test_seed_worktree_db_refuses_sandboxed_denial_without_confirmation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, denied_bootstrap
 ):
     """A sandbox-denied bootstrap stat (the exact #852 PermissionError) must
     not be silently treated as safe — it must fail loud without an explicit
@@ -132,18 +124,14 @@ def test_seed_worktree_db_refuses_sandboxed_denial_without_confirmation(
     )
 
     script = _load_script()
-    # runpy returns a plain dict of module globals — mutate the entry
-    # directly to simulate the sandbox denying even a stat of the real path.
-    script["_HOME_BOOTSTRAP_PATH"] = _EPERMPath(
-        str(tmp_path / "nonexistent-home" / ".corsia" / "config.json")
-    )
+    script["_HOME_BOOTSTRAP_PATH"] = denied_bootstrap
 
     with pytest.raises(SystemExit, match="cannot verify"):
         script["main"]()
 
 
 def test_seed_worktree_db_proceeds_on_sandboxed_denial_with_confirmation(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, denied_bootstrap
 ):
     """The trusted-caller escape hatch: with an explicit confirmation, a
     sandbox-denied bootstrap stat no longer blocks seeding."""
@@ -162,9 +150,7 @@ def test_seed_worktree_db_proceeds_on_sandboxed_denial_with_confirmation(
     )
 
     script = _load_script()
-    script["_HOME_BOOTSTRAP_PATH"] = _EPERMPath(
-        str(tmp_path / "nonexistent-home" / ".corsia" / "config.json")
-    )
+    script["_HOME_BOOTSTRAP_PATH"] = denied_bootstrap
 
     script["main"]()
 
@@ -476,7 +462,7 @@ def test_seed_worktree_db_never_invents_missing_context_window(tmp_path, monkeyp
 
 def test_seed_worktree_db_end_to_end_synthetic_run(tmp_path, monkeypatch):
     """Full main() pass: settings, oMLX model, reviewer model, and the
-    smoke project/session, with zero home-bootstrap dependency."""
+    smoke project/thread, with zero home-bootstrap dependency."""
     home = tmp_path / "home"
     target_state = tmp_path / "target-state"
     target_workspace = tmp_path / "target-workspace"
@@ -509,7 +495,7 @@ def test_seed_worktree_db_end_to_end_synthetic_run(tmp_path, monkeypatch):
     project = conn.execute(
         "SELECT * FROM projects WHERE name='Test Project'"
     ).fetchone()
-    session = conn.execute(
+    thread = conn.execute(
         "SELECT * FROM threads WHERE title='Smoke Test'"
     ).fetchone()
     conn.close()
@@ -518,8 +504,8 @@ def test_seed_worktree_db_end_to_end_synthetic_run(tmp_path, monkeypatch):
     assert model is not None
     assert model["available"] == 1
     assert project is not None
-    assert session is not None
-    assert session["user_id"] == _SEED_OWNER
+    assert thread is not None
+    assert thread["user_id"] == _SEED_OWNER
 
 
 def test_seed_worktree_db_refuses_without_an_account(tmp_path, monkeypatch):
@@ -609,7 +595,7 @@ def test_seed_worktree_db_measurement_fixture_reaches_the_attention_estimate(tmp
     """The fixture gives settled weeks recorded presence, so the proxy Attention
     series serves values, and the thin week stays withheld."""
     from api.measurement import _row
-    from api.measurement_presence import first_presence_period
+    from api.measurement_presence import presence_coverage
     from api.measurement_queries import prepare_outcome_periods as _prepare_outcome_periods, query_family as _query_family
 
     db_path = _seed_with_measurement_fixture(tmp_path, monkeypatch, enabled=True)
@@ -619,11 +605,11 @@ def test_seed_worktree_db_measurement_fixture_reaches_the_attention_estimate(tmp
               "grain": _seed_grain()}
     _prepare_outcome_periods(conn, params)
     active = {r["period"]: r for r in _query_family(conn, "active", params)}
-    first_presence = first_presence_period(conn, _SEED_OWNER, params["grain"])
+    first_presence = presence_coverage(conn, _SEED_OWNER, params["grain"].zone).start_period(params["grain"])
     conn.close()
 
     rows = {period: _row("active_hours_per_outcome", period, active.get(period), False,
-                         grain=params["grain"], first_presence_period=first_presence)
+                         first_presence_period=first_presence)
             for period in ("2026-09-07", "2026-09-14", "2026-09-21")}
     assert rows["2026-09-07"]["value"] is None
     # The fixture records 60 and 120 minutes of presence, divided by that week's accepted outcomes.

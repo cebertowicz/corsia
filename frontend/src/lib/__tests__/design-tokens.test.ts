@@ -22,6 +22,8 @@ const RUNTIME_PROVIDED = new Set([
 	'--chat-attention-occupied-height',
 	'--floater-bottom-pad',
 	'--input-bar-height',
+	// DocViewerStatus.svelte writes the Details panel's horizontal correction.
+	'--panel-shift',
 	// BrowserLeaf assigns the shared session owner's colour with Svelte `style:--presence-color`.
 	'--presence-color',
 	// PaneShell writes it on the canvas: the pane's width while it overlays the canvas, else 0.
@@ -29,6 +31,8 @@ const RUNTIME_PROVIDED = new Set([
 	// ReviewBar measures it (its bindable `capsuleClearance`) and the image viewer writes it with `style:--x`: the room
 	// its canvas leaves for the phone review capsule.
 	'--capsule-clearance',
+	// ArtifactTabStrip's `style:--tab-floor` on .strip: the narrowest a tab may shrink to.
+	'--tab-floor',
 	// Set per-instance via Svelte `style:--x` or a parent inline style.
 	'--drawer-drag-y',
 	// AdaptiveDrawer's `within` sheet: the measured document column, written with `style:--drawer-*`.
@@ -37,6 +41,8 @@ const RUNTIME_PROVIDED = new Set([
 	'--drawer-bottom',
 	'--drawer-left',
 	'--drawer-h',
+	// documentHalfSheetRoom measures extra space and writes it on the drawer panel.
+	'--drawer-half-extra',
 	'--depth',
 	// One image comment's author colour: each tag, box, dot and card number sets `style:--region-color` from regionColor().
 	'--region-color',
@@ -51,8 +57,16 @@ const RUNTIME_PROVIDED = new Set([
 	'--artifact-header-inset',
 	// HomeShell's `style:--header-right-controls-inset` on main: the measured width of the header's right controls.
 	'--header-right-controls-inset',
-	// HomeShell's `style:--status-banners-height` on main: the height the status banners add to the column's flow.
-	'--status-banners-height',
+	// HomeShell's `style:--status-notices-height` on the app content: the status-notice strip's height under the header.
+	'--status-notices-height',
+	// preserveNoticeScroll owns the reading inset that can remain after an automatic clear.
+	'--status-reading-height',
+	// DocViewerStatus's `style:--panel-max` on the Details panel: the height left below its top edge.
+	'--panel-max',
+	// DocTouchCommentBar measures its own height and writes it on the document column, so the end room can clear the bar.
+	'--document-comment-room',
+	// browserPaneTouch writes it on the pane's page: how far the page is raised so a tapped field clears the phone keyboard.
+	'--pane-lift',
 ]);
 
 /**
@@ -63,12 +77,11 @@ const RUNTIME_PROVIDED = new Set([
  * This list may only shrink. A new entry means a new silently-dropped
  * declaration and should be fixed instead of appended.
  */
-const KNOWN_UNRESOLVED_BASELINE_COUNT = 5;
+const KNOWN_UNRESOLVED_BASELINE_COUNT = 4;
 const KNOWN_UNRESOLVED = new Set([
 	'lib/components/ThreadAgentPanel.svelte:360 → var(--text-quaternary)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:138 → var(--surface-2)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:144 → var(--link)',
-	'lib/components/v7/OmlxServerInfoPanel.svelte:151 → var(--err)',
 	'lib/components/v7/OmlxServerInfoPanel.svelte:191 → var(--surface-2)',
 ]);
 

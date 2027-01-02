@@ -14,7 +14,7 @@ from core.turn_core import BOOT_EPOCH, TurnIdentity
 from infra.failure_reference import REFERENCE
 from infra.database import get_db
 from plans import admission as plan_admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _bind_active_turn(live, thread_id: str, *, db=None, metadata=None) -> None:
@@ -68,10 +68,12 @@ def test_codex_terminal_calls_the_shared_hook_unless_interrupted(
     parent (F1), matching the Claude Code seam. Only an interrupt skips it."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
-    thread_id = mk_session(f"codex-plan-{expected_calls}-{event['kind']}")
-    live = codex_runtime._LiveCodex(
+    thread_id = mk_thread(f"codex-plan-{expected_calls}-{event['kind']}")
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -88,7 +90,7 @@ def test_codex_terminal_calls_the_shared_hook_unless_interrupted(
         ):
             _run(
                 _deliver_codex_terminal(
-                    codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                    codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                     event,
                     live,
                 )
@@ -121,10 +123,12 @@ def test_codex_turn_failed_carries_the_error_text_to_plan_liveness(isolated_db):
     """
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
-    thread_id = mk_session("codex-plan-auth-error")
-    live = codex_runtime._LiveCodex(
+    thread_id = mk_thread("codex-plan-auth-error")
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -138,7 +142,7 @@ def test_codex_turn_failed_carries_the_error_text_to_plan_liveness(isolated_db):
     ):
         _run(
             _deliver_codex_terminal(
-                codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                 {
                     "kind": "turn_failed",
                     "cause": "auth_failed",
@@ -164,10 +168,12 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
     """A plan-side failure must never hide the user-visible failure marker."""
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime, codex_runtime_events
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
-    thread_id = mk_session(f"codex-plan-order-{event['kind']}")
-    live = codex_runtime._LiveCodex(
+    thread_id = mk_thread(f"codex-plan-order-{event['kind']}")
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -183,13 +189,15 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
 
     sink = logger.add(caplog.handler, level="INFO", format="{message}")
     try:
+        # The unanswered-input retry is covered separately; keep its detached
+        # successor from producing another Turn's error while inspecting this one.
         with patch.object(codex_runtime_events, "record_terminal_marker", marker), patch(
             "automation.plan_liveness_terminal.on_thread_turn_complete",
             MagicMock(side_effect=lambda *a, **k: order.append("plan")),
-        ):
+        ), patch("automation.turn_end_effects.queue_unanswered_input_wake"):
             _run(
                 _deliver_codex_terminal(
-                    codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                    codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                     event,
                     live,
                 )
@@ -222,10 +230,12 @@ def test_codex_error_marker_is_recorded_before_plan_liveness(isolated_db, event,
 def test_codex_terminal_surfaces_plan_completion_failure(isolated_db):
     from codex_runtime_fixtures import _reset_runtime, _run
     from subagents import codex_runtime
+    from subagents import codex_runtime_state
+    from subagents import codex_turn_spawn
 
     _reset_runtime()
-    thread_id = mk_session("codex-plan-write-failure")
-    live = codex_runtime._LiveCodex(
+    thread_id = mk_thread("codex-plan-write-failure")
+    live = codex_runtime_state._LiveCodex(
         codex_thread_id="codex-thread",
         session=None,
         parent_thread_id=None,
@@ -239,7 +249,7 @@ def test_codex_terminal_surfaces_plan_completion_failure(isolated_db):
     ), pytest.raises(RuntimeError, match="plan write failed"):
         _run(
             _deliver_codex_terminal(
-                codex_runtime._make_on_event(live, thread_id, MagicMock()),
+                codex_turn_spawn._make_on_event(live, thread_id, MagicMock()),
                 {"kind": "result", "is_error": False},
                 live,
             )
@@ -266,7 +276,7 @@ async def test_cc_terminal_calls_the_shared_hook_unless_the_parent_interrupted(
     from subagents.cc_runtime_events import _make_on_event
     from subagents.cc_runtime_state import _Live
 
-    thread_id = mk_session(
+    thread_id = mk_thread(
         f"cc-plan-{expected_calls}-{int(interrupt_requested)}-{event.get('is_error')}"
     )
     live = _Live(session=None, parent_thread_id=None, name="cc")
@@ -295,7 +305,7 @@ async def test_cc_error_result_carries_the_error_text_to_plan_liveness(isolated_
     from subagents.cc_runtime_events import _make_on_event
     from subagents.cc_runtime_state import _Live
 
-    thread_id = mk_session("cc-plan-auth-error")
+    thread_id = mk_thread("cc-plan-auth-error")
     live = _Live(session=None, parent_thread_id=None, name="cc")
     live.turn_active = True
     live.interrupt_requested = False
@@ -326,7 +336,7 @@ async def test_cc_terminal_surfaces_plan_completion_failure(isolated_db):
     from subagents.cc_runtime_events import _make_on_event
     from subagents.cc_runtime_state import _Live
 
-    thread_id = mk_session("cc-plan-write-failure")
+    thread_id = mk_thread("cc-plan-write-failure")
     live = _Live(session=None, parent_thread_id=None, name="cc")
     live.turn_active = True
     completion = MagicMock(side_effect=RuntimeError("plan write failed"))
@@ -345,23 +355,24 @@ async def test_cc_terminal_surfaces_plan_completion_failure(isolated_db):
 
 
 @pytest.mark.parametrize(
-    ("step_type", "payload", "expected_calls"),
+    ("step_type", "payload", "expected_calls", "liveness_call"),
     [
-        ("turn_complete", {}, 1),
-        ("error", {"message": "failed"}, 1),
-        ("turn_cancelled", {"_replacement_requested": True}, 0),
+        ("turn_complete", {}, 1, "on_turn_complete"),
+        # A plain error ends the thread's retries: its wake is cancelled, not re-armed.
+        ("error", {"message": "failed"}, 1, "cancel_plan_wake"),
+        ("turn_cancelled", {"_replacement_requested": True}, 0, "on_turn_complete"),
     ],
 )
 @pytest.mark.asyncio
 async def test_native_terminal_calls_the_shared_hook_unless_cancelled(
-    isolated_db, monkeypatch, step_type, payload, expected_calls, caplog,
+    isolated_db, monkeypatch, step_type, payload, expected_calls, liveness_call, caplog,
 ):
     """F1: a native/local Turn that errors still reaches plan liveness, via
     ``_handle_error``'s own call rather than the turn-complete handler's --
     only a cancelled Turn (never an error) stays silent."""
     from core import step_handler as step_module
 
-    thread_id = mk_session(f"native-plan-{step_type}")
+    thread_id = mk_thread(f"native-plan-{step_type}")
     handler = step_module.StepHandler(
         thread_id,
         {"model": "test/model", "model_name": "Test"},
@@ -377,7 +388,7 @@ async def test_native_terminal_calls_the_shared_hook_unless_cancelled(
     completion = MagicMock()
     sink = logger.add(caplog.handler, level="INFO", format="{message}")
     try:
-        with patch("automation.plan_liveness.on_turn_complete", completion):
+        with patch(f"automation.plan_liveness.{liveness_call}", completion):
             await handler.handle(step_type, payload)
     finally:
         logger.remove(sink)
@@ -403,7 +414,7 @@ async def test_native_llm_error_frame_matches_history_projection(isolated_db, mo
     from api.thread_paging import finish_display
     from core import step_handler as step_module
 
-    thread_id = mk_session("native-error-reference-parity")
+    thread_id = mk_thread("native-error-reference-parity")
     emit = AsyncMock()
     handler = step_module.StepHandler(
         thread_id,
@@ -451,7 +462,7 @@ async def test_native_error_carries_the_error_text_to_plan_liveness(
     from automation import plan_liveness
     from core import step_handler as step_module
 
-    thread_id = mk_session("native-plan-auth-error")
+    thread_id = mk_thread("native-plan-auth-error")
     handler = step_module.StepHandler(
         thread_id,
         {"model": "test/model", "model_name": "Test"},
@@ -476,7 +487,7 @@ async def test_native_error_carries_the_error_text_to_plan_liveness(
 def test_shared_completion_arms_structured_actionable_plan(isolated_db):
     from automation import plan_liveness
 
-    thread_id = mk_session("shared-plan-completion")
+    thread_id = mk_thread("shared-plan-completion")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = service.add_node(

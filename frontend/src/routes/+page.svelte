@@ -1,5 +1,7 @@
 <script lang="ts">
+	import type { LightboxFile } from '$lib/lightbox';
 	import { onMount, tick } from 'svelte';
+	import { watchActivityOpenRequests } from '$lib/stores/activityOpen';
 	import { get } from 'svelte/store';
 	import { token, user, isAuthenticated } from '$lib/stores/auth';
 	import { threads, coordinationThreads, activeThreadId, activeThread, draftAccountId, messages, reasoningEffort, clearThreadBuffers, saveThreadProject, adoptCreatedThread } from '$lib/stores/threads';
@@ -41,7 +43,7 @@
 	import { clearDocPickerTarget, docPickerTarget } from '$lib/stores/docPickerTarget';
 	import { showArtifactThreadRequest } from '$lib/openArtifactInThread';
 	import { canvasCompact, artifactTabSheetOpen } from '$lib/stores/artifactCanvas';
-	import { threadWorkspaces, emptyWorkspace, getActiveTab, hasChangedTab, setActiveSurface } from '$lib/stores/artifactWorkspace';
+	import { threadWorkspaces, shownWorkspace, getActiveTab, hasChangedTab, setActiveSurface } from '$lib/stores/artifactWorkspace';
 	import { checkThreadRevisions, startDocumentRealtime } from '$lib/documentRealtime';
 	import { returnToPlanNode } from '$lib/planLeafReturn';
 	import { getTurnState, resetTurnState, restoreTurnState } from '$lib/ws/turnState';
@@ -62,6 +64,7 @@
 		lastEmittedView = next;
 	});
 
+	$effect(() => watchActivityOpenRequests(openActivity));
 	$effect(() => { recordSettingsHomeThread(activeView, get(activeThreadId)); }); // every route out of Settings clears the thread it opened over
 	let lastSettingsOpenRequest = 0;
 	$effect(() => {
@@ -72,8 +75,7 @@
 	});
 
 	let isDraggingOver = $state(false);
-	let lightboxUrl = $state('');
-	let lightboxOpen = $state(false);
+	let lightbox = $state<LightboxFile | null>(null);
 
 	let systemStatus = $state<{ memory?: any; cpu?: any; llama_server?: any }>({});
 	let deleteConfirmId = $state<string | null>(null);
@@ -120,9 +122,7 @@
 		resetSurface('activity');
 	}
 
-	function openActivity() {
-		resetSurface('activity');
-	}
+	function openActivity() { resetSurface('activity'); }
 
 	async function goConductor(isActive: () => boolean = () => true, scope: UiScope | null = $uiScope): Promise<boolean> {
 		sidebarOpen = false;
@@ -138,7 +138,7 @@
 		// A user with no conductor has nothing to land on, so the chat surface stays.
 		if (conductorLookup.kind === 'absent') { resetSurface('chat'); return true; }
 		// Unresolved lookup: keep the surface, leave the rail retryable.
-		toasts.show(`Couldn't load ${scope ? 'the conductor' : 'the CORSIA agent'} — try again`, 'error');
+		toasts.show(`Couldn’t load ${scope ? 'the conductor' : 'the CORSIA agent'} — try again`, 'error');
 		return false;
 	}
 
@@ -188,7 +188,7 @@
 				if (moved) await enterThreadScope(moved);
 			}
 		} catch {
-			toasts.show("Couldn't move the conversation — try again", 'error');
+			toasts.show("Couldn’t move the conversation — try again", 'error');
 		}
 	}
 
@@ -209,9 +209,8 @@
 		loadSettings();
 	}
 
-	function openLightbox(url: string) {
-		lightboxUrl = url;
-		lightboxOpen = true;
+	function openLightbox(file: LightboxFile) {
+		lightbox = file;
 		emitProductEvent('ui', 'modal_opened', { modal_name: 'lightbox' });
 	}
 
@@ -243,9 +242,7 @@
 		activeView = 'activity';
 	}
 
-	const activeWorkspace = $derived(
-		$activeThreadId ? ($threadWorkspaces[$activeThreadId] ?? emptyWorkspace()) : emptyWorkspace()
-	);
+	const activeWorkspace = $derived(shownWorkspace($threadWorkspaces, $activeThreadId));
 
 	$effect(() => {
 		const tab = $canvasCompact ? getActiveTab(activeWorkspace) : null;
@@ -449,14 +446,14 @@
 <CorsiaMessageRequestHandler {goConductor} chatPanel={chatPanelRef} />
 <FirstRunHandoff
 	authenticated={$isAuthenticated} token={$token} scope={$uiScope} {selectionIntent} {setupFinishedHandoff} {setupFinishedIntent}
-	chatPanelReady={!!chatPanelRef} activeThread={$activeThreadId} {activeView} {selectThread} bind:conductorLookup
+	chatPanelReady={!!chatPanelRef} hasUnsentDraft={() => chatPanelRef?.hasUnsentDraft() ?? false} activeThread={$activeThreadId} {activeView} {selectThread} bind:conductorLookup
 />
 
 <HomePageView
 	isAuthenticated={$isAuthenticated} {activeView} bind:sidebarOpen bind:chatPanelRef
 	{conductorThreadId} {conductorKnownAbsent} {systemStatus} {isDraggingOver} {paneConfig}
 	onSetupFinished={() => { setupFinishedIntent = selectionIntent; setupFinishedHandoff++; }}
-	bind:lightboxUrl bind:lightboxOpen
+	bind:lightbox
 	{deleteConfirmId}
 	onNewChat={focusEmptyChat} onActivity={openActivity} onConductor={goConductor} onDocuments={goDocuments}
 	onAttachProject={attachThreadToProject} onSelectThread={(id) => selectThread(id, 'sidebar')}

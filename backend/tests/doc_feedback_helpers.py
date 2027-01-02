@@ -2,14 +2,35 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 
-from doceditor import comments, feedback_batches
+from doceditor import comment_notifications, comments, feedback_batches
 from infra.database import write_transaction
 from plans import service
 from registry import models as registry_models
 
 MODEL = "openai/test-checkpoint"
+
+log = logging.getLogger(__name__)
+
+
+def deliver_person_comment(db, batch_ids: list[str], artifact_id: str) -> list[str]:
+    """Deliver a person's just-saved comment now, each batch in its own write.
+
+    The comment is already committed. A batch that fails here stays open with its
+    deadline a few seconds out, so the continuation loop retries it. The comment
+    itself was announced at commit; the frame sent here, whatever the outcome,
+    carries its delivery state.
+    """
+    woken: list[str] = []
+    for batch_id in batch_ids:
+        try:
+            woken.extend(feedback_batches.close_batch(db, batch_id, "send")[1])
+        except Exception:
+            log.exception("immediate delivery of document feedback batch %s failed; it stays open to retry", batch_id)
+    comment_notifications.publish_due_user_feedback([artifact_id])
+    return woken
 
 
 def seed_thread(db, thread_id: str, *, title: str | None = None, model: str | None = MODEL) -> str:
@@ -58,12 +79,13 @@ def add_comment(
     submit: bool = False,
     client_id: str | None = None,
     delivery_policy: str = feedback_batches.IMMEDIATE,
+    body: str = "Please check this point.",
 ) -> tuple[dict, dict]:
     """Create and batch one comment in one transaction."""
     with write_transaction(db, scope="test_add_feedback_comment") as connection:
         row, created = comments.create_with_status(
             artifact_id,
-            body="Please check this point.",
+            body=body,
             author=author,
             author_kind=author_kind,
             author_thread_id=author_id if author_kind == "agent" else None,
@@ -119,5 +141,5 @@ def add_person_comment(db, artifact_id: str, *, client_id: str | None = None) ->
         db, artifact_id, author_kind="user", author_id=None, author="Steve", client_id=client_id,
     )
     if feedback["batch_ids"]:
-        feedback["woken"].extend(feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id))
+        feedback["woken"].extend(deliver_person_comment(db, feedback["batch_ids"], artifact_id))
     return row, feedback

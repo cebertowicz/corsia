@@ -22,6 +22,7 @@ SECTIONS = {
     "limits": "/api/measurement/limits?grain=weeks&timezone=UTC",
     "key_figures": "/api/measurement/key-figures?grain=weeks&timezone=UTC",
     "workflows": "/api/measurement/workflows?grain=weeks&timezone=UTC",
+    "no_task_calls": "/api/measurement/no-task-calls?timezone=UTC",
     "lessons": "/api/measurement/lessons?range=26w&preview=true",
 }
 
@@ -56,6 +57,10 @@ def _seed() -> None:
             db.execute(
                 "INSERT INTO active_turns (id,thread_id,execution_epoch,model,status,started_at,ended_at,error,boot_epoch) "
                 "VALUES (?,?,0,?,'error',?,?,'usage limit','test')", (f"t-{agent}", agent, model, stamp, stamp),
+            )
+            db.execute(
+                "INSERT INTO plan_unattributed_dispatches (turn_id,thread_id,call_count,plan_state,created_at) "
+                "VALUES (?,?,2,'none',?)", (f"t-{agent}", agent, stamp),
             )
         db.commit()
     finally:
@@ -113,7 +118,7 @@ def test_the_workspace_rule_lives_once_on_the_scope():
         assert not MeasurementScope(project, agent).is_workspace
 
 
-@pytest.mark.parametrize("section", ["cost", "limits", "models", "agents", "key_figures", "workflows"])
+@pytest.mark.parametrize("section", ["cost", "limits", "models", "agents", "key_figures", "workflows", "no_task_calls"])
 def test_a_project_with_no_threads_yet_is_an_empty_scope_not_an_error(seeded, section):
     from infra.database import get_db
 
@@ -136,6 +141,8 @@ async def test_spend_summary_is_scoped_in_every_breakdown(isolated_db, monkeypat
     from api import costs
 
     _seed()
-    monkeypatch.setattr(costs, "authenticate", lambda _: USER)
+    async def _auth_stub(_):
+        return USER
+    monkeypatch.setattr(costs, "authenticate_async", _auth_stub)
     summary = await costs.cost_summary("t", project="alpha", agent="none", range="26w")
     assert "beta" not in json.dumps({key: summary[key] for key in ("by_model", "by_project", "by_source", "top_threads", "weekly", "totals")}).lower()

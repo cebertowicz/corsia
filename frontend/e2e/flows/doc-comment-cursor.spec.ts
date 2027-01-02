@@ -2,7 +2,7 @@ import path from 'node:path';
 import { closeComments, expectCommentsShown } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 
 type SeedComment = { anchor: string; body: string };
 type LineClick = {
@@ -84,7 +84,7 @@ async function openDocument(page: Page, testInfo: TestInfo, motion: Motion, name
 	await page.emulateMedia({ reducedMotion: motion.reducedMotion });
 	const request = page.request;
 	const title = `${name}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
 	const rootsResponse = await request.get(`/api/files/tree?token=${token}`);
 	expect(rootsResponse.ok()).toBeTruthy();

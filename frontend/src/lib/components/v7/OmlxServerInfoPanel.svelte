@@ -148,7 +148,7 @@
 		color: var(--text-tertiary);
 	}
 	.state.err {
-		color: var(--err, #c0392b);
+		color: var(--red-text);
 	}
 	.grp {
 		display: flex;

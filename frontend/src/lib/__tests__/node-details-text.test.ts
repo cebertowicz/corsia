@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { OperatorExecutionCause } from '$lib/api/plans';
 import {
-	costLine, nextMove, tryEnding, waitingTime, withFollowUps, workingTime,
+	costLine, nextMove, tokenLine, tryEnding, waitingTime, withFollowUps, workingTime,
 } from '$lib/components/plans/nodeDetailsText';
 import { node } from './fixtures/planTreeNode';
 
@@ -21,10 +21,12 @@ describe('node details wording', () => {
 			knownTokens: number | null,
 			tokenUnknownRows = 0,
 			failures = 0,
+			priceableFailures = failures,
 		) => ({
 			model_cost_usd: { known, unknown_rows: unknownRows },
 			tokens: { known: knownTokens, unknown_rows: tokenUnknownRows },
 			usage_recording_failures: failures,
+			priceable_recording_failures: priceableFailures,
 			execution: {
 				settled_seconds: 0, open_starts: [], unknown_turns: 0,
 				turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 },
@@ -40,12 +42,35 @@ describe('node details wording', () => {
 		expect(costLine(amount(null, 0, 0, 0, 1))).toBe('at least 0 tokens');
 	});
 
+	it('hedges dollars only when a failure could have had a price', () => {
+		// A failure on a local model (no API price) cannot change the dollars;
+		// the token line keeps the full count and still says "at least".
+		const local = {
+			model_cost_usd: { known: 1.5, unknown_rows: 0 },
+			tokens: { known: 10, unknown_rows: 0 },
+			usage_recording_failures: 1,
+			priceable_recording_failures: 0,
+			execution: {
+				settled_seconds: 0, open_starts: [], unknown_turns: 0,
+				turns: { completed: 0, error: 0, cancelled: 0, running: 0, waiting_retry: 0 },
+			},
+			waiting: { settled_seconds: 0, open_starts: [] },
+		};
+		expect(costLine(local)).toBe('$1.500 API-equivalent · at least 10 tokens');
+		expect(tokenLine(local)).toBe('at least 10');
+		// A failure whose call could have had a price still marks the dollars short.
+		const priced = { ...local, priceable_recording_failures: 1 };
+		expect(costLine(priced)).toBe('at least $1.500 API-equivalent · at least 10 tokens');
+		expect(tokenLine(priced)).toBe('at least 10');
+	});
+
 	it('keeps working and waiting time out of the cost fact', () => {
 		const turns = { completed: 1, error: 0, cancelled: 0, running: 0, waiting_retry: 0 };
 		const amount = (waiting: number) => ({
 			model_cost_usd: { known: 1.5, unknown_rows: 0 },
 			tokens: { known: 10, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			execution: { settled_seconds: 7_800, open_starts: [], unknown_turns: 0, turns },
 			waiting: { settled_seconds: waiting, open_starts: [] },
 		});
@@ -89,6 +114,7 @@ describe('node details wording', () => {
 			tokens: { known: tokens, unknown_rows: 0 },
 			model_cost_usd: { known: null, unknown_rows: 0 },
 			usage_recording_failures: 0,
+			priceable_recording_failures: 0,
 			elapsed_seconds: { settled_seconds: 0, status: 'in_progress' as const, open_starts: [] },
 			user_effort: { known_plan_actions: 0, status: 'partial' as const },
 		});

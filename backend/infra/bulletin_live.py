@@ -139,6 +139,7 @@ async def _deliver_system_change(pending: dict[str, Any] | None, conductor: str 
     delivered = await deliver_to_thread(
         conductor, "system.bulletin", "System instructions have changed.", pending,
         delivery_id=_delivery_id("system_change", [pending["id"]]), notice=bulletins.NOTICE,
+        resend_failed=True,
     )
     if not delivered:
         await run_in_db(_record_delivery_failures, [pending["id"]])
@@ -194,7 +195,7 @@ async def _deliver_withdrawals(withdrawals: list[dict[str, Any]], conductor: str
             delivered = await deliver_to_thread(
                 conductor, "system.bulletin.withdrawn", "A System bulletin was withdrawn.",
                 {"id": fields["id"]}, delivery_id=_delivery_id("withdrawn", [fields["id"]]),
-                notice=bulletins.WITHDRAWAL_NOTICE,
+                notice=bulletins.WITHDRAWAL_NOTICE, resend_failed=True,
             )
         if not delivered:
             await run_in_db(_record_delivery_failures, [fields["id"]])
@@ -338,7 +339,7 @@ async def _deliver_pending(
             delivered = await deliver_to_thread(
                 conductor, "system.bulletins", "Here are new System bulletins.", {"bulletins": chunk},
                 delivery_id=delivery_id,
-                notice=bulletins.LIVE_NOTICE,
+                notice=bulletins.LIVE_NOTICE, resend_failed=True,
             )
         if not delivered:
             await run_in_db(_record_delivery_failures, [fields["id"] for fields in chunk])

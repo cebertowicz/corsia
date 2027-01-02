@@ -46,7 +46,7 @@ You do not have to write a responsibility yourself. Open the project's conductor
 - Nothing gets authority until you approve that charter. No agent is created or enabled, and nothing is sent or spent on your behalf, before then.
 - If the charter recommends a dedicated agent, the conductor creates it after your approval. If a chat or the conductor can do the job, it says so instead.
 
-Start with one agent and watch its usage: teams use a lot of tokens ([Know before you start](install.md#know-before-you-start)).
+Watch usage as you add agents: they use a lot of tokens ([Know before you start](install.md#know-before-you-start)).
 
 ## Where to go next
 

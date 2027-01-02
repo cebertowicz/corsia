@@ -7,12 +7,13 @@ there and always empty: ``untrusted`` confinement needs at least one read path
 (``tools/delegate_task.py``), so a worker started without staging, such as the movement digest
 worker, still has one and reads nothing. Both are read paths of the worker, never its working
 directory or an ancestor of it, so a ``.claude/``, ``CLAUDE.md`` or hooks inside them are never
-loaded. The start's directory is removed when the start settles. A staging directory outside the
+loaded. A surviving worker keeps its empty start directory until permanent removal. A staging directory outside the
 staging folder refuses the start with :class:`StartRefused`, whose text the owner reads.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import shutil
 import sqlite3
@@ -23,6 +24,9 @@ from typing import Any
 #: The request facts a ``start_worker`` rule's worker reads (named in the tool's description).
 STAGING_FACT = "staging_path"
 HEAD_SHA_FACT = "head_sha"
+
+# Below SQLite's oldest default host-parameter limit (999).
+_WORKER_ID_CHUNK = 500
 
 
 class StartRefused(Exception):
@@ -49,6 +53,84 @@ def start_dir(root: Path, decision_id: int) -> Path:
 
 def remove_start_dir(root: Path, decision_id: int) -> None:
     shutil.rmtree(start_dir(root, decision_id), ignore_errors=True)
+
+
+def worker_start_records(db: sqlite3.Connection, workers: list[str]) -> list[sqlite3.Row]:
+    """Read raw parent and confinement fields in bounded batches, without resolving paths."""
+    records = []
+    for start in range(0, len(workers), _WORKER_ID_CHUNK):
+        batch = workers[start:start + _WORKER_ID_CHUNK]
+        marks = ",".join("?" for _ in batch)
+        records.extend(db.execute(
+            "SELECT child.id, parent.id, parent.project_id, child.confinement, child.confined_read_dirs "
+            f"FROM threads child JOIN threads parent ON parent.id=child.spawned_by WHERE child.id IN ({marks})",
+            batch,
+        ).fetchall())
+    return records
+
+
+def worker_start_record(db: sqlite3.Connection, worker: str):
+    """Read one worker's raw parent and confinement fields."""
+    records = worker_start_records(db, [worker])
+    return records[0] if records else None
+
+
+def worker_start_dirs_from_record(
+    db: sqlite3.Connection, row, roots: dict[tuple[str, str | None], Path | Exception] | None = None,
+) -> list[Path]:
+    """Resolve a saved worker record, reusing roots within one cleanup when supplied."""
+    from infra.thread_confinement import ConfinementRecordDamaged, parse
+    from loguru import logger
+    from subagents.cc_runtime_helpers import CCWorkingDirMissing
+
+    worker, owner, project_id, mode, raw_dirs = row
+    try:
+        dirs = parse(mode, raw_dirs) or ()
+        if not dirs:
+            return []
+        key = (owner, project_id)
+        if roots is None:
+            root = owner_root(owner, project_id, db)
+        else:
+            if key not in roots:
+                try:
+                    roots[key] = owner_root(owner, project_id, db)
+                except CCWorkingDirMissing as error:
+                    roots[key] = error
+            cached_root = roots[key]
+            if isinstance(cached_root, Exception):
+                raise cached_root
+            root = cached_root
+        folder = root / "workers"
+    except (ConfinementRecordDamaged, CCWorkingDirMissing) as error:
+        logger.warning("worker {} start directories unavailable: {}", worker, error)
+        return []
+    return matching_start_dirs(folder, dirs)
+
+
+def worker_start_dirs(db: sqlite3.Connection, worker: str) -> list[Path]:
+    """Find this child's stored start paths under its parent's workers directory."""
+    row = worker_start_record(db, worker)
+    return worker_start_dirs_from_record(db, row) if row is not None else []
+
+
+def matching_start_dirs(folder: Path, dirs: tuple[str, ...]) -> list[Path]:
+    """Select only direct decimal-named children of the owner's workers folder."""
+    return [path for raw in dirs if (path := Path(raw)).parent == folder and path.name.isdecimal()]
+
+
+def remove_empty_start_dirs(paths: list[Path]) -> None:
+    """Remove only empty start directories after their worker is permanently unavailable."""
+    from loguru import logger
+
+    for path in paths:
+        try:
+            path.rmdir()
+        except OSError as error:
+            if error.errno in (errno.ENOENT, errno.ENOTEMPTY):
+                logger.debug("worker start directory not removed: {}", error)
+            else:
+                logger.warning("worker start directory {} not removed: {}", path, error)
 
 
 def remove_staging_dir(root: Path, value: Any) -> None:

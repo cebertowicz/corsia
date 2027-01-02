@@ -235,7 +235,8 @@ async def test_capture_warns_once_with_the_diagnostic_and_keeps_the_stored_error
 @pytest.mark.parametrize("window", (131_072, 262_144))
 async def test_pressure_warm_fork_at_soft_zone_entry_is_admitted_warm(monkeypatch, window):
     """Pressure must fire with the room its own fork needs, so it stays warm (#2514)."""
-    from core.fork_fit import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS, soft_pressure_remaining
+    from core.fork_pressure import CHECKPOINT_INSTRUCTION_BUDGET_TOKENS
+    from core.fork_pressure import soft_pressure_remaining
     from core.token_estimation import TokenMeasurement
 
     entry = window - soft_pressure_remaining(window)

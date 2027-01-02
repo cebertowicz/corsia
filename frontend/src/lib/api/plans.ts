@@ -5,13 +5,10 @@
  * body is admitted only once its decoder proves it is the envelope
  * (`plansDecode`); anything else is a failed read, reported as one.
  */
-import type { ActivityIndexReadOutcome } from './activityIndexTypes';
-import { decodeActivityIndexEnvelope } from './activityIndexDecode';
-import type { OperatorReadOutcome, OperatorUserAction } from './plansTypes';
+import type { OperatorNodeAction, OperatorReadOutcome } from './plansTypes';
 import { decodeOperatorEnvelope } from './plansDecode';
 import { measureServerClock, onClientClock } from './planClock';
 
-export * from './activityIndexTypes';
 export * from './plansCostTypes';
 export * from './plansExecutionTypes';
 export * from './plansTypes';
@@ -32,20 +29,16 @@ async function readOperator(
 	return outcome;
 }
 
-async function readActivityIndex(
-	url: string,
-	etag: string | null | undefined,
-): Promise<ActivityIndexReadOutcome> {
-	return readPlan(url, etag, decodeActivityIndexEnvelope);
-}
-
-
 export type PlanLifecycleOperation = 'pause' | 'resume';
 export type PlanLifecycleMutationOutcome =
 	| { status: 'success' }
 	| { status: 'conflict'; detail?: string }
 	| { status: 'forbidden' }
-	| { status: 'error'; message: string };
+	/**
+	 * `refused`: the server answered 422 with its own reason, which pressing again won't change.
+	 * `reference`: the id the server logged a failure of its own under, for the surface that reports it to show.
+	 */
+	| { status: 'error'; message: string; refused?: true; reference?: string };
 
 /** Post one audited, revision-safe plan mutation as the authenticated user. */
 async function postPlanMutation(
@@ -70,19 +63,22 @@ async function postPlanMutation(
 	if (res.status === 403) return { status: 'forbidden' };
 	// A mutation the server refuses names its own reason (409 moved, 422 refused),
 	// written for the person who sent it; a generic line would only hide it.
-	const detail = showRefusal ? await refusalDetail(res) : undefined;
+	// A failure of the server's own (5xx) is logged under a reference its response carries; the message stays generic.
+	const answer = showRefusal || res.status >= 500 ? await errorBody(res) : {};
+	const detail = showRefusal ? answer.detail : undefined;
 	if (res.status === 409) return { status: 'conflict', detail };
-	if (res.status === 422 && detail) return { status: 'error', message: detail };
-	return { status: 'error', message: safeErrorMessage(res.status) };
+	if (res.status === 422 && detail) return { status: 'error', message: detail, refused: true };
+	const reference = res.status >= 500 ? answer.reference : undefined;
+	return { status: 'error', message: safeErrorMessage(res.status), ...(reference ? { reference } : {}) };
 }
 
-async function refusalDetail(res: Response): Promise<string | undefined> {
+async function errorBody(res: Response): Promise<{ detail?: string; reference?: string }> {
 	try {
-		const body: unknown = await res.json();
-		const detail = (body as { detail?: unknown } | null)?.detail;
-		return typeof detail === 'string' && detail.trim() ? detail : undefined;
+		const body = (await res.json()) as { detail?: unknown; reference?: unknown } | null;
+		const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : undefined);
+		return { detail: text(body?.detail), reference: text(body?.reference) };
 	} catch {
-		return undefined;
+		return {};
 	}
 }
 
@@ -97,17 +93,18 @@ export async function mutatePlanLifecycle(
 		operation,
 		mutation_id: mutationId,
 		params: { expected_revision: expectedRevision },
-	}, 'Could not update this plan.');
+	}, 'Couldn’t update this plan.');
 }
 
-/** Apply the user's control on a task: Mark done, Pause, Resume or Won't do (with its reason). */
+/** Apply the user's control on a task: Done, Pause, Resume, Won't do (with its reason) or a move (with its place). */
 export async function mutateUserTask(
 	planId: string,
-	operation: OperatorUserAction,
+	operation: OperatorNodeAction,
 	nodeId: string,
 	expectedRevision: number,
 	mutationId: string,
 	reason?: string,
+	orderKey?: number,
 ): Promise<PlanLifecycleMutationOutcome> {
 	return postPlanMutation(planId, {
 		operation,
@@ -116,23 +113,11 @@ export async function mutateUserTask(
 			node_id: nodeId,
 			expected_revision: expectedRevision,
 			...(reason ? { reason } : {}),
+			...(orderKey === undefined ? {} : { order_key: orderKey }),
 		},
-	}, 'Could not update this task.', true);
+	}, 'Couldn’t update this task.', true);
 }
 
-
-export async function readActivityWorkspace(etag?: string | null,
-): Promise<ActivityIndexReadOutcome> {
-	return readActivityIndex('/api/plans/activity/scopes/workspace', etag);
-}
-
-export async function readActivityProject(projectId: string, etag?: string | null,
-): Promise<ActivityIndexReadOutcome> {
-	return readActivityIndex(
-		`/api/plans/activity/scopes/projects/${encodeURIComponent(projectId)}`,
-		etag,
-	);
-}
 
 export async function readOperatorWorkspace(etag?: string | null,
 ): Promise<OperatorReadOutcome> {

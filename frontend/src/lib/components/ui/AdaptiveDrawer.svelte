@@ -3,12 +3,13 @@
 	import { fade, fly } from 'svelte/transition';
 	import type { Snippet } from 'svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
+	import { keyboardScroll } from '$lib/actions/keyboardScroll';
 	import { portal } from '$lib/actions/portal';
 	import { settleHeight } from '$lib/actions/settleHeight';
 	import { trackColumnBox, type ColumnBox } from '$lib/actions/trackColumnBox';
 	import { pushBackLayer } from '$lib/historyBackLayer';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
-	import CloseButton from './CloseButton.svelte';
+	import { ms } from '$lib/popoverMotion';
 	import { sheetFly } from '$lib/sheetMotion';
 	import { createSheetDrag } from '$lib/sheetDrag.svelte';
 	import { liftSheetCap, sheetCapped } from '$lib/sheetClearance';
@@ -19,8 +20,8 @@
 		heading = null,
 		headingMeta = null,
 		contextLabel = null,
-		leading, actions, compact = false,
-		doneLabel = 'Done', doneIcon = false, onClose,
+		leading, actions,
+		doneLabel = 'Done', onClose,
 		children,
 		initialFocusSelector = '[data-drawer-autofocus]',
 		fill = false,
@@ -43,20 +44,19 @@
 		keepsText?: boolean;
 		/**
 		 * Optional chrome-level title. Omit it when the drawer's content already
-		 * carries its own titled header, so the two never say the same thing twice.
+		 * carries its own titled header, so the two never say the same thing twice. A snippet lays out its own line.
 		 */
-		heading?: string | null;
+		heading?: string | Snippet | null;
 		/** A short fact beside the title, such as a count; shown smaller in the accent colour. */
 		headingMeta?: string | null;
 		/** Context beside Done when content owns the drawer title. */
 		contextLabel?: string | null;
 		/** An action at the leading edge; with one, the title centres between it and Done. */
 		leading?: Snippet;
-		/** Comment-sheet header options: `actions` are word buttons at the leading edge, apart from Close (a thread's Agree and Resolve); `compact` draws the design system's drawer radius, not the 28px glass sheet. */
-		actions?: Snippet; compact?: boolean;
+		/** Word buttons at the leading edge, apart from Close. */
+		actions?: Snippet;
 		/** Visible text of the dismiss control; it is also its accessible name. */
 		doneLabel?: string;
-		/** Draw the dismiss control as the shared `CloseButton` X (its accessible name stays `doneLabel`), as a thread sheet and a chat comment sheet do. */ doneIcon?: boolean;
 		onClose: () => void;
 		children: Snippet;
 		initialFocusSelector?: string;
@@ -110,7 +110,7 @@
 	// Reduced motion crossfades over --dur-tight instead of sliding: the sheet is never cut in or out.
 	// The token is read once on mount, never inside the derivation.
 	let tightMs = $state(120);
-	onMount(() => { tightMs = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dur-tight')) || 120; });
+	onMount(() => { tightMs = ms('--dur-tight') || 120; });
 	const fadeParams = $derived({ duration: $prefersReducedMotion ? tightMs : 160 });
 	// The sheet's outro ends in onClosed, so under reduced motion it holds still for the crossfade instead of ending at once.
 	const flyParams = $derived(sheetFly($prefersReducedMotion, tightMs));
@@ -181,7 +181,7 @@
 			bind:this={panel}
 			class="drawer-panel"
 			class:dragging={drag.dragging}
-			class:opaque class:compact
+			class:opaque
 			class:half={detent === 'half'}
 			style:--drawer-drag-y="{drag.y}px"
 			style:--drawer-pull="{drag.pull}px"
@@ -190,7 +190,7 @@
 			aria-label={ariaLabel}
 			tabindex="-1"
 			use:focusTrap={{ onEscape: onClose, autoFocus: false }}
-			use:settleHeight={{ enabled: open && !drag.dragging, reduced: $prefersReducedMotion }}
+			use:settleHeight={{ enabled: open && !drag.dragging && !$prefersReducedMotion }}
 			onpointerdown={drag.press}
 			onpointermove={drag.move}
 			onpointerup={drag.finish}
@@ -201,13 +201,13 @@
 				<div class="drawer-drag-region" aria-hidden="true" data-drawer-handle>
 					<span class="drawer-grabber"></span>
 				</div>
-				{#if !headless}<div class="drawer-head" class:centered={!!leading}>
+				{#if !headless}<div class="drawer-head" class:centered={!!leading} class:has-actions={!!actions}>
 					{#if leading}<span class="drawer-lead">{@render leading()}</span>{/if}{#if actions}<span class="drawer-actions">{@render actions()}</span>{/if}
-					{#if heading}<h2>{heading}{#if headingMeta}{' '}<span class="drawer-head-meta">{headingMeta}</span>{/if}</h2>{:else if contextLabel}<span class="drawer-context" title={contextLabel}>{contextLabel}</span>{:else}<span class="drawer-head-spacer"></span>{/if}
-					{#if doneIcon}<span class="drawer-done-icon"><CloseButton label={doneLabel} onclick={onClose} /></span>{:else}<button class="drawer-done" type="button" onclick={onClose}>{doneLabel}</button>{/if}
+					{#if heading}<h2>{#if typeof heading === 'string'}{heading}{:else}{@render heading()}{/if}{#if headingMeta}{' '}<span class="drawer-head-meta">{headingMeta}</span>{/if}</h2>{:else if contextLabel}<span class="drawer-context" title={contextLabel}>{contextLabel}</span>{:else}<span class="drawer-head-spacer"></span>{/if}
+					<button class="drawer-done" type="button" onclick={onClose}>{doneLabel}</button>
 				</div>{/if}
 			</div>
-			<div class="drawer-body" class:fill class:flush-bottom={flushBottom}>
+			<div class="drawer-body" class:fill class:flush-bottom={flushBottom} use:keyboardScroll={ariaLabel}>
 				{@render children()}
 			</div>
 		</div>
@@ -276,13 +276,10 @@
 		box-shadow: 0 -18px 64px rgba(0, 0, 0, 0.32), var(--glass-rim);
 	}
 	.drawer-panel.dragging { transition: none; }
-	.drawer-panel.compact { border-radius: var(--radius) var(--radius) 0 0; }
 	.drawer-panel.opaque { background: var(--bg-secondary); backdrop-filter: none; -webkit-backdrop-filter: none; }
 	.drawer-panel.half { max-height: min(calc(46dvh + var(--drawer-pull)), 82dvh, calc(100dvh - max(16px, var(--safe-top)))); }
-	.within .drawer-panel.half { max-height: min(calc(var(--drawer-h) * 0.46 + var(--drawer-pull)), calc(var(--drawer-h) * 0.82)); }
-	.drawer-panel:focus {
-		outline: none;
-	}
+	.within .drawer-panel.half { max-height: min(calc(var(--drawer-h) * 0.46 + var(--drawer-pull) + var(--drawer-half-extra, 0px)), calc(var(--drawer-h) * 0.82)); }
+	.drawer-panel:focus { outline: none; }
 	/*
 	 * The canonical drawer header, promoted from the artifact tab sheet because
 	 * its padding, spacing and text "Done" affordance read better than a corner
@@ -344,8 +341,12 @@
 		white-space: nowrap;
 	}
 	.drawer-lead { justify-self: start; }
-	/* 44px between neighbouring targets and before Close (the head's 8px gap is part of it), so a thumb aimed at one does not land on the next. */ .drawer-actions { display: inline-flex; align-items: center; gap: var(--touch-target); margin-right: calc(var(--space-7) + var(--space-1)); } .drawer-done-icon { display: inline-flex; margin-right: calc(var(--space-1) / -2); }
+	/* 44px between neighbouring targets and before Close (the head's 8px gap is part of it). */
+	.drawer-actions { display: inline-flex; align-items: center; gap: var(--touch-target); margin-right: calc(var(--space-7) - var(--space-1)); }
 	.drawer-head.centered .drawer-done { justify-self: end; }
+	/* The word control shares the content edge and leaves 44px between targets. */
+	.drawer-head.has-actions { padding-right: calc(var(--space-3) - var(--space-1) / 2); }
+	.drawer-head.has-actions .drawer-done { padding-inline: calc(var(--space-1) / 2); }
 	/* Holds Done at the trailing edge when the content owns the title. */
 	.drawer-head-spacer, .drawer-context { flex: 1; min-width: 0; }
 	.drawer-context { overflow: hidden; color: var(--text-tertiary); font-size: var(--text-caption); text-overflow: ellipsis; white-space: nowrap; }
@@ -359,7 +360,7 @@
 		padding: 6px 8px;
 		cursor: pointer;
 	}
-	.drawer-done:focus-visible {
+	.drawer-done:focus-visible, .drawer-body:focus-visible {
 		outline: 2px solid var(--accent);
 		outline-offset: -2px;
 		border-radius: var(--radius-sm);
@@ -372,6 +373,8 @@
 		padding: 0 var(--space-4) max(var(--space-4), env(safe-area-inset-bottom, 0px));
 		scroll-padding-bottom: max(var(--space-4), env(safe-area-inset-bottom, 0px));
 	}
+	/* Its ring follows the panel's own bottom corners, which would otherwise cut it off. */
+	.drawer-body:focus-visible { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
 	.drawer-body.flush-bottom { padding-bottom: 0; scroll-padding-bottom: 0; }
 	.drawer-body.fill { display: flex; flex-direction: column; overflow: auto; }
 	@media (max-width: 620px) {
@@ -388,7 +391,6 @@
 			border-radius: 28px;
 			margin-bottom: max(16px, env(safe-area-inset-bottom, 0px));
 		}
-		.drawer-panel.compact { border-radius: var(--radius); }
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.drawer-panel {

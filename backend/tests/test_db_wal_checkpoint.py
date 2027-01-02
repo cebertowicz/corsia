@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from infra import database, write_effects
-from infra.db_connection import PooledConnection, checkpoint_and_close
+from infra.db_connection import PooledConnection, checkpoint_wal
 
 
 def _connection(tmp_path, name="main.db"):
@@ -124,12 +124,18 @@ def test_pinned_reader_keeps_its_snapshot_and_shutdown_still_truncates(tmp_path)
         assert reader.execute("SELECT count(*) FROM payload").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM payload").fetchone()[0] == 1
         reader.rollback()
-        checkpoint_and_close([conn])
         wal = Path(str(tmp_path / "main.db") + "-wal")
-        assert not wal.exists() or wal.stat().st_size == 0
+        assert wal.stat().st_size > 0
+        checkpoint_wal(str(tmp_path / "main.db"))
+        assert wal.stat().st_size == 0  # both connections are still open, so no last close did it
     finally:
         reader.close()
         conn.close()
+
+
+def test_shutdown_checkpoint_does_not_create_a_missing_database(tmp_path):
+    checkpoint_wal(str(tmp_path / "gone.db"))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_rollback_and_nested_savepoint_do_not_checkpoint(tmp_path):
@@ -174,7 +180,7 @@ def test_startup_checkpoint_retains_file_activity_progress(tmp_path, monkeypatch
     class StartupCheckpoint(PooledConnection):
         def execute(self, sql, parameters=(), /):
             if sql == "PRAGMA wal_checkpoint(PASSIVE)":
-                observed.append(any(t.name == "startup-database-writes" for t in threading.enumerate()))
+                observed.append(any(t.name == "startup-database-io" for t in threading.enumerate()))
             return super().execute(sql, parameters)
 
     monkeypatch.setattr(database, "PooledConnection", StartupCheckpoint)

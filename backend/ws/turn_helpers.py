@@ -87,8 +87,14 @@ async def settle_preadmitted_failure(
             await request.settle_delivery_terminal(outcome, detail)
     except BaseException as receipt_error:
         terminal_failure = receipt_error
+    hook = None
+    if outcome == "error" and request.settle_delivery_terminal is not None:
+        from infra.failed_child_admission import failed_child_hook
+
+        hook = failed_child_hook(detail)
     try:
-        await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release)
+        await settle_owned_turn_terminal(identity.turn_id, outcome, detail, release=release,
+                                         admission_failure_hook=hook)
     except BaseException as settlement_error:
         terminal_failure = terminal_failure or settlement_error
     if terminal_failure is not None:
@@ -111,21 +117,6 @@ def make_deferred_send() -> tuple[
         await send(message)
 
     return _send, send_cell
-
-
-def record_browser_turn_activity(
-    thread_id: str,
-    user_id: str,
-    model_id: str,
-) -> None:
-    """Record the active browser/model projection for one admitted turn."""
-    now = utc_now()
-    state._browser_thread_last_activity[f"web:{user_id}:{thread_id}"] = now
-    state._active_thread_models[thread_id] = {
-        "model_id": model_id,
-        "last_active": now,
-        "ws_connected": True,
-    }
 
 
 async def send_turn_error(
@@ -348,7 +339,7 @@ def make_ws_send(
                 ):
                     ws_closed[0] = True
                     logger.info(
-                        f"WS disconnected during turn for session {thread_id}, turn continues in background"
+                        f"WS disconnected during turn for thread {thread_id}, turn continues in background"
                     )
                 else:
                     raise

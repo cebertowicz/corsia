@@ -21,10 +21,12 @@ async def test_list_threads_includes_owned_visible_coordination_separately(isola
     db.execute("UPDATE projects SET status='archived' WHERE id='d'")
     db.execute("UPDATE threads SET project_id='d' WHERE id IN ('archived', 'ordinary-archived-project')")
     db.execute('INSERT OR REPLACE INTO settings (key,value,updated_at) VALUES (?,?,?)',
-               ('corsia_agent_thread_id', json.dumps({'session_id': 'workspace'}), 't'))
+               ('corsia_agent_thread_id', json.dumps({'thread_id': 'workspace'}), 't'))
     db.commit()
     db.close()
-    monkeypatch.setattr(route, 'authenticate', lambda _: {'id': 'u'})
+    async def _auth_stub(_):
+        return {'id': 'u'}
+    monkeypatch.setattr(route, "authenticate_async", _auth_stub)
     result = await route.list_threads('test')
     assert {r['id'] for r in result['threads']} == {'normal', 'ordinary-archived-project'}
     assert {r['id']: r['coordination'] for r in result['coordination']} == {

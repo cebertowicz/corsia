@@ -8,7 +8,7 @@
 	const confirmed = $derived(typeof $coreSettings?.features?.focus_mode === 'boolean');
 	const sub = $derived(
 		!confirmed ? 'Loading saved Focus setting…'
-		: $settingsLoadError ? 'Could not refresh Focus setting; the last confirmed value is still shown.'
+		: $settingsLoadError ? 'Couldn’t refresh Focus setting; the last confirmed value is still shown.'
 		: 'Show what agents say to you; hide their finished working steps behind a summary line. Turn off to see every step.',
 	);
 
@@ -17,7 +17,7 @@
 		saving = true;
 		const result = await updateSettings({ features: { focus_mode: next } });
 		saving = false;
-		if (!result.ok) onError(result.error ?? 'Could not save Focus mode.');
+		if (!result.ok) onError(result.error ?? 'Couldn’t save Focus mode.');
 	}
 </script>
 

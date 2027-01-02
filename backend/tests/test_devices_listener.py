@@ -15,7 +15,7 @@ from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from infra import devices_identity, devices_listener, devices_server
+from infra import devices_identity, devices_listener, devices_server, dns_sd
 from infra.devices_identity import ensure_host_key
 from infra.devices_listener import DevicesApp, DevicesListener, DevicesServer, lan_addresses
 
@@ -295,22 +295,23 @@ async def test_listener_start_contains_host_key_failure(monkeypatch, caplog):
 async def test_devices_app_authentication_uses_the_db_boundary(monkeypatch):
     calls = []
 
-    async def fake_run_in_db(function, *args):
-        calls.append((function, args))
+    async def fake_authenticate_async(token):
+        calls.append(token)
         return {"token_kind": "session"}
 
-    monkeypatch.setattr(devices_listener, "run_in_db", fake_run_in_db)
+    monkeypatch.setattr(devices_listener, "authenticate_async", fake_authenticate_async)
 
     assert await DevicesApp._has_human_session({"headers": [(b"authorization", b"Bearer token")]})
-    assert calls == [(devices_listener.authenticate, ("token",))]
+    assert calls == ["token"]
 
 
-def test_devices_server_override_is_pinned_to_the_verified_uvicorn_version():
-    assert devices_server.uvicorn.__version__ == devices_server._PINNED_UVICORN_VERSION, (
-        "DevicesServer._wait_tasks_to_complete overrides a private Uvicorn method and only "
-        f"runs on {devices_server._PINNED_UVICORN_VERSION}; Uvicorn is now "
-        f"{devices_server.uvicorn.__version__}. Re-verify the override against the new "
-        "release (SSE shutdown, transport abort, task join), then update _PINNED_UVICORN_VERSION."
+def test_devices_server_is_pinned_to_the_verified_hypercorn_version():
+    assert devices_server.HYPERCORN_VERSION == devices_server._PINNED_HYPERCORN_VERSION, (
+        "DevicesServer hands each connection to Hypercorn's TCPServer and WorkerContext, which are not "
+        f"public API, and was verified only on {devices_server._PINNED_HYPERCORN_VERSION}; Hypercorn is now "
+        f"{devices_server.HYPERCORN_VERSION}. Re-verify against the new release (h2 and http/1.1 serving, "
+        "SSE end and WebSocket 1012 on stop, task join, WebSocket over HTTP/2), then update "
+        "_PINNED_HYPERCORN_VERSION."
     )
 
 
@@ -325,10 +326,10 @@ _SESSIONS = {
 
 @pytest.fixture
 def token_users(monkeypatch):
-    async def fake_run_in_db(function, *args):
-        return _SESSIONS.get(args[0])
+    async def fake_authenticate_async(token):
+        return _SESSIONS.get(token)
 
-    monkeypatch.setattr(devices_listener, "run_in_db", fake_run_in_db)
+    monkeypatch.setattr(devices_listener, "authenticate_async", fake_authenticate_async)
 
 
 def _stub_app():
@@ -436,8 +437,11 @@ async def test_devices_listener_first_frame_accepts_only_a_person_session(
     from ws import browser_stream, thread_control
 
     monkeypatch.setattr(thread_control, "active_turns_for_owner", lambda _user_id: [])
+    async def _auth(presented):
+        return _SESSIONS.get(presented)
+
     for module in (thread_control, browser_stream):
-        monkeypatch.setattr(module, "authenticate", lambda presented: _SESSIONS.get(presented))
+        monkeypatch.setattr(module, "authenticate_async", _auth)
 
     async def authenticate(socket):
         if endpoint == "chat":
@@ -475,8 +479,11 @@ def devices_sockets(monkeypatch, token_users):
         return False
 
     monkeypatch.setattr(thread_control, "active_turns_for_owner", lambda _user_id: [])
+    async def _auth(presented):
+        return _SESSIONS.get(presented)
+
     for module in (thread_control, browser_stream):
-        monkeypatch.setattr(module, "authenticate", lambda presented: _SESSIONS.get(presented))
+        monkeypatch.setattr(module, "authenticate_async", _auth)
     monkeypatch.setattr(browser_stream, "_user_owns_thread", lambda _thread_id, _user_id: True)
     monkeypatch.setattr(browser_pane, "is_open", pane_closed)
 
@@ -496,7 +503,7 @@ def _frames_until_close(socket) -> tuple[list, int]:
 
 
 @pytest.mark.parametrize("endpoint", ["chat", "pane"])
-@pytest.mark.parametrize("first_frame", [{"type": "subscribe_session", "thread_id": "t"}, {"token": ""}, [1, 2]])
+@pytest.mark.parametrize("first_frame", [{"type": "subscribe_thread", "thread_id": "t"}, {"token": ""}, [1, 2]])
 def test_devices_listener_closes_a_socket_whose_first_frame_is_not_an_auth_frame(
     devices_sockets, endpoint, first_frame,
 ):
@@ -538,10 +545,10 @@ def test_devices_listener_accepts_a_person_session_in_the_first_frame(devices_so
 @pytest.mark.asyncio
 async def test_listener_start_hands_the_announcement_its_change_callback(monkeypatch):
     class _Server:
-        def __init__(self, _config):
+        def __init__(self, _app, **_kwargs):
             self.should_exit = False
 
-        async def serve(self, sockets):
+        async def serve(self):
             return None
 
     class _Socket:
@@ -575,10 +582,13 @@ class _ClosableSocket:
 
 def _use_fake_server(monkeypatch, serve, sock):
     class _Server:
-        def __init__(self, _config):
+        def __init__(self, _app, **_kwargs):
             self.should_exit = False
 
-        async def serve(self, sockets):
+        def request_exit(self):
+            self.should_exit = True
+
+        async def serve(self):
             await serve(self)
 
     monkeypatch.setattr(devices_listener, "ensure_host_key", lambda: ("key", "cert"))
@@ -627,3 +637,21 @@ async def test_listener_stop_is_not_reported_as_a_failure(monkeypatch):
 
     assert listener.listening == {"error": None}
     assert changes == []
+
+
+@pytest.mark.asyncio
+async def test_listener_starts_the_first_time_where_the_system_has_no_dns_sd(monkeypatch):
+    async def serve(server):
+        while not server.should_exit:
+            await asyncio.sleep(0)
+
+    announce = devices_listener.DNSServiceAnnouncement.start
+    _use_fake_server(monkeypatch, serve, _ClosableSocket())
+    monkeypatch.setattr(devices_listener.DNSServiceAnnouncement, "start", announce)
+    monkeypatch.setattr(dns_sd, "_load_dns_sd_library", object)
+    listener = DevicesListener(app=object())
+
+    assert await listener.start() is True
+    assert listener.listening == {"port": 47901}
+    assert listener.announcement.announced_name is None
+    await listener.stop()

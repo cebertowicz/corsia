@@ -1,14 +1,18 @@
-"""The weekly review of one plan's Later pile: its arm, its due read, its settle.
+"""The review of one plan's Later pile, weekly and when the work above it is done.
 
-``plans.later_review_at`` is the one home of the review time, and only two
-writes touch it: ``arm``, made inside the transaction of the first write that
-puts a task below the cut, and ``settle``, which answers a review whose time
-has come. Nothing else moves it at run time -- a second, tenth or hundredth task
-crossing the cut leaves it where the first put it -- so a plan keeps one review
-weekday however big its pile grows, and a late sweep cannot start a second
-review. The one other writer is the one-time upgrade
-``infra.migration_195_to_196_later_review_arm``, which arms plans whose pile
-predates the review the way ``arm`` would.
+``plans.later_review_at`` is the one home of the review time. ``arm`` sets
+it when the first task goes below the cut, a post-commit effect brings it
+forward when the last above-cut task settles, and ``settle`` answers a review.
+Adding more tasks below the cut does not move the time. Its other writer is the
+one-time upgrade ``infra.migration_195_to_196_later_review_arm``, which armed
+plans whose pile predates the review the way ``arm`` would.
+
+``plans.later_reviewed_at`` is when ``settle`` last sent a review; null means
+never. The early review on an empty top is brought forward only when the pile
+was never reviewed, a task went below the cut since, or a priorities file that
+ranks the owner's work (``registry.priorities_ownership``) changed since: an
+owner who looked at the pile and left it is not asked again about the same pile
+under the same priorities. The weekly review is sent regardless.
 
 Nothing is scheduled for the review and nothing is derived from a timestamp:
 the continuation runner asks ``due`` on its own cadence, and ``settle`` answers
@@ -26,41 +30,38 @@ surfaces.
 
 from __future__ import annotations
 
-from datetime import timedelta
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
 
+from infra import config, write_effects
+from infra.database import TransactionOwnershipError, write_transaction
 from infra.packed_rows import fetch_all
 from plans import (
-    later_fields, node_order, node_waits, plan_wake, service, status_time,
+    later_fields, node_order, node_states, node_waits, plan_wake, service, status_time,
 )
-from plans.close_next_bounds import bounded
+from plans.close_next_bounds import CRITERIA_MIN_BYTES, bounded, json_bytes, title as _title
 from plans.errors import PlanError
 from plans.node_waits import encoded_ids
+from prompts import later_pull
 from prompts import later_review as text
+from prompts.plan_tools import bounded_text
 
-#: One week between reviews of the same pile. A plan's review weekday is set by
-#: its first task below the cut, so plans spread across the week on their own.
+logger = logging.getLogger(__name__)
+
+#: One week between reviews of the same pile. A plan's review weekday follows its
+#: last sent review, which is a week after its first task below the cut unless
+#: an empty top brought one forward, so plans spread across the week on their own.
 REVIEW_DAYS = 7
-#: The whole wake's cap, once per plan per week: about 600 tokens. It bounds the
-#: message, not each row, and rows are dropped from the end until it holds.
-WAKE_MAX_BYTES = 2048
 #: A row inside the wake identifies the task; reading it is the section read's
-#: job, so both are shorter than their status counterparts.
-WAKE_TITLE_BYTES = 60
+#: job, so its reason is shorter than its status counterpart. A title is cut
+#: like every plan title (``close_next_bounds.TITLE_MAX_BYTES``).
 WAKE_REASON_BYTES = 60
-#: Rows one wake lists before it points at the section read instead. Enough to
-#: decide under the cap, too few to be a list to work through.
+#: Rows one wake lists before it points at the section read instead. The wake
+#: needs no byte cap of its own: it is at most this many rows, each bounded by
+#: its title and reason cuts and its done-when line (``CRITERIA_MIN_BYTES``),
+#: plus the count and the moves.
 WAKE_ROWS = 8
-
-#: The latest move below the cut, including a move with no reason, per row.
-_REASON_SQL = """SELECT e.node_id AS node_id,
-        json_extract(e.payload_json,'$.reason') AS reason
-    FROM plan_node_events AS e
-    WHERE e.event=? AND e.node_id IN (SELECT value FROM json_each(?))
-      AND e.rowid=(SELECT MAX(l.rowid) FROM plan_node_events AS l
-                   WHERE l.node_id=e.node_id AND l.event=?
-                     AND json_extract(l.payload_json,'$.later')=1)
-    """
-
 
 def _week_out(instant: str) -> str:
     """One week after ``instant``, in the same canonical form.
@@ -69,10 +70,14 @@ def _week_out(instant: str) -> str:
     like rather than parsing a row each sweep; a value that does not parse is a
     defect in the caller, not input.
     """
+    return (_moment(instant) + timedelta(days=REVIEW_DAYS)).isoformat()
+
+
+def _moment(instant: str) -> datetime:
     parsed = status_time.parse(instant)
     if parsed is None:
         raise PlanError(f"not a timestamp: {instant!r}")
-    return (parsed + timedelta(days=REVIEW_DAYS)).isoformat()
+    return parsed
 
 
 def arm(connection, plan_id: str) -> None:
@@ -95,6 +100,89 @@ def arm_node(connection, node_id: str) -> None:
              AND id=(SELECT plan_id FROM plan_nodes WHERE id=?)""",
         (_week_out(service._now()), str(node_id)),
     )
+
+
+def schedule_if_top_empties(connection, node) -> None:
+    """Recheck the committed plan once per transaction after above-cut work settles."""
+    if not node_states.later_ready(connection) or node["kind"] != "task" or node["later"]:
+        return
+    plan_id = str(node["plan_id"])
+    plan = connection.execute("SELECT owner_kind FROM plans WHERE id=?", (plan_id,)).fetchone()
+    if plan is None or plan["owner_kind"] != "thread":
+        return
+    try:
+        write_effects.after_commit_merged(
+            connection, ("later_review_top_empty", plan_id), [plan_id],
+            lambda ids: _arm_empty_tops(connection, ids),
+        )
+    except TransactionOwnershipError:
+        logger.warning(
+            "early Later review not scheduled for plan %s: the settlement's transaction "
+            "is not owned here; the weekly review stays armed", plan_id,
+        )
+
+
+def _arm_empty_tops(connection, plan_ids: list[str]) -> None:
+    """Bring the review forward only if committed work still leaves the top empty."""
+    for plan_id in plan_ids:
+        later_exists = connection.execute(
+            "SELECT 1 FROM plan_nodes WHERE plan_id=? AND kind='task' AND later=1 AND "
+            f"{node_states.open_sql('plan_nodes')} LIMIT 1", (plan_id,),
+        ).fetchone()
+        if not later_exists:
+            continue
+        tasks = [row for row, _ in node_order.open_nodes_with_paths(connection, plan_id)
+                 if row["kind"] == "task"]
+        if not any(row["later"] for row in tasks) or any(not row["later"] for row in tasks):
+            continue
+        with write_transaction(connection, scope="later_review_empty") as db:
+            tasks = [row for row, _ in node_order.open_nodes_with_paths(db, plan_id)
+                     if row["kind"] == "task"]
+            if not any(row["later"] for row in tasks) or any(not row["later"] for row in tasks):
+                continue
+            if not _changed_since_review(db, plan_id):
+                continue
+            now = service._now()
+            db.execute(
+                "UPDATE plans SET later_review_at=? WHERE id=? AND owner_kind='thread' "
+                "AND (later_review_at IS NULL OR later_review_at>?)",
+                (now, plan_id, now),
+            )
+
+
+#: An open task of the plan that went below the cut after ``?``: born there
+#: (no crossing event) or moved there by its latest crossing. An open task is never
+#: folded, so the listed-open filter drops none and reads only the plan's open rows
+#: (``idx_plan_nodes_open``), whatever its settled history.
+_NEW_BELOW_CUT_SQL = f"""SELECT 1 FROM plan_nodes AS n
+    WHERE n.plan_id=? AND {node_states.listed_open_sql('n')}
+      AND n.kind='task' AND n.later=1 AND {node_states.open_sql('n')}
+      AND (n.created_at>? OR EXISTS (
+          SELECT 1 FROM plan_node_events AS e
+          WHERE e.node_id=n.id AND e.event=? AND e.created_at>?
+            AND json_extract(e.payload_json,'$.later')=1))
+    LIMIT 1"""
+
+
+def _changed_since_review(db, plan_id: str) -> bool:
+    """Whether the pile or its owner's priorities changed since the last sent review.
+
+    True when the pile was never reviewed. A priorities file counts as changed
+    when it was written after the review; a missing file has not changed.
+    """
+    plan = db.execute(
+        "SELECT owner_id, later_reviewed_at FROM plans WHERE id=?", (plan_id,),
+    ).fetchone()
+    reviewed = plan["later_reviewed_at"] if plan is not None else None
+    if reviewed is None:
+        return True
+    if db.execute(_NEW_BELOW_CUT_SQL, (plan_id, reviewed, later_fields.EVENT, reviewed)).fetchone():
+        return True
+    from registry.priorities_ownership import priorities_written_after
+
+    return bool(priorities_written_after(
+        str(plan["owner_id"]), _moment(str(reviewed)), workspace=Path(config.WORKSPACE), db=db,
+    ))
 
 
 def due(db, now: str) -> list:
@@ -138,10 +226,9 @@ def row_facts(db, node_ids) -> dict[str, dict]:
     ids = list(dict.fromkeys(str(node_id) for node_id in node_ids))
     if not ids:
         return {}
-    facts: dict[str, dict] = {}
-    for row in fetch_all(db, _REASON_SQL, (later_fields.EVENT, encoded_ids(ids), later_fields.EVENT)):
-        if row["reason"] is not None:
-            facts.setdefault(str(row["node_id"]), {})["reason"] = row["reason"]
+    facts: dict[str, dict] = {
+        node_id: {"reason": reason} for node_id, reason in later_fields.latest_reasons(db, ids).items()
+    }
     for node_id, watches in node_waits.armed_watches(db, ids, compact=True).items():
         dated = sorted(
             str(row["condition_value"]) for row in watches if row["condition_type"] == "deadline"
@@ -151,8 +238,32 @@ def row_facts(db, node_ids) -> dict[str, dict]:
     return facts
 
 
-def _line(row: dict, extra: dict) -> str:
-    """One row of the wake: identity to act on, then its date or its reason."""
+def criteria_text(criteria, node_id: str) -> str:
+    """What a Later task must deliver, as the line where its fit is judged.
+
+    Bounded like a selected task's criteria in a wake, and never cut silently:
+    a cut ends by naming the read that returns the whole task.
+    """
+    marker = later_pull.CRITERIA_CUT.format(node_id=node_id)
+    return later_pull.CRITERIA.format(criteria=bounded_text(
+        str(criteria or "").strip() or later_pull.NO_CRITERIA.format(node_id=node_id),
+        CRITERIA_MIN_BYTES, measure=json_bytes, marker=marker,
+    ))
+
+
+def _criteria(db, node_ids) -> dict[str, str]:
+    """The listed rows' acceptance criteria, read for those rows and no others."""
+    return {
+        str(row["id"]): row["acceptance_criteria"]
+        for row in fetch_all(
+            db, "SELECT id, acceptance_criteria FROM plan_nodes WHERE id IN (SELECT value FROM json_each(?))",
+            (encoded_ids(list(node_ids)),),
+        )
+    }
+
+
+def _line(row: dict, extra: dict, criteria=None) -> str:
+    """One row of the wake: identity to act on, its date or its reason, then what it delivers."""
     reason = extra.get("reason")
     if extra.get("date"):
         tail = text.LATER_REVIEW_UNTIL.format(until=extra["date"])
@@ -160,35 +271,28 @@ def _line(row: dict, extra: dict) -> str:
         tail = text.LATER_REVIEW_REASON.format(reason=bounded(str(reason), WAKE_REASON_BYTES))
     else:
         tail = ""
-    return text.LATER_REVIEW_ROW.format(
-        title=bounded(str(row["title"]), WAKE_TITLE_BYTES),
+    line = text.LATER_REVIEW_ROW.format(
+        title=_title(str(row["title"])),
         node_id=row["id"], revision=row["revision"], tail=tail,
     )
-
-
-def _bytes(lines: list[str]) -> int:
-    return len("\n".join(lines).encode())
+    return f"{line}\n  {criteria_text(criteria, row['id'])}"
 
 
 def wake_text(db, rows: list[dict]) -> str:
     """The wake itself: the count, the rows in plan order, the rest, the three moves.
 
-    The count is the whole pile's and the rows are the first ones in plan order,
-    so a wake cut short by the cap still says how big the pile is and names
-    where the remainder is. Rows are dropped from the end until the cap holds,
-    and at least the count and the moves always travel.
+    The count is the whole pile's and the rows are the first ``WAKE_ROWS`` in
+    plan order, so a wake past that still says how big the pile is and names
+    where the remainder is.
     """
     head = text.LATER_REVIEW_HEAD.format(
         count=len(rows), task="task" if len(rows) == 1 else "tasks",
     )
-    extra = row_facts(db, [row["id"] for row in rows[:WAKE_ROWS]])
-    shown = [_line(row, extra.get(row["id"], {})) for row in rows[:WAKE_ROWS]]
-    for taken in range(len(shown), -1, -1):
-        closing = [text.LATER_REVIEW_MORE.format(count=len(rows) - taken)] if taken < len(rows) else []
-        lines = [head, *shown[:taken], *closing, text.LATER_REVIEW_MOVES]
-        if _bytes(lines) <= WAKE_MAX_BYTES:
-            return "\n".join(lines)
-    return "\n".join([head, text.LATER_REVIEW_MOVES])
+    ids = [row["id"] for row in rows[:WAKE_ROWS]]
+    extra, criteria = row_facts(db, ids), _criteria(db, ids)
+    shown = [_line(row, extra.get(row["id"], {}), criteria.get(row["id"])) for row in rows[:WAKE_ROWS]]
+    closing = [text.LATER_REVIEW_MORE.format(count=len(rows) - len(shown))] if len(shown) < len(rows) else []
+    return "\n".join([head, *shown, *closing, text.LATER_REVIEW_MOVES])
 
 
 def reviews(connection, *, now: str, plan_ids) -> None:
@@ -229,6 +333,10 @@ def settle(connection, plan_id: str, *, now: str) -> str | None:
         plan_id=str(plan_id), content=wake_text(connection, rows),
     )
     _arm_again(connection, plan_id, _week_out(now))
+    if wake is not None:
+        connection.execute(
+            "UPDATE plans SET later_reviewed_at=? WHERE id=?", (now, str(plan_id)),
+        )
     return wake
 
 

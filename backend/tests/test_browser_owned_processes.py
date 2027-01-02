@@ -5,7 +5,7 @@ import signal
 
 import psutil
 import pytest
-from host_access import browser_sessions as sessions
+from host_access import browser_session_reap, browser_sessions as sessions
 from tests.browser_process_fixture import EXIT_TIMEOUT, synthetic_browser  # noqa: F401
 
 
@@ -89,10 +89,8 @@ async def test_unsettled_timeout_keeps_owned_session_and_fences_next_command(syn
 
 
 async def test_recovery_notice_reaches_next_agent_result(synthetic_browser, monkeypatch):
-    from host_access import browser_launch, browser_reporting
-    from unittest.mock import AsyncMock
+    from host_access import browser_launch
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
-    monkeypatch.setattr(browser_reporting, 'report_cleanup', AsyncMock(return_value=('thread', 'notice')))
     fake = synthetic_browser
     await fake.owner.run('thread', ['snapshot'])
     runtime = fake.owner._sessions['thread']
@@ -124,11 +122,12 @@ async def test_changed_locator_blocks_before_effect(synthetic_browser, suffix, m
     path.rename(path.with_suffix('.old'))
     if mutation == 'replace':
         path.write_text('2')
-    with pytest.raises(sessions.BrowserSessionCleanupError):
+    # No command reaches a changed locator, and a pid read from it is never signalled: the daemon is
+    # stopped only through the identity recorded at launch.
+    with pytest.raises(sessions.BrowserSessionError, match='stopped responding'):
         await fake.owner.run('thread', ['snapshot'])
-    with pytest.raises(sessions.BrowserSessionCleanupError):
-        await fake.owner.close_thread('thread')
-    assert len(fake.calls) == 1 and fake.children[record.session].poll() is None
+    assert len(fake.calls) == 1 and fake.owner.live_count() == 0
+    assert fake.children[record.session].wait(timeout=EXIT_TIMEOUT) is not None
 
 
 @pytest.mark.parametrize('suffix', ['pid', 'version', 'sock', 'port', 'stream'])
@@ -137,9 +136,10 @@ async def test_preexisting_partial_artifacts_block_before_launch(synthetic_brows
     await fake.owner._pin_native()
     runtime = await fake.owner._admit('thread', lease_id=None)
     (fake.owner.socket_dir / f'{runtime.record.session}.{suffix}').touch()
-    with pytest.raises(sessions.BrowserSessionCleanupError):
+    # Nothing launches over an artifact CORSIA didn't make; the record drops so the next action starts fresh.
+    with pytest.raises(sessions.BrowserSessionError):
         await fake.owner.run('thread', ['snapshot'])
-    assert not fake.calls and fake.owner.live_count() == 1
+    assert not fake.calls and fake.owner.live_count() == 0
 
 
 async def test_replacement_after_command_never_rebinds(synthetic_browser, monkeypatch):
@@ -156,11 +156,12 @@ async def test_replacement_after_command_never_rebinds(synthetic_browser, monkey
         return sessions.CommandResult(0, 'ok', '')
 
     monkeypatch.setattr(fake.owner, '_invoke', replace_daemon)
-    with pytest.raises(sessions.BrowserSessionCleanupError):
+    runtime = fake.owner._sessions['thread']
+    with pytest.raises(sessions.BrowserSessionError, match='stopped responding'):
         await fake.owner.run('thread', ['snapshot'])
-    assert fake.owner._sessions['thread'].record.pid == record.pid
-    with pytest.raises(sessions.BrowserSessionCleanupError):
-        await fake.owner.close_thread('thread')
+    # The replacement shares the session name and environment but is not the recorded daemon:
+    # it is never bound and never signalled.
+    assert runtime.record.pid == record.pid and fake.owner.live_count() == 0
     assert fake.children[record.session].poll() is None
 
 
@@ -190,7 +191,8 @@ async def test_slow_close_retains_producer_then_recovers_and_reopens(synthetic_b
     await fake.owner.shutdown()
 
 
-async def test_unknown_forced_death_never_certifies_unseen_child_absence(synthetic_browser):
+@pytest.mark.parametrize('platform', ['darwin', 'linux'])
+async def test_unknown_forced_death_never_certifies_unseen_child_absence(synthetic_browser, monkeypatch, platform):
     fake = synthetic_browser
     fake.env_changes = {'TEST_CHILD': '1'}
     await fake.owner.run('thread', ['snapshot'])
@@ -202,10 +204,13 @@ async def test_unknown_forced_death_never_certifies_unseen_child_absence(synthet
     try:
         for path in fake.owner.socket_dir.glob(record.session + '.*'):
             path.unlink()
-        for _ in range(2):
-            with pytest.raises(sessions.BrowserSessionCleanupError, match='without close acknowledgement'):
-                await fake.owner.close_thread('thread')
-        assert fake.owner.live_count() == 1 and psutil.pid_exists(child_pid)
+        runtime = fake.owner._sessions['thread']
+        monkeypatch.setattr(browser_session_reap, 'SERVER_STARTS_CHROME', platform == 'darwin')
+        await fake.owner.close_thread('thread')
+        # An unrecorded descendant is never signalled. Off macOS it is Chrome, which CORSIA can't see,
+        # so the close is never counted as confirmed there.
+        assert fake.owner.live_count() == 0 and psutil.pid_exists(child_pid)
+        assert runtime.leftover is (platform == 'linux')
     finally:
         # Test-created exact child only; CORSIA never signals descendants here.
         os.kill(child_pid, signal.SIGTERM)
@@ -216,14 +221,19 @@ async def test_partial_launch_missing_startup_artifacts(synthetic_browser, monke
     fake = synthetic_browser
     await fake.owner._pin_native()
 
+    seen = []
+
     async def partial(argv, *, timeout):
+        seen.append(fake.owner._sessions['thread'])
         result = await fake.invoke(argv, timeout=timeout)
         session = argv[argv.index('--session') + 1]
         (fake.owner.socket_dir / f'{session}.{missing}').unlink()
         return result
 
     monkeypatch.setattr(fake.owner, '_invoke', partial)
-    with pytest.raises(sessions.BrowserSessionCleanupError):
+    # An unbound daemon is never signalled, and with part of its files still there it is never claimed closed.
+    with pytest.raises(sessions.BrowserSessionError, match=r'^managed browser startup failed$'):
         await fake.owner.run('thread', ['snapshot'])
-    assert fake.owner._sessions['thread'].record.pid is None
+    runtime, = seen
+    assert runtime.record.pid is None and runtime.leftover and fake.owner.live_count() == 0
     assert next(iter(fake.children.values())).poll() is None

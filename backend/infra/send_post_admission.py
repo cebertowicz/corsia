@@ -9,8 +9,8 @@ from collections.abc import Awaitable
 from typing import Callable
 
 from infra.db_async import run_in_db
-from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected
-from infra.thread_input_types import HeldAdmission
+from infra.send_types import InboxQueuedInput, InputReceipt, SendRejected, StoppedBeforeWrite
+from infra.thread_input_types import ClaimedBatch, HeldAdmission
 from infra.thread_driver import InputAdmission
 from llm.resolution import ExecutionTarget
 
@@ -87,6 +87,27 @@ async def request_boundary_for_admission(
     await send_service.request_safe_boundary(admission.accepted.thread_id, target.harness)
 
 
+async def raise_if_undelivered(admission: InputAdmission) -> str:
+    """Raise the sender's answer if this input itself ended undelivered, whoever drove it; else return its state.
+
+    One taken back while queued also ends cancelled, but no Stop ended it: the caller answers for that.
+    """
+    from infra.input_admission import input_delivery, stopped_with_its_turn
+
+    message_id = admission.accepted.message_id
+    state, error = await run_in_db(input_delivery, message_id)
+    if state == "failed":
+        raise SendRejected(
+            409,
+            error or "The accepted input did not reach a Turn.",
+            metadata={"cause": "input_delivery_failed", "message_ids": (message_id,)},
+            input_undeliverable=True,
+        )
+    if state == "cancelled" and await run_in_db(stopped_with_its_turn, message_id):
+        raise StoppedBeforeWrite
+    return state
+
+
 async def fail_unrun_claim(admission: InputAdmission, error: BaseException) -> None:
     """Settle the claimed Turn no executor will run, then raise the sender's answer.
 
@@ -121,6 +142,24 @@ async def fail_unrun_claim(admission: InputAdmission, error: BaseException) -> N
     ) from error
 
 
+async def drive_earlier_inputs(batch: ClaimedBatch, sent_id: str) -> bool:
+    """Run a send's claimed Turn when it holds only inputs queued before the sent one; False when it is the send's own.
+
+    A pending model switch or a held input can end the claim before the sent input. The Turn runs on
+    the model its own inputs were queued for, and settles its own failure: that is logged here and
+    never raised, because it is not the answer to this send.
+    """
+    if any(item.message_id == sent_id for item in batch.items):
+        return False
+    from infra.turn_admission_driver import drive_turn_admission
+
+    try:
+        await drive_turn_admission(batch)
+    except Exception:
+        log.exception("the Turn of the inputs queued before input %s failed", sent_id[:8])
+    return True
+
+
 async def resolve_claimed_target(
     admission: InputAdmission,
     resolve: Callable[[], Awaitable[ExecutionTarget]],
@@ -135,6 +174,8 @@ async def resolve_claimed_target(
 
     try:
         return await hold_unless_runnable(await resolve(), admission.batch)
+    except GeneratorExit:  # discarded, so no await can finish: startup recovery ends the Turn
+        raise
     except BaseException as error:
         await fail_unrun_claim(admission, error)
         raise

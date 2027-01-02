@@ -52,10 +52,11 @@ async def _drain() -> None:
 
     while server_observation._PENDING:
         await asyncio.gather(*list(server_observation._PENDING))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 def _statuses(sid: str) -> dict[str, str]:
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
     from llm.model_status import get_model_status_rows
 
     return {
@@ -67,7 +68,7 @@ def _statuses(sid: str) -> dict[str, str]:
 
 def _available(sid: str) -> dict[str, int]:
     from infra.database import get_db
-    from llm.external_provider import served_model_id
+    from llm.network_row_identity import served_model_id
 
     rows = get_db().execute(
         "SELECT litellm_model, available FROM models WHERE litellm_model LIKE ?",
@@ -266,6 +267,42 @@ def test_only_a_401_or_403_in_the_shown_chain_is_an_endpoint_failure() -> None:
     assert endpoint_failure_of(_wrapped_connection_error()) is None
     assert endpoint_failure_of(_raised(RuntimeError(), _request(401), suppress=False)) == "auth"
     assert endpoint_failure_of(_raised(RuntimeError(), _request(401), suppress=True)) is None
+
+
+def test_reading_a_status_never_imports_a_client_library(monkeypatch) -> None:
+    # The provider-error path runs on the event loop; a cold import there froze it.
+    import sys
+
+    from llm.server_observation import http_status_of
+
+    for name in ("anthropic", "openai", "litellm"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    request = httpx.Request("POST", f"{_CLOUD_BASE}/chat/completions")
+    refused = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(403, request=request),
+    )
+    assert http_status_of(RuntimeError("boom")) is None
+    assert http_status_of(refused) == 403
+    assert not {"anthropic", "openai", "litellm"} & set(sys.modules)
+
+
+def test_a_status_is_read_while_another_thread_is_still_importing_a_library(monkeypatch) -> None:
+    # A half-imported module is already in sys.modules, without its classes.
+    import sys
+    import types
+
+    from llm.server_observation import http_status_of
+
+    for name in ("anthropic", "openai", "litellm"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+
+    request = httpx.Request("POST", f"{_CLOUD_BASE}/chat/completions")
+    refused = httpx.HTTPStatusError(
+        "refused", request=request, response=httpx.Response(403, request=request),
+    )
+    assert http_status_of(RuntimeError("boom")) is None
+    assert http_status_of(refused) == 403
 
 
 @pytest.mark.asyncio

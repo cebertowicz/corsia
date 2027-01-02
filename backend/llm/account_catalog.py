@@ -46,7 +46,7 @@ def account_model_status(account: dict, row: dict, *, project_ids: list, db, mov
 
 
 @fact_memo.fact_reads()
-def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, db=None):
+def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, started_by=(), db=None):
     """Add ``runs_on`` to each harness row: whether its model runs on each permitted account.
 
     The row's own ``status`` stays what the model is, never what one account can
@@ -58,22 +58,23 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
     identity; its account-independent capabilities
     stay for display when the selected account does not offer the model. A scope
     whose policy permits no account for the turn reads ``account_project_denied``.
+    ``started_by`` names the threads that a thread which does not exist yet starts from.
     """
+    from infra.local_only import start_cause
+
     connection = db or get_db()
     try:
         scope = thread_scope(thread_id, db=connection) if thread_id else None
         project = scope["project_id"] if scope else project_id
         requested = get_account(account_id, db=connection) if account_id is not None else None
-        from llm.locality import locality_cause, project_cloud_models_off
-
-        cloud_refusal = locality_cause(
-            thread_local_only=bool(scope and scope["local_only"]),
-            cloud_off=project_cloud_models_off(project, db=connection),
-        )
+        cloud_refusal = start_cause(started_by, project_id=project, db=connection,
+                                    local_only=bool(scope and scope["local_only"]))
         result = []
         # What one account or thread says about every model is read once per scope, never per row.
         bindings: dict[str, Any] = {}
         usage_of: dict[str, dict | None] = {}
+        counts_by_provider: dict[str, dict[str, int]] = {}
+        aliases: dict[str, str] = {}
         for original in rows:
             row = dict(original)
             provider = row.get("connection")
@@ -88,12 +89,20 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
                 if provider not in bindings:
                     bindings[provider] = thread_binding(thread_id, provider, db=connection)
                 owned["binding"] = bindings[provider]
-            selected, selection_reason = scoped_turn_account(
-                provider, thread_id=thread_id, project=project, account_id=explicit,
-                model=row["litellm_model"], db=connection, **owned)
+            if provider not in counts_by_provider:
+                from connections.account_spread import assignment_counts
+
+                # A scope with one permitted account has nothing to rank, so it reads no assignments.
+                counts_by_provider[provider] = assignment_counts(
+                    provider, user_id=scope['user_id'] if scope else None, db=connection
+                ) if len(permitted) > 1 else {}
             for item in permitted:
                 if item["id"] not in usage_of:
                     usage_of[item["id"]] = stored_usage(provider=provider, account_id=item["id"], db=connection)
+            selected, selection_reason = scoped_turn_account(
+                provider, thread_id=thread_id, project=project, account_id=explicit,
+                model=row["litellm_model"], db=connection, counts=counts_by_provider[provider],
+                known={"base": row, "usage": usage_of}, **owned)
             row["runs_on"] = [_runs_on(item, row, project, selected, connection, usage_of[item["id"]])
                               for item in permitted]
             pending = owned.get("binding") and owned["binding"]["pending_account_id"]
@@ -107,10 +116,11 @@ def project_accounts(rows, *, thread_id=None, project_id=None, account_id=None, 
                     _clear_evidence(row)
                     row.update(status="unavailable", status_reason="account_project_denied")
             else:
-                _read_discovered_evidence(row, chosen, connection)
+                _read_discovered_evidence(row, chosen, connection, aliases)
             row["runnable"] = _runnable_status(row)
             _apply_locality(row, cloud_refusal)
             result.append(row)
+        _name_aliases(result, aliases)
         return result
     finally:
         if db is None:
@@ -158,7 +168,7 @@ def _runnable_status(row: dict) -> dict:
     """
     from llm.model_status import USAGE_LIMITED
 
-    selected = next((entry for entry in row["runs_on"] if entry["selected"]), None)
+    selected = turn_entry(row)
     if selected is None:
         return {"status": row["status"], "status_reason": row.get("status_reason")}
     if selected["status"] == "ready" or (
@@ -169,8 +179,26 @@ def _runnable_status(row: dict) -> dict:
     return {"status": "unavailable", "status_reason": selected["status_reason"]}
 
 
-def _read_discovered_evidence(row, account, db) -> None:
-    """Use selected discovery for readiness, retaining base capabilities only for display."""
+def _name_aliases(rows: list[dict], aliases: dict[str, str]) -> None:
+    """Mark a second name for a model (``alias_of``) where the name it stands for can be used instead.
+
+    A list leaves a marked row out, so a name stays unmarked while it is the only one this scope can
+    start: the listed name is switched off, or missing or stopped on the account the turn runs on.
+    """
+    if not aliases:
+        return
+    by_model = {row.get("litellm_model"): row for row in rows}
+    for row in rows:
+        listed = by_model.get(aliases.get(str(row.get("litellm_model"))))
+        if listed is not None and (effective_status(listed)[0] == "ready" or effective_status(row)[0] != "ready"):
+            row["alias_of"] = listed["litellm_model"]
+
+
+def _read_discovered_evidence(row, account, db, aliases: dict[str, str]) -> None:
+    """Use selected discovery for readiness, retaining base capabilities only for display.
+
+    ``aliases`` collects the names this account lists as another name for a model.
+    """
     from connections.account_evidence import discovery_record, readiness_reason
 
     display_capabilities = row["capabilities"]
@@ -182,18 +210,33 @@ def _read_discovered_evidence(row, account, db) -> None:
         own = discovery_record(account)["discovery"]["models"][row["litellm_model"]]
         row.update({key: own.get(key) for key in ("context_window", "resolved_identity")})
         row["capabilities"] = _canonical_capabilities(row, own, db=db)
+        if own.get("alias_of"):
+            aliases[row["litellm_model"]] = f"{row['connection']}/{own['alias_of']}"
+
+
+def turn_entry(row: dict) -> dict | None:
+    """The ``runs_on`` entry of the account a scoped row's next turn runs on, if it has one."""
+    return next((entry for entry in row.get("runs_on") or () if entry.get("selected")), None)
+
+
+def answering_state(row: dict) -> dict:
+    """The part of a scoped row that says whether its next turn runs: its account's entry, or the row itself.
+
+    A row with no selected ``runs_on`` entry (not a harness model, or a scope that denies it)
+    answers for itself. So does one the project's or chat's local-only policy refuses: the
+    entry describes only the account, which can still be ready.
+    """
+    from llm.locality import LOCALITY_REFUSALS
+
+    if row.get("status_reason") in LOCALITY_REFUSALS:
+        return row
+    return turn_entry(row) or row
 
 
 def effective_status(row: dict) -> tuple[str | None, str | None]:
-    """A scoped row's ``(status, status_reason)`` on the account its next turn runs on.
-
-    A row with no selected ``runs_on`` entry (not a harness model, or a scope
-    that denies it) is its own status.
-    """
-    entry = next((item for item in row.get("runs_on") or () if item.get("selected")), None)
-    if entry is None:
-        return row.get("status"), row.get("status_reason")
-    return entry["status"], entry["status_reason"]
+    """A scoped row's ``(status, status_reason)`` for its next turn, from ``answering_state``."""
+    state = answering_state(row)
+    return state.get("status"), state.get("status_reason")
 
 
 def _canonical_capabilities(row: dict, own: dict, *, db) -> dict:

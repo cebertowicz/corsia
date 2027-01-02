@@ -49,6 +49,7 @@ class CorrectionFact:
     source_at: str
     counter: str | None  # None: a plan-sourced fact no classifier judged, counted under any counter
     is_correction: bool
+    sent_back_by_person: bool = False  # the Workflows section counts only these send-backs; the verdict counts all
 
 
 @dataclass(frozen=True)
@@ -75,10 +76,18 @@ class Run:
     corrections: tuple[CorrectionFact, ...] = ()
     cost: float | None = None
     kpi_rows: Mapping[str, tuple[KpiRow, ...]] | None = None  # None: no KPI-row reader yet
+    cost_without_local: bool = False  # the cost leaves out local-model calls, which have no API price
+    worked: bool | None = None  # False: ended with no recorded work (price_snapshot); None: not priced
+    node_ids: tuple[str, ...] = ()  # every node whose corrections are this run's (workflow_run_of)
 
     @property
     def outcome(self) -> bool:
         return self.state in OUTCOME_STATES
+
+    @property
+    def comparable_cost(self) -> float | None:
+        """The cost a verdict compares: unknown when it leaves out local calls, since local calls are not $0."""
+        return None if self.cost_without_local else self.cost
 
     def settled(self, window_days: int, now: datetime) -> bool:
         """Terminal, and its follow-up window has passed."""
@@ -153,7 +162,8 @@ def _sample(measure: PlannedMeasure, run: Run, counter: str | None) -> _Sample |
                     and run.in_window(fact.source_at, measure.window_days))
         return _Sample(float(count), den, 1)
     if measure.name == COST:  # an unknown cost was already called unknown, never 0
-        return None if run.cost is None else _Sample(run.cost, den, 1)
+        cost = run.comparable_cost
+        return None if cost is None else _Sample(cost, den, 1)
     rows = [row for row in (run.kpi_rows or {}).get(measure.name, ())
             if row.label in ALLOWED_LABELS and run.in_window(row.ts, measure.window_days)]
     dens = sum(1 for row in rows if row.part == "den")
@@ -185,7 +195,7 @@ def _blocked(measure: PlannedMeasure, new: Sequence[Run], old: Sequence[Run]) ->
                 if side and labelled * 2 < len(side):
                     return call("not_comparable", "coverage_under_half", kpi=measure.name)
     # Cost per outcome of a side with no outcome is undefined: unknown, never 0.
-    if measure.name == COST and (any(run.cost is None for run in runs)
+    if measure.name == COST and (any(run.comparable_cost is None for run in runs)
                                  or any(side and not any(run.outcome for run in side) for side in (new, old))):
         return call("unknown", "cost_unknown")
     return None

@@ -57,7 +57,7 @@ async def test_fresh_human_send_requests_one_control_read_and_retains_limited_fi
     from infra.held_admission import limited_admission
 
     db, account, receipt = limited_thread
-    control_read = AsyncMock(return_value=True)
+    control_read = AsyncMock(return_value='pass')
     monkeypatch.setattr(harness_usage_check, '_check_codex', control_read)
     # Existing refresh throttling must not suppress this explicit human request.
     monkeypatch.setitem(harness_usage_check._LAST_STARTED, account['id'], __import__('time').monotonic())
@@ -85,7 +85,7 @@ async def test_canonical_explicit_check_reaches_control_read_despite_recent_sche
     from connections import harness_usage_check
 
     _, account, receipt = limited_thread
-    control_read = AsyncMock(return_value=True)
+    control_read = AsyncMock(return_value='pass')
     monkeypatch.setattr(harness_usage_check, '_check_codex', control_read)
     monkeypatch.setitem(harness_usage_check._LAST_STARTED, account['id'], __import__('time').monotonic())
 

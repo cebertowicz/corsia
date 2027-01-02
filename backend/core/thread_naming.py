@@ -7,10 +7,12 @@ no session, tools, or transcript beyond the quoted recent messages.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from loguru import logger
 
+# No reading yet: needs title-call latency and output size, and the lengths of names people set.
 TITLE_MAX_OUTPUT_TOKENS = 1024
 THREAD_TITLE_MAX_CHARS = 80
 TITLE_TIMEOUT_SECONDS = 60.0
@@ -28,27 +30,16 @@ _TITLE_SYSTEM_PROMPT = (
 
 
 def _clean_title(raw: str) -> str | None:
-    """Strip reasoning/thinking content, quotes, punctuation from raw LLM title."""
+    """The first line of a model's title, without thinking tags, quotes, a label or an end period."""
     from llm.think_tags import strip_think_tags
-    title = raw.strip()
 
-    title = strip_think_tags(title) or ""
-
-    lines = [l.strip() for l in title.splitlines() if l.strip()]
-    if len(lines) > 3:
-        title = lines[-1]
-    elif lines:
-        title = lines[0]
-
-    title = title.strip('"').strip("'").strip(".")
+    lines = [line.strip() for line in (strip_think_tags(raw) or "").splitlines() if line.strip()]
+    title = lines[0].strip('"').strip("'").strip(".") if lines else ""
     if title.lower().startswith("title:"):
         title = title[6:].strip()
     if title.lower().startswith("response:"):
         title = title[9:].strip()
-    reject_patterns = ["thinking process", "analyze the", "step 1", "let me", "i need to"]
-    if any(p in title.lower() for p in reject_patterns):
-        return None
-    return title[:THREAD_TITLE_MAX_CHARS] if title else None
+    return title[:THREAD_TITLE_MAX_CHARS] or None
 
 
 def _title_object(raw: object) -> object:
@@ -118,6 +109,7 @@ async def _call_title_llm(prompt: str, model: str, *, thread_id: str | None = No
     from infra.db_async import run_in_db
     from llm.isolated_structured import invoke_isolated_structured
 
+    observed: list[Any] = []
     try:
         target, binary = await run_in_db(_resolve_title_target, model, thread_id)
         if not target.available:
@@ -133,12 +125,50 @@ async def _call_title_llm(prompt: str, model: str, *, thread_id: str | None = No
             max_output_tokens=TITLE_MAX_OUTPUT_TOKENS,
             reasoning_effort=await run_in_db(_title_reasoning_effort, target),
             timeout_seconds=TITLE_TIMEOUT_SECONDS,
-            binary=binary, thread_id=thread_id,
+            binary=binary, thread_id=thread_id, telemetry_sink=observed.append,
         )
     except Exception as e:
         logger.warning("Title generation failed with {}: {}", model, e)
         return None
+    finally:
+        _record_title_usage_detached(observed, thread_id)
     return _clean_title(raw)
+
+
+def _record_title_usage_detached(observed: list[Any], thread_id: str | None) -> None:
+    """Start the usage write in a task of its own, so the title never waits on the ledger."""
+    # llm_usage.thread_id is NOT NULL, so a title call with no thread has no row to write.
+    if thread_id is None or not observed:
+        return
+    try:
+        from infra.background_tasks import track_background_task
+
+        task = asyncio.get_running_loop().create_task(
+            _record_title_usage(observed, thread_id), name="thread_naming:title_usage")
+        track_background_task(task)
+    except Exception as exc:
+        logger.warning("thread title usage telemetry not started: {}", type(exc).__name__)
+
+
+async def _record_title_usage(observed: list[Any], thread_id: str) -> None:
+    """Write the title call's usage to the ledger; a failed write never affects titling."""
+    try:
+        from infra.db_async import run_in_db
+        from infra.llm_usage import record_llm_usage
+        from llm.isolated_contract import recorded_usage
+        from subagents.usage_model import detached_usage_model_id
+
+        for telemetry in observed:
+            if not telemetry.usage_available:
+                continue
+            await run_in_db(
+                record_llm_usage, thread_id,
+                detached_usage_model_id(telemetry, telemetry.reported_model),
+                recorded_usage(telemetry),
+                source="thread_title", ttft_ms=None, harness=telemetry.harness,
+            )
+    except Exception as exc:
+        logger.warning("thread title usage telemetry failed: {}", type(exc).__name__)
 
 
 async def generate_thread_title(messages: list[dict], model: str, *, thread_id: str | None = None) -> str | None:

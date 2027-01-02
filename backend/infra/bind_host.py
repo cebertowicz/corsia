@@ -19,9 +19,9 @@ service never crash-loops on it.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
+
+from infra.fs_durability import write_atomic
 
 LOCAL_BIND = "127.0.0.1"
 SERVER_BIND = "0.0.0.0"
@@ -99,18 +99,7 @@ def recorded_setup(path: Path) -> str | None:
 def _write_payload(bootstrap: Path, payload: dict) -> None:
     """Atomically save an already-validated bootstrap payload."""
     encoded = json.dumps(payload, indent=2) + "\n"
-    descriptor, temporary = tempfile.mkstemp(
-        dir=bootstrap.parent, prefix=f".{bootstrap.name}.", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, bootstrap)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    write_atomic(bootstrap, encoded.encode("utf-8"), mode=0o600)
 
 
 def write_setup(path: Path, setup: str) -> None:

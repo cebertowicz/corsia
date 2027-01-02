@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { agentComment, openLivePair, reviewerSession, suggest } from '../support/liveConcurrency';
+import { agentComment, openLivePair, reviewerThread, suggest } from '../support/liveConcurrency';
 import { deleteRenderedLine, seedLiveDocument } from '../support/liveDocument';
 import { beginComment, insertPrefix } from '../support/liveCommentProof';
 import { TEST_TOKEN } from '../support/corsia';
@@ -18,7 +18,7 @@ for (const box of ['draft', 'reply'] as const) for (const [action, width, height
 		test.setTimeout(120_000);
 		const quote = box === 'draft' ? 'draft target text' : 'thread target text';
 		const doc = await seedLiveDocument(request, `steady-${box}-${action}-${width}`, 'lead text\ndraft target text\nthread target text\nsuggestion text\nother text\n');
-		const agent = await reviewerSession(request, `${box}-${action}-${width}-${Date.now()}`);
+		const agent = await reviewerThread(request, `${box}-${action}-${width}-${Date.now()}`);
 		const root = await agentComment(request, doc, agent.id, 'thread target text', 'Existing thread');
 		const suggestion = await suggest(request, doc, agent.id, 'suggestion text', 'replacement text', 'Existing suggestion');
 		let changes = 0;

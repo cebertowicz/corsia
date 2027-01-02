@@ -2,6 +2,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ArtifactTabStrip from './ArtifactTabStrip.svelte';
 import type { ArtifactTab } from '$lib/stores/artifactWorkspace';
+import { emailDraftHeaders } from '$lib/stores/emailDraftHeaders';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
@@ -27,6 +28,7 @@ afterEach(() => {
 	if (component) unmount(component);
 	component = null;
 	host.remove();
+	emailDraftHeaders.set({});
 });
 
 function renderStrip(overrides: Partial<{
@@ -49,6 +51,15 @@ function renderStrip(overrides: Partial<{
 }
 
 describe('ArtifactTabStrip', () => {
+	it('updates the tab and its close label when an email subject changes', () => {
+		renderStrip();
+		flushSync(() => emailDraftHeaders.set({ 'art-1': { id: 'draft', header: { text: 'Subject: First subject', recipients: [] } } }));
+		expect(host.querySelector('.tab-title')?.textContent).toContain('First subject');
+		expect(host.querySelector('.tab-close')?.getAttribute('aria-label')).toBe('Close First subject');
+		flushSync(() => emailDraftHeaders.set({ 'art-1': { id: 'draft', header: { text: 'Subject: Updated subject', recipients: [] } } }));
+		expect(host.querySelector('.tab-title')?.textContent).toContain('Updated subject');
+	});
+
 	it('renders every tab title and marks the active one selected', () => {
 		renderStrip({ activeKey: 'tab-2' });
 		const tabEls = host.querySelectorAll('[role="tab"]');
@@ -106,14 +117,14 @@ describe('ArtifactTabStrip', () => {
 		expect(onSelect).toHaveBeenCalledWith('tab-3'); // wraps to the last tab
 	});
 
-	it('scrolls the active and keyboard-focused tab into view', async () => {
+	it('starts with the active tab in view, and scrolls to a keyboard-focused one', async () => {
 		const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
 		const scrollIntoView = vi.fn();
 		Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
 		try {
 			renderStrip({ activeKey: 'tab-3' });
 			await tick();
-			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+			expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
 
 			scrollIntoView.mockClear();
 			host.querySelectorAll<HTMLElement>('[role="tab"]')[1].focus();

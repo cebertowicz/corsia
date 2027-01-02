@@ -355,7 +355,7 @@ async def test_updating_an_external_endpoint_retains_its_model_settings_and_key(
 ) -> None:
     """An edit changes endpoint configuration, never its stable model identity."""
     from api import network_server_helpers as helpers
-    from api.network_servers import UpdateExternalServerBody
+    from api.network_servers import UpdateServerBody
     from infra.database import get_db
     from llm import network_discovery as nd
 
@@ -381,7 +381,7 @@ async def test_updating_an_external_endpoint_retains_its_model_settings_and_key(
     # host it was saved for.
     result = await helpers.update_external_server(
         sid,
-        UpdateExternalServerBody(base_url="https://old.example.com/v2", dialect="anthropic"),
+        UpdateServerBody(base_url="https://old.example.com/v2", dialect="anthropic"),
     )
 
     assert result == {"ok": True, "server_id": sid, "status": "online", "models": 1}
@@ -399,7 +399,7 @@ async def test_a_failed_external_endpoint_update_leaves_existing_state_unchanged
     isolated_db, monkeypatch,
 ) -> None:
     from api import network_server_helpers as helpers
-    from api.network_servers import UpdateExternalServerBody
+    from api.network_servers import UpdateServerBody
     from llm import network_discovery as nd
 
     sid = nd.upsert_server(
@@ -412,7 +412,7 @@ async def test_a_failed_external_endpoint_update_leaves_existing_state_unchanged
     with pytest.raises(HTTPException, match="bad probe"):
         await helpers.update_external_server(
             sid,
-            UpdateExternalServerBody(
+            UpdateServerBody(
                 base_url="https://new.example.com/v1", dialect="anthropic", api_key="new-key",
             ),
         )

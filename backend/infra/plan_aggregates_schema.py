@@ -1,8 +1,7 @@
 """Stored subtree aggregates of structured-plan nodes (#731).
 
-One definition of the columns, indexes and the narrowed revision trigger, shared
-by the fresh-install schema (`infra.plan_schema`) and the 105 -> 106 migration, so
-the two cannot diverge. `plans.aggregates` is the only writer of these columns
+One definition of the columns, indexes and the narrowed revision trigger for the
+fresh-install schema (`infra.plan_schema`). `plans.aggregates` is the only writer of these columns
 (`sent_back` aside, which `plans.service.touch_node` sets with the transition).
 
 Names follow the design (shared/planning/plans-reads-scale-with-open-work):
@@ -64,7 +63,6 @@ PLAN_AGGREGATE_COLUMNS: tuple[tuple[str, str], ...] = tuple(
 )
 
 NODE_AGGREGATE_NAMES = frozenset(name for name, _ in NODE_AGGREGATE_COLUMNS)
-PLAN_AGGREGATE_NAMES = frozenset(name for name, _ in PLAN_AGGREGATE_COLUMNS)
 
 #: Every ``plan_nodes`` column that existed before the aggregates. The plan
 #: revision trigger fires on an update of these only, so a hook write that

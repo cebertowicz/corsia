@@ -14,7 +14,6 @@ import e2e_pressure_fixture as pressure_fixture
 def seed_mock_catalog() -> None:
     """Insert a synthetic model row for mock-mode UI tests."""
     from infra.database import get_db
-    from infra import state as _state
 
     db = get_db()
     now = "2026-01-01T00:00:00Z"

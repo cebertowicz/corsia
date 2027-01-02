@@ -60,6 +60,49 @@ async def test_navigation_does_not_block_input_and_its_result_is_delivered(monke
 
 
 @pytest.mark.asyncio
+async def test_relay_delivers_next_input_after_unacknowledged_key(monkeypatch):
+    from host_access import browser_cdp, browser_pane
+
+    sent = []
+    delivered = asyncio.Event()
+    class Socket:
+        async def send(self, message):
+            sent.append(json.loads(message))
+            if len(sent) == 2:
+                delivered.set()
+        async def recv(self):
+            if len(sent) == 1:
+                await asyncio.Event().wait()
+            return json.dumps({'id': 1, 'result': {}})
+        async def close(self):
+            pass
+    async def connect(*_args, **_kwargs):
+        return Socket()
+    async def endpoint(*_args):
+        return 'ws://page'
+    async def follow(*_args):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(browser_stream, '_follow_page', follow)
+    monkeypatch.setattr(browser_cdp.websockets, 'connect', connect)
+    monkeypatch.setattr(browser_cdp.browser_cdp_input, 'INPUT_ACK_TIMEOUT', 0.02)
+    monkeypatch.setattr(browser_pane, '_page_endpoint', endpoint)
+    class Pane(FakePane):
+        async def receive_text(self):
+            if self.messages:
+                return self.messages.pop(0)
+            await delivered.wait()
+            raise WebSocketDisconnect()
+    def key(key):
+        return json.dumps({'type': 'input_keyboard', 'eventType': 'keyUp', 'key': key,
+                           'code': 'KeyA', 'keyCode': 65, 'modifiers': 0})
+    pane = Pane([key('a'), key('b')])
+    with pytest.raises(WebSocketDisconnect):
+        await asyncio.wait_for(browser_stream._relay(pane, 'thread', 'user'), 1)
+    assert [message['params']['key'] for message in sent] == ['a', 'b']
+    assert not any(json.loads(item).get('type') == 'pane_error' for item in pane.text)
+
+
+@pytest.mark.asyncio
 async def test_refused_pane_fit_is_sent_to_the_connected_pane(monkeypatch):
     from host_access.browser_session_state import BrowserSessionError
     delivered = asyncio.Event()
@@ -219,7 +262,7 @@ async def test_clipboard_transport_failure_reports_error_and_allows_retry(monkey
 @pytest.mark.asyncio
 async def test_one_runner_keeps_one_waiting_navigation_and_the_newest_appearance(monkeypatch):
     first_started, third_started = asyncio.Event(), asyncio.Event()
-    release_first, release_third, delivered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    release_first, release_third, delivered, superseded = (asyncio.Event() for _ in range(4))
     commands, results = [], []
 
     async def open_url(_thread_id, url, _connection_token):
@@ -252,6 +295,8 @@ async def test_one_runner_keeps_one_waiting_navigation_and_the_newest_appearance
             result = json.loads(payload)
             if result.get("type") == "navigate_result":
                 results.append(result)
+                if result.get("error") == "Superseded by a newer navigation":
+                    superseded.set()
                 if len(results) == 3:
                     delivered.set()
 
@@ -265,6 +310,7 @@ async def test_one_runner_keeps_one_waiting_navigation_and_the_newest_appearance
     relay = asyncio.create_task(browser_stream._relay(pane, "thread", "user"))
     try:
         await asyncio.wait_for(first_started.wait(), 1)
+        await asyncio.wait_for(superseded.wait(), 1)
         release_first.set()
         await asyncio.wait_for(third_started.wait(), 1)
         # Nothing else ran beside the running navigation, and the replaced one never started.

@@ -165,11 +165,24 @@ def test_missing_dedupe_attribute_is_refused_with_the_prescribed_text(tmp_path: 
     assert counter(db, "record_refused") == 1 and rows(db) == []
 
 
-@pytest.mark.parametrize("when", ["2020-01-02T00:00:00Z", "2999-01-01T00:00:00Z", "yesterday"])
-def test_time_outside_the_window_is_refused(tmp_path: Path, when: str) -> None:
+@pytest.mark.parametrize("when, stored", [
+    ("2020-01-02T00:00:00Z", "2020-01-02T00:00:00+00:00"),
+    ("1999-06-01T08:00:00-07:00", "1999-06-01T15:00:00+00:00"),
+    ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00"),
+])
+def test_any_past_time_is_kept(tmp_path: Path, when: str, stored: str) -> None:
+    db = world(tmp_path)
+    admitted = admit(db, source="agent", provenance="agent_recorded", owner_thread_id=QG, event_name="qa.review.completed", attributes=GOOD, run_id="r", ts=when)
+    assert admitted.refusal is None and admitted.result.inserted
+    assert db.execute("SELECT ts FROM outcome_events").fetchone()[0] == stored
+
+
+# The last one is a real ISO time whose UTC instant falls before year 1, which can't be stored.
+@pytest.mark.parametrize("when", ["2999-01-01T00:00:00Z", "yesterday", "0001-01-01T00:00:00+05:00"])
+def test_a_future_or_unreadable_time_is_refused(tmp_path: Path, when: str) -> None:
     db = world(tmp_path)
     refused = admit(db, source="agent", provenance="agent_recorded", owner_thread_id=QG, event_name="qa.review.completed", attributes=GOOD, run_id="r", ts=when)
-    assert refused.refusal.startswith(f"qa.review.completed: time {when} is outside the window (not older than 400 days, not more than 5 minutes ahead)")
+    assert refused.refusal.startswith(f"qa.review.completed: time {when} can't be used (it must be an ISO 8601 time, not more than 5 minutes ahead)")
     assert counter(db, "record_refused") == 1 and rows(db) == []
 
 
@@ -184,6 +197,22 @@ def test_invalid_attribute_values_keep_the_row_and_explain_each_drop(tmp_path: P
     assert 'attribute "extra" is not declared' in joined
 
 
+@pytest.mark.parametrize("sent", ["mail.e2x0", "a", "zz"])
+def test_a_refusal_lists_the_nearest_names_and_does_not_grow_with_the_file(tmp_path: Path, sent: str) -> None:
+    db = world(tmp_path)
+    kinds = ", ".join(f"k{n:03}" for n in range(400))
+    events = "".join(f"  mail.e{n:03}:\n    attributes: {{ref: id, kind: {{enum: [{kinds}]}}}}\n    dedupe: [ref]\n" for n in range(400))
+    sync(db, owner_thread_id=OTHER, path=f"/w/.threads/{OTHER}/measures.yaml", text=f"schema: corsia.measures/1\nnamespace: mail\nevents:\n{events}")
+    send = lambda name, attributes: admit(db, source="agent", provenance="agent_recorded", owner_thread_id=OTHER, event_name=name, attributes=attributes, run_id="r")  # noqa: E731
+    send(sent, {})
+    undeclared = status(db, OTHER)["recent_refusals"][-1]
+    assert undeclared.count("mail.e") == 20 + sent.startswith("mail.e") and "and 380 more in your measures.yaml" in undeclared
+    assert sent != "mail.e2x0" or "mail.e299, mail.e300" in undeclared
+    dropped = " ".join(send("mail.e001", {"ref": "m1", "kind": "k2x"}).notes)
+    assert "k299, k300" in dropped and "and 380 more in your measures.yaml; the attribute was dropped" in dropped
+    assert len(undeclared) < 500 and len(dropped) < 500
+
+
 def test_registry_loads_from_the_database_after_a_restart(tmp_path: Path) -> None:
     db = world(tmp_path)
     REGISTRY.reset()
@@ -196,6 +225,17 @@ def test_credential_looking_value_is_not_echoed_in_the_refusal_text(tmp_path: Pa
     secret = "sk-" + "a1B2c3D4" * 5
     admitted = admit(db, source="agent", provenance="agent_recorded", owner_thread_id=QG, event_name="qa.review.completed", attributes={**GOOD, "model": secret}, run_id="r")
     assert secret not in " ".join(admitted.notes) and "[credential]" in " ".join(admitted.notes)
+
+
+@pytest.mark.parametrize("sent, shown", [("k" * 500, "k" * 60), ("password=" + "a1B2c3D4" * 5, "[credential]")])
+def test_a_senders_key_and_time_are_shortened_and_masked_in_the_text(tmp_path: Path, sent: str, shown: str) -> None:
+    db = world(tmp_path)
+    record = {"source": "agent", "provenance": "agent_recorded", "owner_thread_id": QG, "event_name": "qa.review.completed", "run_id": "r"}
+    admitted = admit(db, **record, attributes={**GOOD, sent: "x"})
+    assert admitted.notes == (f'qa.review.completed: attribute "{shown}" is not declared; the attribute was dropped. Declare it on the event and run measure_sync, or stop sending it.',)
+    refused = admit(db, **record, attributes=GOOD, ts=sent)
+    assert refused.refusal is not None and refused.refusal.startswith(f"qa.review.completed: time {shown} can't be used")
+    assert not any(sent in note for note in REGISTRY.refusals[QG])
 
 
 def test_status_for_an_agent_with_no_intake_is_empty(tmp_path: Path) -> None:

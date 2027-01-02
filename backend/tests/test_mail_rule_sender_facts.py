@@ -16,7 +16,7 @@ from events.connectors import get_manifest, mail_poller as poller
 from events.rule_match import matches
 from events.rule_outcomes import Rule
 from infra.database import get_db
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tools.event_rules import EventRulesTool
 
 PROVIDERS = {"google": "gmail", "microsoft": "microsoft", "mailhost": "mailhost"}
@@ -118,7 +118,7 @@ def _agent(thread_id: str, project: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
         _write("INSERT INTO projects (id, name, created_at, updated_at) VALUES (?,?,?,?)",
                project, project, now, now)
-    mk_session(thread_id, project_id=project)
+    mk_thread(thread_id, project_id=project)
     _write("UPDATE threads SET agent_enabled=1 WHERE id=?", thread_id)
 
 

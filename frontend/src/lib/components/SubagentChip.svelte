@@ -72,7 +72,7 @@
 	}
 </script>
 
-<button class="sa-chip" class:running onclick={open}>
+<button class="sa-chip press-tint" class:running onclick={open}>
 	{#if isSubagent && (status === 'ready' || status === 'closed')}
 		<span class="sa-check" class:done={status === 'closed'}>✓</span>
 	{:else}

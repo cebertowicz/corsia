@@ -2,10 +2,10 @@
 
 The one place that decides these: the document header shows them, comment
 delivery (new comments and re-opens alike) asks ``comment_recipients``, and the
-ownership PUT asks ``change_refusal`` and ``ownership``'s choices before
+ownership PUT asks ``ownership``'s choices before
 changing either. Who owns it follows the registry owner alone, the same reading
 ``may_edit_document`` makes: a ``ui`` owner is the person's, so agents suggest;
-a ``project:`` owner is no one's.
+a ``project:`` owner is represented by that project's conductor.
 
 A supervisor pick is checked once, when the person makes it: it must be one of
 ``ownership``'s choices. Every reader then takes the stored pick as it is while
@@ -35,15 +35,7 @@ log = logging.getLogger(__name__)
 
 SUPERVISOR_KEY = "supervisor_thread_id"
 
-# The refusal sentences the screen shows, in the payload before a pick and in the 409 after one.
-MULTI_PERSON_REFUSAL = "Only an agent can own a document when more than one person uses CORSIA here."
-SHARED_REFUSAL = (
-    "Everyone here shares this document, so its owner and supervisor can’t be changed "
-    "while more than one person uses CORSIA. Ask CORSIA to give it an agent as its owner."
-)
-RELEASED_REFUSAL = "No one owns this document, so an owner or supervisor can’t be picked. Ask CORSIA to give it an owner."
-
-
+# Supervisor picks are stored in artifact identity metadata.
 def _thread(db, thread_id: str | None):
     if not thread_id:
         return None
@@ -74,10 +66,10 @@ def _status(row, paused: set[str]) -> str:
 
 
 def owner_kind(owner: str | None) -> str:
-    """``person`` for the ``ui`` owner (agents suggest there), ``none`` for no owner or a ``project:`` owner."""
+    """Classify the stored owner without treating a project as a person."""
     if owner == UI_PRINCIPAL:
         return "person"
-    if owner is None or is_owner_sentinel(owner):
+    if not owner or is_owner_sentinel(owner):
         return "none"
     return "agent"
 
@@ -121,6 +113,13 @@ def _supervisor(
     return None, "none"
 
 
+def effective_supervisor(db, artifact: dict[str, Any], *, owner: str | None, workspace: Path):
+    """Resolve the same effective supervisor for the header and other consumers."""
+    return _supervisor(
+        db, owner, stored_pick(artifact), lambda: (_scope(db, artifact, workspace) or (None, None))[1],
+    )
+
+
 def comment_recipients(db, artifact: dict[str, Any], *, workspace: Path) -> tuple[str, ...]:
     """Who every comment on a document goes to, and exactly who a re-open goes to.
 
@@ -129,55 +128,69 @@ def comment_recipients(db, artifact: dict[str, Any], *, workspace: Path) -> tupl
     document with neither still reaches the agent that last owned it.
     """
     owner = artifact_owner(str(artifact["id"]), db=db)
-    row, _source = _supervisor(
-        db, owner, stored_pick(artifact), lambda: (_scope(db, artifact, workspace) or (None, None))[1],
-    )
-    found = tuple(dict.fromkeys(str(who) for who in (row["id"] if row is not None else None, owner) if who))
+    row, _source = effective_supervisor(db, artifact, owner=owner, workspace=workspace)
+    recipient_owner = (scope_conductor(owner.removeprefix("project:"), db=db) or UI_PRINCIPAL
+                       if owner and owner.startswith("project:") else owner)
+    found = tuple(dict.fromkeys(str(who) for who in (row["id"] if row is not None else None, recipient_owner) if who))
     released_owner = artifact.get("parent_thread_id")
-    return found or ((str(released_owner),) if released_owner else ())
+    return found or ((str(released_owner),) if owner is None and owner_kind(released_owner) == "agent" else ())
 
 
-def is_multi_person(db) -> bool:
-    """More than one person account uses this CORSIA.
+# Who may own an instruction or standards file: registry.instruction_owners.check_owner_change picks one.
+# The owner picker shows the person this one; the others answer an agent's tool call or the rehome API.
+PERSON_OWNER_REFUSAL = (
+    "Couldn’t change the owner. Agents follow this document as instructions, so pick yourself or {agents}."
+)
+PERSON_ONLY_OWNER_REFUSAL = (
+    "Couldn’t change the owner. Agents follow this document as instructions, so only you can own it."
+)
+INSTRUCTION_FILE_REFUSAL = (
+    "`{path}` is an instruction file every agent in {scope} loads, so only the person or {lead} (this scope's "
+    "lead) may own it. Ownership was not changed. Hand it to one of them instead; to change what it says, "
+    "suggest the edit with `doc_comment_create`."
+)
+STANDARDS_FILE_REFUSAL = (
+    "`{path}` holds the standards for the {workflow_ref} workflow, so only the person or {workflow_owner} "
+    "(that workflow's owner) may own it. Ownership was not changed. Hand it to one of them instead; to change "
+    "what it says, suggest the edit with `doc_comment_create`."
+)
+UNCHOSEN_OWNER_REFUSAL = (
+    "`{path}` is an instruction file agents load, so it needs an owner the person or {who} chose. "
+    "{what} was refused. Ask {who} to take it on, or put the file outside `context/` and `shared/standards/`."
+)
+# The same two sentences when no agent may own the file (its scope has no lead agent).
+INSTRUCTION_FILE_NO_LEAD_REFUSAL = (
+    "`{path}` is an instruction file every agent in {scope} loads, and {scope} has no lead agent, so only the "
+    "person may choose its owner. Ownership was not changed. To change what it says, suggest the edit with "
+    "`doc_comment_create`."
+)
+UNCHOSEN_OWNER_NO_LEAD_REFUSAL = (
+    "`{path}` is an instruction file agents load, so it needs an owner the person chose. "
+    "{what} was refused. Ask the person to take it on, or put the file outside `context/` and `shared/standards/`."
+)
+AGENT_FILE_REFUSAL = (
+    "`{path}` is {agent}'s own instructions, so only {agent} or the person may own it. Ownership was not changed."
+)
 
-    The one home for this check, read once per request and passed on: the
-    ownership PUT refuses a person taking a document over on exactly this
-    condition, and the ownership payload reports it so the control never
-    offers "You" an action that would be refused.
-    """
-    return person_accounts(db) > 1
 
+def ownership(
+    db, artifact: dict[str, Any], *, user_id: str, workspace: Path,
+    owner_agents: tuple[str, ...] | None,
+) -> dict[str, Any]:
+    """Return the owner, effective supervisor and scoped picker choices for a document.
 
-def change_refusal(owner: str | None, *, multi_person: bool) -> str | None:
-    """Why no one may change this document's owner or supervisor, or ``None`` when the person may.
-
-    The one decision: the payload shows it before a pick and the ownership PUT
-    answers it as a 409. A document nobody owns has no owner to change. A
-    ``ui`` or ``project:`` document is shared by everyone on the install, so
-    while more than one person uses it, no one person re-routes its comments
-    or moves it into their own agents.
-    """
-    if owner is None:
-        return RELEASED_REFUSAL
-    if multi_person and is_owner_sentinel(owner):
-        return SHARED_REFUSAL
-    return None
-
-
-def ownership(db, artifact: dict[str, Any], *, user_id: str, workspace: Path, multi_person: bool) -> dict[str, Any]:
-    """The owner, the effective supervisor and the picker's choices for one document.
-
-    The choices are the only agents the ownership PUT accepts: the document's
-    own scope's ``pickable_agents``, and none while the document can't be
-    changed or its scope can't be resolved.
+    ``owner_agents`` is the document's allowed agents (``registry.instruction_owners.owner_agents_at``), read by
+    the caller before any write transaction: the agents the Owner picker offers, or None for all.
     """
     owner = artifact_owner(str(artifact["id"]), db=db)
-    kind = owner_kind(owner)
+    display_owner = (scope_conductor(owner.removeprefix("project:"), db=db)
+                     if owner and owner.startswith("project:") else owner)
+    kind = owner_kind(display_owner)
+    owner_user_id = parse_metadata(artifact.get("metadata")).get("owner_user_id")
     scope = _scope(db, artifact, workspace)
-    owner_row = _thread(db, owner) if kind == "agent" else None
-    row, source = _supervisor(db, owner, stored_pick(artifact), lambda: scope[1] if scope is not None else None)
-    refusal = change_refusal(owner, multi_person=multi_person)
-    agents = [] if refusal or scope is None else pickable_agents(scope[0], user_id, db=db)
+    owner_row = _thread(db, display_owner) if kind == "agent" else None
+    row, source = effective_supervisor(db, artifact, owner=owner, workspace=workspace)
+    agents = [] if scope is None else pickable_agents(scope[0], user_id, db=db)
     paused = _paused_threads(db, [str(agent["id"]) for agent in agents] + ([str(row["id"])] if row is not None else []))
     status = _status(row, paused)
     supervisor = None if row is None else {
@@ -189,20 +202,17 @@ def ownership(db, artifact: dict[str, Any], *, user_id: str, workspace: Path, mu
         for agent in agents
     ]
     return {
-        "owner": {"kind": kind, "id": owner if kind == "agent" else None,
-                  "name": str(owner_row["title"] or owner) if owner_row is not None else None,
-                  "label": person_owner_label(owner, db=db, multi_person=multi_person)},
+        "owner": {"kind": kind, "id": display_owner if kind == "agent" else None,
+                  "name": str(owner_row["title"] or display_owner) if owner_row is not None else None,
+                  "label": person_owner_label(owner, db=db, user_id=user_id,
+                                              owner_user_id=owner_user_id),
+                  "recorded_viewer": owner == "ui" and bool(owner_user_id) and owner_user_id == user_id},
         "supervisor": supervisor,
         "can_act": status == "ready",
-        "multi_person": multi_person,
-        "can_change": refusal is None,
-        "refusal": refusal,
-        "multi_person_refusal": MULTI_PERSON_REFUSAL if multi_person else None,
         # None when the scope couldn't be resolved, so the picker says it couldn't load rather than "no agents".
         "scope": None if scope is None else "project" if scope[0] is not None else "workspace",
         "choices": choices,
+        # The choices the Owner picker offers beside the person; None when it offers every choice.
+        "owner_choices": None if owner_agents is None else [
+            choice["id"] for choice in choices if choice["id"] in owner_agents],
     }
-
-
-def person_accounts(db) -> int:
-    return int(db.execute("SELECT COUNT(*) FROM users").fetchone()[0])

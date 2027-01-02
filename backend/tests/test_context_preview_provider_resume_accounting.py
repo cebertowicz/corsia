@@ -208,9 +208,10 @@ async def test_preview_route_returns_an_estimate(monkeypatch):
         assert original is thread_runtime._load_next_turn_context_snapshot_preview
         return preview
 
-    monkeypatch.setattr(
-        thread_runtime, "authenticate", lambda _token: {"id": "test-user"}
-    )
+    async def _auth(_token):
+        return {"id": "test-user"}
+
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth)
     monkeypatch.setattr(thread_runtime, "run_in_db", run_in_db)
     monkeypatch.setattr(
         "infra.runtime_truth.read_runtime_truth", AsyncMock(return_value={}),
@@ -236,9 +237,10 @@ async def test_absent_preview_still_maps_to_404(monkeypatch):
     from api import thread_runtime
     from fastapi import HTTPException
 
-    monkeypatch.setattr(
-        thread_runtime, "authenticate", lambda _token: {"id": "test-user"}
-    )
+    async def _auth(_token):
+        return {"id": "test-user"}
+
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth)
 
     async def run_in_db(*_args):
         return None

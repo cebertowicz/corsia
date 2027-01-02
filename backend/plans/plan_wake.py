@@ -7,20 +7,19 @@ looks like, one identity rule, and one answer to "was this thread told?".
 
 What it will not do:
 
-- **Wake the actor that caused the result.** A thread that closed its own task,
-  or whose own call settled and took its next task, has already seen it. The
-  causing executor is named by the caller, because the write knows it and the
-  audit actor does not (a dispatch settle carries no actor).
-- **Wake a thread that cannot take input.** An archived, purged or still
-  model-less recipient is skipped, because the plan state that gave it work is
-  durable and liveness wakes it once it can take input. Every other rejection
-  is a defect, and is raised rather than hidden.
+- **Wake the actor that caused a result it has seen.** A thread that closed its
+  own task, or whose own call settled and took its next task, has seen it; a
+  question its close withdrew, it has not. The caller names the causing executor,
+  as the write knows it and the audit actor does not (a dispatch settle has none).
+- **Wake a thread that cannot take input.** An archived or purged recipient is
+  skipped. A still model-less one is skipped when the plan state that gave it work
+  is durable and liveness wakes it once it can; news nothing offers again is kept
+  for its first model. Every other rejection is a defect, raised rather than hidden.
 
 The identity of the input is ``plan-wake:{kind}:{subject}:{revision}``, with
 ``:{about}`` when the result concerns a second node the subject alone does not
 name: the same result appended twice is the same input, and a later result
-about the same subject is a new one. The words come from ``prompts.plan_wakes``; the facts come
-from Plans.
+about the same subject is a new one. The words come from ``prompts.plan_wakes``.
 """
 
 from __future__ import annotations
@@ -38,10 +37,16 @@ ASK_RELEASED = "ask_released"
 CHILD_RETURNED = "child_returned"
 #: A submission this thread made or returned was rejected; it now holds the revision.
 REVISION_REQUESTED = "revision_requested"
+#: A reviewer's verdict settled a review step this thread authored (``plans.review_settle``).
+REVIEW_PASSED = "review_passed"
+REVIEW_FAILED = "review_failed"
+REVIEW_MOVED_ON = "review_moved_on"  # sent back uncounted: the work changed after it was read
 #: A canonical task's requirements changed while this thread has live work under it.
 INTENT_REVISED = "intent_revised"
 #: The person's new words may bear on a running task this thread owns (``plans.person_input``).
 INTENT_INPUT = "intent_input"
+#: Only other agents' items landed on a page task this thread is working (``plans.person_input``).
+PAGE_INPUT = "page_input"
 #: A task one of this thread's tasks depends on settled: in another plan, or
 #: failed or closed by someone else in its own (``plans.cross_plan``).
 PREREQUISITE_SETTLED = "prerequisite_settled"
@@ -49,6 +54,10 @@ PREREQUISITE_SETTLED = "prerequisite_settled"
 CONDUCTOR_TASK_SETTLED = "conductor_task_settled"
 #: The weekly review of this thread's plan's Later pile (``plans.later_review``).
 LATER_REVIEW = "later_review"
+#: A question this thread asked was withdrawn as its source task closed (``decision_lifecycle.withdraw_for_closed_source``).
+DECISION_WITHDRAWN = "decision_withdrawn"
+#: The review of the person's Activity this thread leads (``plans.ask_review``); its subject is the scope.
+ACTIVITY_REVIEW = "activity_review"
 
 def wake_id(kind: str, subject_id: str, revision: int | str, about: str | None = None) -> str:
     """The durable identity of one wake, so a reader can ask whether it was sent."""
@@ -69,11 +78,10 @@ def append_input(
 
     The single place this domain turns a plan result into an input: one
     admission guard, one digest boundary, one role/intent/delivery shape (a
-    system context-event wake, like every routed event). What
-    genuinely differs between results is passed in -- identity, words,
-    metadata, whether a currency condition travels with it, and whether a
-    model-less recipient is a skip or takes the input to hold for a model --
-    so the kinds cannot drift apart into two writers again.
+    system context-event wake, like every routed event). What genuinely differs
+    between results is passed in -- identity, words, metadata, whether a currency
+    condition travels with it, and whether a model-less recipient is a skip or takes
+    the input to hold for a model -- so the kinds cannot drift into two writers again.
 
     Returns the accepted input, or None when the recipient cannot take input.
     """
@@ -93,7 +101,10 @@ def append_input(
         # A wake is not invented for a thread that cannot run it: the plan
         # keeps the work pending and offers it again once a model exists.
         return None
-    materialize_pending_digest(db, recipient)
+    from infra.db_hold_spans import span
+
+    with span("digest"):
+        materialize_pending_digest(db, recipient)
     from prompts import plan_wakes as wakes
 
     # A plan input is a context event, in the one shape every event wake has
@@ -133,6 +144,8 @@ def append(
     about: str | None = None,
     open_node_id: str | None = None,
     account_hold_state: Literal['unready', 'pending_resume'] | None = None,
+    chip: str | None = None,
+    keep_for_model: bool = False,
 ) -> str | None:
     """Append one news wake to a recipient thread.
 
@@ -142,10 +155,12 @@ def append(
     delegated step's worker names that step and worker (``delegated_step_id``,
     ``delegated_worker``): it stays worth a Turn while the step is open, free
     of holds, and still delegated to that worker (``wake_currency``). A wake
-    naming ``open_node_id`` stays worth one while that task is open.
+    naming ``open_node_id`` stays worth one while that task is open; its delegated step, through a hold too.
     The duplicate check before the insert guarantees one input per identity,
     whatever text a repeat carries: an existing identity returns that input.
-    Repeated observations cannot re-send even when their text changes.
+    Repeated observations cannot re-send even when their text changes. ``chip``
+    replaces the kind's fixed transcript line, to name the object it is about.
+    ``keep_for_model`` queues news nothing offers again for a recipient with no model, as an answer is kept.
     """
     from automation.continuation.models import StaleContinuation
     from plans import wake_currency
@@ -162,19 +177,15 @@ def append(
             message_id=message_id,
             content=content,
             metadata={
-                "event_type": f"plan.{kind}",
-                "origin": "plan",
-                "plan_id": plan_id,
-                "node_id": subject_id,
+                "event_type": f"plan.{kind}", "origin": "plan", "plan_id": plan_id, "node_id": subject_id,
                 **({'account_hold_state': account_hold_state} if account_hold_state is not None else {}),
+                **({'summary': chip} if chip else {}),
             },
             continuation=wake_currency.condition(
                 plan_id=plan_id, kind=kind, subject_id=subject_id, revision=revision,
-                delegated_step_id=delegated_step_id,
-                delegated_worker=delegated_worker,
-                open_node_id=open_node_id,
+                delegated_step_id=delegated_step_id, delegated_worker=delegated_worker, open_node_id=open_node_id,
             ),
-            skip_when_model_less=True,
+            skip_when_model_less=not keep_for_model,
         )
     except StaleContinuation:
         # The wake stopped being worth a Turn between deciding to send it and
@@ -222,19 +233,24 @@ def with_next(db, plan_id: str, executor: str, line: str, **facts) -> str:
     from plans.withheld_projection import wake_next
 
     block = close_next.executor_next(db, plan_id, executor)
-    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db)
+    block = wake_next(block, recipient=executor, plan_id=plan_id, db=db, sent=True)
     return f"{line}\n{json.dumps({**facts, 'next': block}, sort_keys=True)}"
 
 
 #: The result wake is bounded like every default read (brief: numeric budgets).
 RETURNED_STEPS_MAX = 12
-RETURNED_TITLE_MAX_BYTES = 96
 RETURNED_EVIDENCE_MAX_BYTES = 480
 
 def notify_returned(
     db, *, node_id: str, child_plan_id: str, worker_thread_id: str, reply: str = "",
+    note: str | None = None,
 ) -> str | None:
-    """Tell the parent its delegated work has returned, with the result to judge."""
+    """Tell the parent its delegated work has returned, with the result to judge.
+
+    ``note`` adds one sentence to the same line, for what the return alone does
+    not say: a step its settle script has not settled, for instance, names the
+    script nobody registered.
+    """
     from plans import plan_wake_returned
 
     return plan_wake_returned.notify(
@@ -243,6 +259,7 @@ def notify_returned(
         child_plan_id=child_plan_id,
         worker_thread_id=worker_thread_id,
         reply=reply,
+        note=note,
     )
 
 
@@ -256,7 +273,7 @@ def notify_revision(
     while the revision is the worker's open, unheld step (#1731).
     """
     from plans import handoff_brief, service
-    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, bounded
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES as cap, title as bounded_title
     from prompts import plan_wakes as wakes
 
     with service._connection(db) as connection:
@@ -283,7 +300,7 @@ def notify_revision(
                     "node_id": node_id,
                     "worker_step_id": worker_step_id,
                     "revision": int(node["revision"]),
-                    "title": bounded(str(node["title"]), RETURNED_TITLE_MAX_BYTES),
+                    "title": bounded_title(str(node["title"])),
                     "acceptance_criteria": field(
                         str(node["acceptance_criteria"]), cap, what="criteria",
                     ),
@@ -371,7 +388,7 @@ def notify_closed(
         plan_id=plan_id,
         content=with_next(
             db, plan_id, executor,
-            wakes.WAKE_TASK_CLOSED.format(title=str(node["title"])),
+            closure.settled_line(db, node),
             **({"reason": bounded(reason, RETURNED_EVIDENCE_MAX_BYTES)} if reason else {}),
         ),
     )

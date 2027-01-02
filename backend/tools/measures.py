@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +12,7 @@ from infra.db_async import run_bulk, run_in_db
 from infra.measure_registry import sync
 from infra.measure_status import status
 from tools.base import Tool
+from tools.delegation import read_context
 from tools.workflow_owners import workflow_owners
 
 
@@ -22,7 +22,7 @@ def _context(kwargs: dict[str, Any]):
 
 
 async def _sync(kwargs: dict[str, Any]) -> str:
-    context = _context(kwargs)
+    context = await read_context(kwargs, _context)
     if isinstance(context, str):
         return context
     thread_id, actor_row = context
@@ -53,32 +53,60 @@ def _read_declaration(path: str) -> tuple[Path, str]:
     return target, target.read_text(encoding="utf-8")
 
 
-_KPI_PERIOD_FIELDS = ("period", "value", "n", "unknown", "status", "reason", "partial")
+def _own_kpis_read(user_id: str, thread_id: str, grain) -> list[dict[str, Any]]:
+    """The read and its trim. The bulk lane here and a helper process both run this."""
+    from api.measurement_agent_kpis import read_own, short_kpis
 
-
-def _kpi_summary(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Trim the agent KPI read to each KPI's current and last completed period."""
-    def trim(period: dict[str, Any]) -> dict[str, Any]:
-        return {key: period[key] for key in _KPI_PERIOD_FIELDS if key in period}
-
-    return [{"name": item["name"], "definition_version": item["definition_version"], "workflow": item["workflow"],
-             "current": trim(item["periods"][-1]), "last_complete": trim(item["periods"][-2])}
-            for item in result["kpis"]]
+    return short_kpis(read_own(user_id, thread_id, grain))
 
 
 async def _own_kpis(user_id: str, thread_id: str) -> list[dict[str, Any]] | str:
     from fastapi import HTTPException
 
-    from api.measurement_agent_kpis import read_own
+    from api.measurement_agent_kpis import short_grain
     from api.measurement_scope import resolve_grain
 
     try:
-        weeks = resolve_grain("weeks", "UTC")
-        # Only the two periods the summary keeps are read: the last complete week and the current one.
-        grain = replace(weeks, periods=weeks.periods[-1:], starts=weeks.starts[-2:])
-        return _kpi_summary(await run_bulk(read_own, user_id, thread_id, grain))
+        grain = short_grain(resolve_grain("weeks", "UTC"))
+        pooled = await _own_kpis_in_helper(user_id, thread_id, grain)
+        if pooled is not None:
+            return pooled
+        return await run_bulk(_own_kpis_read, user_id, thread_id, grain)
     except HTTPException as exc:
         return f"Error: {exc.detail}"
+
+
+async def _own_kpis_in_helper(user_id: str, thread_id: str, grain) -> list[dict[str, Any]] | None:
+    """The same read in a helper process when one is free; None runs it on the bulk lane here."""
+    from dataclasses import asdict
+
+    from fastapi import HTTPException
+
+    from infra import agent_pool_route
+
+    if not agent_pool_route.enabled():
+        return None
+    payload = agent_pool_route.target_payload(user_id=user_id, thread_id=thread_id, grain=asdict(grain))
+    answer = await agent_pool_route.call("agent_kpis", payload, agent_id=thread_id, thread_id=thread_id)
+    if answer is agent_pool_route.FALLBACK:
+        return None
+    if "http_error" in answer:
+        raise HTTPException(answer["http_error"]["status_code"], answer["http_error"]["detail"])
+    return answer["ok"]
+
+
+def own_kpis_in_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    """Helper side of :func:`_own_kpis_in_helper`: the same :func:`_own_kpis_read`."""
+    from fastapi import HTTPException
+
+    from core.measurement_scope import Grain
+
+    grain = Grain(**{key: tuple(value) if isinstance(value, list) else value
+                     for key, value in payload["grain"].items()})
+    try:
+        return {"ok": _own_kpis_read(payload["user_id"], payload["thread_id"], grain)}
+    except HTTPException as exc:
+        return {"http_error": {"status_code": exc.status_code, "detail": exc.detail}}
 
 
 class MeasureSyncTool(Tool):
@@ -93,14 +121,14 @@ class MeasureSyncTool(Tool):
                 "whose own skill it is, or the `owner:` under `workflow:` in its corsia.yaml. Agent-level "
                 "measures go in your own thread folder. `path` is relative to the CORSIA workspace root, so a "
                 "project agent passes projects/<project>/.threads/<id>/measures.yaml. Validates names, "
-                "attributes, KPIs and views, then returns each item as added, changed, unchanged or removed, "
+                "attributes, KPIs and views, then returns each item as added, changed, moved, unchanged or removed, "
                 "plus a namespace_takeover list when it retired a departed holder's live events. For a duration, "
                 "an event may declare since: {event: <start event>, on: <shared attribute or map>, "
                 "as: <declared num or count attribute>}. Both join attributes must be declared; a map uses "
                 "end-to-start names, for example on: {introduced_by: pr}. Intake stamps whole minutes from "
                 "the newest matching earlier start, or leaves it absent if none has arrived; later starts do not "
                 "backfill it. KPI operands may declare latest or first "
-                "with one or two id/enum attributes to keep one row per value: latest keeps the newest row, "
+                "with one or more id/enum attributes to keep one row per value: latest keeps the newest row, "
                 "then applies where; first applies where, then keeps the earliest row. "
                 "Run it after every change; nothing takes effect until sync succeeds.")
 
@@ -133,7 +161,7 @@ class MeasureStatusTool(Tool):
         return {"type": "object", "additionalProperties": False, "properties": {"kpis": {"type": "boolean"}}, "required": []}
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _context(kwargs)
+        context = await read_context(kwargs, _context)
         if isinstance(context, str):
             return context
         thread_id, actor_row = context

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Iterable
 
 from loguru import logger
@@ -37,6 +38,30 @@ WAKE_FAILED_REASON = "wake_failed_after_accept"
 REPORT_EVENT = "delivery_failure.wake_failed_after_accept"
 REPORT_KEY = "wake_failure_report"
 CHAIN_KEY = "wake_failure_chain"
+
+
+def child_failure_reported(db, parent_plan_id: str, turn_id, message_ids) -> bool:
+    recipient = db.execute("SELECT owner_id FROM plans WHERE id=?", (parent_plan_id,)).fetchone()[0]
+    return failed_wake_reported_to(db, str(recipient), turn_id=turn_id, message_ids=message_ids)
+
+
+def failed_wake_reported_to(db, recipient: str, *, turn_id=None, message_ids=()) -> bool:
+    """Whether this failure already has a live report in this recipient's FIFO."""
+    if turn_id is not None:
+        message_ids = (*message_ids, *(str(row[0]) for row in db.execute(
+            "SELECT id FROM messages WHERE active_turn_id=? AND delivery_state='failed'", (turn_id,),
+        )))
+    for message_id in message_ids:
+        row = db.execute(
+            "SELECT delivery_revision FROM messages WHERE id=? AND delivery_state='failed'", (message_id,),
+        ).fetchone()
+        if row is not None and db.execute(
+            "SELECT 1 FROM messages WHERE thread_id=? AND id=? "
+            "AND delivery_state NOT IN ('failed','cancelled') LIMIT 1",
+            (recipient, f"wake-failed:{message_id}:{row[0]}"),
+        ).fetchone():
+            return True
+    return False
 
 
 def record_failed_wakes(db: sqlite3.Connection, message_ids: Iterable[str]) -> None:
@@ -144,18 +169,17 @@ async def drive_failed_wake_owners(message_ids: Iterable[str]) -> None:
     never raise into the frame that called it.
     """
     ids = tuple(message_ids)
-    if not ids:
+    if not ids or sys.exc_info()[0] is GeneratorExit:  # a discarded caller can't await
         return
     try:
         from infra.db_async import run_in_db
         from infra.plan_limit_continue import unanswered_rerun_notices
         from infra.send_broadcast import broadcast_message_rows
-        from infra.thread_execution import drive_thread
+        from plans import public
 
         for thread_id, notice_id in await run_in_db(unanswered_rerun_notices, ids):
             await broadcast_message_rows(thread_id, (notice_id,))
-        for owner in await run_in_db(_owners_holding_reports, ids):
-            await drive_thread(owner)
+        await public.drive_threads(await run_in_db(_owners_holding_reports, ids))
     except Exception:
         logger.exception("{}: driving the report owner failed", WAKE_FAILED_REASON)
 

@@ -59,13 +59,14 @@ def _delivery_state(where: str, *args: str) -> str:
 async def _drain_terminal_under_the_steer_lock(live, terminal: dict):
     """Deliver ``terminal`` behind a steer's barrier, drain it under the lock, then let its drives run."""
     from subagents import codex_runtime
+    from subagents import codex_turn_spawn
     from subagents.codex_runtime_event_delivery import (
         arm_delivery_event_barrier,
         release_delivery_event_barrier,
     )
     from subagents.codex_runtime_state import drain_detached_drives
 
-    on_event = codex_runtime._make_on_event(live, THREAD, MagicMock())
+    on_event = codex_turn_spawn._make_on_event(live, THREAD, MagicMock())
     fresh = _make_mock_app_session("provider-writer")
     conn = {"status": "available", "config": {"binary": "codex", "app_server": True}}
     with (
@@ -116,6 +117,31 @@ async def test_errored_result_drained_under_the_transition_lock_drives_its_wake_
         "thread_id=? AND json_extract(metadata,'$.event_type')=?", THREAD, EVENT,
     ) == "delivered"
     assert fresh.start_turn.await_count + fresh.start.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_drain_handles_finished_drive_before_its_done_callback(monkeypatch) -> None:
+    from subagents.codex_runtime_state import _DETACHED_DRIVES, drain_detached_drives
+
+    task = asyncio.create_task(asyncio.sleep(0))
+    await task
+    _DETACHED_DRIVES.add(task)
+    task.add_done_callback(_DETACHED_DRIVES.discard)
+    gather = asyncio.gather
+    calls = 0
+
+    def bounded_gather(*tasks):
+        nonlocal calls
+        calls += 1
+        assert calls <= 2, "drain repeatedly gathered a finished drive"
+        return gather(*tasks)
+
+    monkeypatch.setattr(asyncio, "gather", bounded_gather)
+    try:
+        await drain_detached_drives()
+        assert task.done()
+    finally:
+        _DETACHED_DRIVES.discard(task)
 
 
 def test_drain_waits_only_for_drives_on_its_own_loop() -> None:

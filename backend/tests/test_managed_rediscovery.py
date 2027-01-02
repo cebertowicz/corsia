@@ -53,6 +53,7 @@ async def _sweep(server_id: str, *, up: bool) -> None:
         await nd._sweep_managed(client, nd.get_server(server_id))
     while server_observation._PENDING:
         await asyncio.gather(*list(server_observation._PENDING))
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
 
 
 def test_a_failed_rediscovery_is_retried_on_the_next_reach_until_one_lists(isolated_db, monkeypatch, caplog):

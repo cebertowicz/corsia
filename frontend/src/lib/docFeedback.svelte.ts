@@ -23,10 +23,10 @@ export const SENT_HOLD_MS = 1500;
 /** The two held lanes a person can send: a document's comments, and the comments on its images. */
 export type HeldLane = 'document-held' | 'image-held';
 
-/** The batches each lane's control shows a failure for: the document header also carries a failed immediate delivery. */
+/** The batches each lane's control shows a failure for: the document header and the image bar both carry a failed immediate delivery. */
 const LANE_POLICIES: Record<HeldLane, readonly DeliveryPolicy[]> = {
 	'document-held': ['document-held', 'immediate'],
-	'image-held': ['image-held'],
+	'image-held': ['image-held', 'immediate'],
 };
 
 const plural = (count: number) => `${count} comment${count === 1 ? '' : 's'}`;
@@ -210,7 +210,7 @@ export class DocFeedback {
 			// Keep the lane busy until its owning reader settles any overlapping mutation.
 			if (this.artifactId === id) await this.refresh?.();
 		} catch {
-			toasts.show("Couldn't send your comments — try again", 'error');
+			toasts.show("Couldn’t send your comments — try again", 'error');
 		} finally {
 			if (this.sendingLane === lane && shown) this.sendingLane = null;
 		}
@@ -243,7 +243,7 @@ export class DocFeedback {
 			this.applyResult(id, lane, result, revision);
 			this.reportDelivered(id, lane, result);
 		} catch {
-			toasts.show("Couldn't send your comments — try again", 'error');
+			toasts.show("Couldn’t send your comments — try again", 'error');
 		} finally {
 			if (this.retryingLane === lane) this.retryingLane = null;
 		}

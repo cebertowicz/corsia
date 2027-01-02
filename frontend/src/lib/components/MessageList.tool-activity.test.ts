@@ -12,7 +12,7 @@ vi.mock('$lib/stores/threadUpdateCards', async (importOriginal) => ({
 	loadUpdateCards: vi.fn(async () => {}),
 }));
 
-const THREAD_ID = 'tool-activity-session';
+const THREAD_ID = 'tool-activity-thread';
 
 let host: HTMLElement;
 let component: Record<string, unknown> | null = null;
@@ -121,6 +121,72 @@ describe('MessageList persisted tool activity', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('lazy output'));
 	});
 
+	function deferredStep(messageId: string, callId: string, command: string): any {
+		return {
+			...toolStep(messageId, 'turn-1', command),
+			metadata: { turn_id: 'turn-1', tool_calls: [{ id: callId, name: 'mcp__corsia__bash', args: { command }, result_state: 'deferred' }] },
+		};
+	}
+
+	function stepText(index: number): string {
+		return host.querySelectorAll('.ta-row-wrap')[index]?.textContent ?? '';
+	}
+
+	it('loads each merged step from its original message', async () => {
+		const fetchMock = vi.fn().mockImplementation(async (url: string) => ({
+			ok: true, json: async () => ({ result: url.includes('/messages/tool-2/') ? 'second output' : 'first output' }),
+		}));
+		vi.stubGlobal('fetch', withOpenTime(fetchMock as unknown as typeof fetch));
+		const first = deferredStep('tool-1', 'call-1', 'first');
+		const second = deferredStep('tool-2', 'call-2', 'second');
+		messages.set([first, second]);
+		renderList();
+		expect(first.metadata.tool_calls[0]).not.toHaveProperty('source_message_id');
+		expect(second.metadata.tool_calls[0]).not.toHaveProperty('source_message_id');
+		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
+		flushSync();
+		host.querySelectorAll<HTMLButtonElement>('.ta-row')[1].click();
+		await vi.waitFor(() => expect(stepText(1)).toContain('second output'));
+		expect(String(fetchMock.mock.calls[0][0])).toContain('/messages/tool-2/tool-results/call-2');
+		host.querySelectorAll<HTMLButtonElement>('.ta-row')[0].click();
+		await vi.waitFor(() => expect(stepText(0)).toContain('first output'));
+		expect(stepText(1)).toContain('second output');
+		expect(String(fetchMock.mock.calls[1][0])).toContain('/messages/tool-1/tool-results/call-1');
+	});
+
+	it('retries a failed merged step under its original message', async () => {
+		const fetchMock = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ok: true, json: async () => ({ result: 'recovered output' }) });
+		vi.stubGlobal('fetch', withOpenTime(fetchMock as unknown as typeof fetch));
+		messages.set([deferredStep('tool-1', 'call-1', 'first'), deferredStep('tool-2', 'call-2', 'second')]);
+		renderList();
+		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
+		flushSync();
+		host.querySelectorAll<HTMLButtonElement>('.ta-row')[1].click();
+		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load output.'));
+		host.querySelector<HTMLButtonElement>('.ta-retry')!.click();
+		await vi.waitFor(() => expect(host.textContent).toContain('recovered output'));
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		for (const [url] of fetchMock.mock.calls) expect(String(url)).toContain('/messages/tool-2/tool-results/call-2');
+	});
+
+	it('loads distinct outputs when merged steps reuse a call id', async () => {
+		const fetchMock = vi.fn().mockImplementation(async (url: string) => ({
+			ok: true, json: async () => ({ result: url.includes('/messages/tool-2/') ? 'second output' : 'first output' }),
+		}));
+		vi.stubGlobal('fetch', withOpenTime(fetchMock as unknown as typeof fetch));
+		messages.set([deferredStep('tool-1', 'call-0', 'first'), deferredStep('tool-2', 'call-0', 'second')]);
+		renderList();
+		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
+		flushSync();
+		host.querySelectorAll<HTMLButtonElement>('.ta-row')[1].click();
+		await vi.waitFor(() => expect(stepText(1)).toContain('second output'));
+		host.querySelectorAll<HTMLButtonElement>('.ta-row')[0].click();
+		await vi.waitFor(() => expect(stepText(0)).toContain('first output'));
+		expect(stepText(1)).toContain('second output');
+		expect(String(fetchMock.mock.calls[0][0])).toContain('/messages/tool-2/tool-results/call-0');
+		expect(String(fetchMock.mock.calls[1][0])).toContain('/messages/tool-1/tool-results/call-0');
+	});
+
 	it('shows a retryable error instead of an empty result when detail loading fails', async () => {
 		const fetchMock = vi.fn().mockRejectedValue(new Error('offline'));
 		vi.stubGlobal('fetch', withOpenTime(fetchMock as unknown as typeof fetch));
@@ -133,7 +199,7 @@ describe('MessageList persisted tool activity', () => {
 		host.querySelector<HTMLButtonElement>('.ta-summary')!.click();
 		flushSync();
 		host.querySelector<HTMLButtonElement>('.ta-row')!.click();
-		await vi.waitFor(() => expect(host.textContent).toContain('Could not load output.'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Couldn’t load output.'));
 		host.querySelector<HTMLButtonElement>('.ta-retry')!.click();
 		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 	});

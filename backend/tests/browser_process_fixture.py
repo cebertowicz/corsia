@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import psutil
 import pytest
-from host_access import browser_cdp, browser_chrome, browser_cli, browser_executables, browser_session_launch
+from host_access import browser_cdp, browser_chrome, browser_chrome_choice, browser_cli, browser_executables, browser_page_watch, browser_session_launch, browser_tab_script
 from host_access import browser_identity as identity, browser_sessions as sessions
 
 # Bounds only a child that never starts; a healthy one returns at once. Loaded CI runners took >3 s (#2679).
@@ -100,6 +100,7 @@ class SyntheticBrowser:
         self.code = DAEMON
         self.calls = []
         self.chrome_calls = []
+        self.site_profiles = []  # for each Chrome launched, the profile its sites are recorded on
         self.result = sessions.CommandResult(0, 'ok', '')
         self.real_socket = False
         self.socket_connect = asyncio.open_unix_connection
@@ -109,8 +110,9 @@ class SyntheticBrowser:
         env = dict(os.environ, AGENT_BROWSER_DAEMON='1', AGENT_BROWSER_SESSION=session,
                    AGENT_BROWSER_SOCKET_DIR=str(self.owner.socket_dir))
         env.update(env_changes or {})
+        # A real agent-browser daemon detaches and leads its own process group; CORSIA stops it by that group.
         child = subprocess.Popen([sys.executable, '-u', '-c', code, str(self.owner.socket_dir), session],
-                                 env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                 env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
         self.children[session] = child
         self.all_children.append(child)
         return child
@@ -171,18 +173,23 @@ def synthetic_browser(monkeypatch):
     monkeypatch.setattr(browser_executables, 'trusted_chrome', lambda path: path)
     monkeypatch.setattr(browser_executables, 'verify_google', lambda path: None)
     # The synthetic Chrome has no OS process; real process recording has its own tests.
-    from host_access import browser_owner_lock
+    from host_access import browser_owner_lock, browser_session_reap
     monkeypatch.setattr(browser_owner_lock, 'record_launched_chrome', lambda *_: None)
+    # The server starts this fixture's Chrome on every platform, so a failed close can confirm it gone.
+    monkeypatch.setattr(browser_session_reap, 'SERVER_STARTS_CHROME', True)
 
-    async def chrome_launch(executable, *, profile, headless, ua, record):
+    async def chrome_launch(executable, *, profile, headless, ua, record, site_profile):
         target = Path(profile) if profile else root / f'ephemeral-{len(fake.chrome_calls)}'
         argv = browser_chrome.chrome_argv(executable, 39400, target, headless=headless, ua=ua)
         fake.chrome_calls.append(argv)
+        fake.site_profiles.append(site_profile)
         return SimpleNamespace(cdp_port=39400, endpoint='ws://127.0.0.1:39400/devtools/browser/fixture',
-                               stream_port=39401, release_stream=lambda: None, close=AsyncMock())
+                               stream_port=39401, release_stream=lambda: None, close=AsyncMock(), exited=False, frames=None,
+                               temporary_profile=None if profile else target)
 
     monkeypatch.setattr(browser_chrome.ChromeProcess, 'launch', chrome_launch)
     monkeypatch.setattr(browser_session_launch, 'sys', SimpleNamespace(platform='darwin'))
+    monkeypatch.setattr(browser_chrome_choice, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setattr(browser_session_launch, 'verify_stream', AsyncMock())
     monkeypatch.setattr(asyncio, 'open_unix_connection', fake.connect)
     monkeypatch.setattr(identity, 'connected_peer_pid', fake.peer_pid)
@@ -191,10 +198,19 @@ def synthetic_browser(monkeypatch):
     async def synthetic_page(_run):
         return 'ws://synthetic.test/devtools/page/1'
 
+    async def synthetic_browser_address(_run, _refusal):  # asked only where agent-browser starts Chrome itself
+        return 'ws://127.0.0.1:39400/devtools/browser/fixture'
+
     async def no_password_field(endpoint, _known):
         return browser_cdp.PasswordProbe('synthetic-visit', 'synthetic.test', frozenset(), endpoint,
-                                         present_nodes=frozenset())
+                                         present_nodes=frozenset(), shown_nodes=frozenset())
+
+    async def synthetic_script(_endpoint, script, _document, _timeout):  # a script runs on its tab's own connection
+        fake.calls.append(('eval', script))
+        return fake.result
+    monkeypatch.setattr(browser_tab_script, '_evaluate', synthetic_script)
     monkeypatch.setattr(browser_cdp, 'page_endpoint', synthetic_page)
+    monkeypatch.setattr(browser_page_watch, 'browser_endpoint', synthetic_browser_address)
     monkeypatch.setattr(browser_cdp, 'page_password_probe', no_password_field)
     monkeypatch.setattr(browser_cli, 'chrome_executable', lambda: (None, 'default'))
     monkeypatch.setattr(browser_cli, 'chrome_download_missing', lambda: False)

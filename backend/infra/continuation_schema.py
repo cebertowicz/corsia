@@ -1,7 +1,6 @@
 """Continuation trigger DDL, split out of ``infra.schema``."""
 
-# Shared by fresh installs and migration 139, which made next_run_at nullable:
-# a script only event rules start has no next run (no semicolon in this comment either).
+# next_run_at is nullable: a script only event rules start has no next run.
 AUTOMATION_SCHEDULES_SQL = """
     CREATE TABLE IF NOT EXISTS automation_schedules (
         id TEXT PRIMARY KEY,
@@ -32,6 +31,23 @@ AUTOMATION_SCHEDULES_SQL = """
         ON automation_schedules(state, next_run_at);
     CREATE INDEX IF NOT EXISTS idx_automation_schedules_scope
         ON automation_schedules(scope_id, next_run_at);
+"""
+
+STEP_SCRIPT_RUNS_SQL = """
+    CREATE TABLE IF NOT EXISTS step_script_runs (
+        run_id TEXT PRIMARY KEY,
+        script_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        attempt_id TEXT NOT NULL,
+        stdin BLOB,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running')),
+        created_at TEXT NOT NULL,
+        started_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_step_script_runs_state_created
+        ON step_script_runs(state, created_at);
 """
 
 CONTINUATION_SCHEMA_SQL = """
@@ -67,4 +83,4 @@ CONTINUATION_SCHEMA_SQL = """
         ON continuation_triggers(state, next_attempt_at);
     CREATE INDEX IF NOT EXISTS idx_continuation_triggers_scope
         ON continuation_triggers(scope_id, created_at);
-""" + AUTOMATION_SCHEDULES_SQL
+""" + AUTOMATION_SCHEDULES_SQL + STEP_SCRIPT_RUNS_SQL

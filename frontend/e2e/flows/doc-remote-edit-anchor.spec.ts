@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import { createSession, loginByUrl, sendChatMessage } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage } from '../support/corsia';
 import { test } from '../support/test';
 import { openLiveDocument, seedLiveDocument, type LiveDocument } from '../support/liveDocument';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
 import { raiseAsk } from '../support/reviewAsk';
+import { expectAskPlacement, type AskForm } from '../support/askPlacement';
 import { agentCreatesSharedDocument, demoteAgent } from '../support/sharedLiveDocument';
 import { installPaintedFrames, type EachPaintedFrame } from '../support/paintedFrames';
 import { syntheticPng } from '../support/syntheticImages';
@@ -144,6 +145,10 @@ const cases: Array<{ name: string; edit: Parameters<typeof writerEdits>[1] }> = 
 	{ name: 'insert below', edit: { find: '## Section 50\n', insert: BLOCK(5) } },
 ];
 
+/** The ask's form by layout: a phone (768px or under) docks it as a card; a larger screen shows its row in the document header. */
+const askForm = (width: number): AskForm => (width <= 768 ? 'docked' : 'header');
+const askAt = (page: Page, width: number) => page.locator(askForm(width) === 'docked' ? '[data-ask-card]' : '.review-bar.ask');
+
 async function pair(browser: Browser, document: LiveDocument, width: number, height: number) {
 	const writerContext = await browser.newContext({ viewport: { width, height } });
 	const readerContext = await browser.newContext({ viewport: { width, height } });
@@ -193,7 +198,7 @@ interface Agent { id: string; title: string; page: Page }
  * a mobile project's touch composer sends only from its button, which the chat helpers use at a narrow viewport.
  */
 async function openAgent(request: APIRequestContext, browser: Browser, title: string, width: number, height: number): Promise<Agent> {
-	const id = await createSession(request, title);
+	const id = await createThread(request, title);
 	const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
 	await loginByUrl(page);
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
@@ -286,15 +291,16 @@ for (const [width, height] of LAYOUTS) {
 				await live.reader.screenshot({ path: testInfo.outputPath(`anchor-${width}-${name.replace(/ /g, '-')}-after.png`) });
 				results.push(result);
 			}
-			// The document's agent asks for a review while the person reads: the review bar eases open in the header above
-			// the text. The bar reads the ask on the document's next change.
+			// The document's agent asks for a review while the person reads: the ask's card docks to the canvas's bottom edge
+			// over the text. The card reads the ask on the document's next change.
 			await readAt(live.reader, '## Section 30');
 			const anchor = await anchorLine(live.reader);
 			await startSampling(live.reader, anchor.text, 5_000);
 			await live.reader.screenshot({ path: testInfo.outputPath(`anchor-${width}-review-ask-before.png`) });
 			raiseAsk(document.threadId, document.artifactId, 'Is this right?');
 			await writerEdits(live.writer, { find: '## Section 55\n', insert: 'A late line far below.\n\n' });
-			await expect(live.reader.locator('.review-bar')).toBeVisible({ timeout: 4_000 });
+			await expect(askAt(live.reader, width)).toBeVisible({ timeout: 4_000 });
+			await expectAskPlacement(live.reader, askForm(width));
 			const result = await drift(live.reader, 'review ask raised', anchor);
 			await live.reader.screenshot({ path: testInfo.outputPath(`anchor-${width}-review-ask-after.png`) });
 			results.push(result);
@@ -400,8 +406,8 @@ async function firstLine(page: Page): Promise<{ text: string; offset: number; sc
 }
 
 for (const [width, height] of LAYOUTS) {
-	// The review bar reads its ask after the editor opens. A reader still at the start keeps the title in view as the bar
-	// arrives; the text moves down with the header instead of being scrolled up under it.
+	// The ask's card reads its ask after the editor opens. A reader still at the start keeps the title in view as the card
+	// arrives at the canvas's bottom edge; the text is not scrolled.
 	test(`@surface:live-document a review ask that arrives after the editor opens leaves the start of the document in view at ${width}`, async ({ browser, request }, testInfo) => {
 		test.skip((width <= 768) !== testInfo.project.name.endsWith('-mobile'), 'One layout per project.');
 		test.setTimeout(120_000);
@@ -418,13 +424,14 @@ for (const [width, height] of LAYOUTS) {
 			});
 			await openLiveDocument(reader, document, '# Anchor document');
 			await installPaintedFrames(reader);
-			await expect(reader.locator('.review-bar')).toHaveCount(0);
+			await expect(askAt(reader, width)).toHaveCount(0);
 			const opened = await firstLine(reader);
 			expect(opened.text).toBe('Anchor document');
 			expect(opened.scrollTop).toBe(0);
 			await reader.screenshot({ path: testInfo.outputPath(`top-${width}-before-ask.png`) });
 			answer();
-			await expect(reader.locator('.review-bar')).toBeVisible({ timeout: 10_000 });
+			await expect(askAt(reader, width)).toBeVisible({ timeout: 10_000 });
+			await expectAskPlacement(reader, askForm(width));
 			await reader.waitForTimeout(800);
 			const shown = await firstLine(reader);
 			await reader.screenshot({ path: testInfo.outputPath(`top-${width}-ask-shown.png`) });

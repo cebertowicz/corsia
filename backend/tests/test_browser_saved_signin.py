@@ -30,16 +30,17 @@ def _value(call, flag):
     return call[call.index(flag) + 1]
 
 
-def _saving_state(fake, monkeypatch):
-    """A `state save` that writes the file agent-browser would, so the next session can start from it."""
-    original = fake.invoke
+def _saving_state(fake, monkeypatch, cookies=()):
+    """The holder's sign-in, as read over CDP, so the next session can start from it; returns the endpoints read."""
+    from host_access import browser_copy_state
+    reads = []
 
-    async def invoke(argv, *, timeout):
-        if "state" in argv and "save" in argv:
-            Path(argv[-1]).write_text("{}")
-        return await original(argv, timeout=timeout)
+    async def read(endpoint):
+        reads.append(endpoint)
+        return {"cookies": list(cookies), "origins": []}
 
-    monkeypatch.setattr(fake.owner, "_invoke", invoke)
+    monkeypatch.setattr(browser_copy_state, "read", read)
+    return reads
 
 
 def test_the_profile_is_one_per_owning_user_under_the_state_root(monkeypatch):
@@ -66,6 +67,8 @@ async def test_the_first_session_launches_on_the_shared_profile_and_stops_announ
     assert "--disable-blink-features=AutomationControlled" in args
     # No page can reach the real camera or microphone, so none can raise an OS permission prompt.
     assert "--use-fake-device-for-media-stream" in args
+    # A desktop-sized screen, with the window kept at the size headless Chrome gave it before (#3897).
+    assert "--screen-info={1920x1080}" in args and "--window-size=756,556" in args
     ua = next(arg for arg in args if arg.startswith("--user-agent=")).removeprefix("--user-agent=")
     assert ua.endswith("Chrome/154.0.0.0 Safari/537.36") and "HeadlessChrome" not in ua
     assert Path(_value(first, "--init-script")).is_file()
@@ -83,6 +86,7 @@ async def test_a_visible_browser_keeps_chromes_own_user_agent(synthetic_browser,
     assert not any(arg.startswith("--user-agent=") for arg in args)
     assert "--disable-blink-features=AutomationControlled" in args
     assert "--use-fake-device-for-media-stream" in args
+    assert not any(arg.startswith(("--screen-info", "--window-size")) for arg in args)
     await fake.owner.shutdown()
 
 
@@ -97,12 +101,13 @@ async def test_the_environments_own_launch_args_survive(synthetic_browser, chrom
 
 async def test_a_second_concurrent_session_starts_from_a_private_copy_of_the_sign_in(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
-    _saving_state(fake, monkeypatch)
+    reads = _saving_state(fake, monkeypatch)
     await fake.owner.run("a", ["open", "about:blank"])
     await fake.owner.run("b", ["open", "about:blank"])
-    save = next(call for call in fake.calls if "state" in call)
-    copy = Path(save[-1])
-    assert _value(save, "--session") == fake.owner._sessions["a"].record.session
+    copy = browser_launch.copy_path(fake.owner._sessions["b"].record.session)
+    assert reads == [fake.owner._sessions["a"].chrome.endpoint]
+    # Read in place: agent-browser's `state save` loads pages in the holder's browser.
+    assert not any("state" in call and "save" in call for call in fake.calls)
     assert copy.parent == browser_launch.profile_root() / "copies" and oct(copy.stat().st_mode & 0o777) == "0o600"
     second = _launches(fake)[1]
     restored = next(call for call in fake.calls if "state" in call and "load" in call)
@@ -146,7 +151,13 @@ async def test_a_failed_copy_restore_closes_the_copy_before_its_first_navigation
     await fake.owner.shutdown()
 
 
-async def test_a_missed_copy_starts_the_second_session_signed_out_without_failing_it(synthetic_browser, chrome154):
+async def test_a_missed_copy_starts_the_second_session_signed_out_without_failing_it(synthetic_browser, chrome154, monkeypatch):
+    from host_access import browser_copy_state
+
+    async def unreadable(endpoint):
+        raise OSError("fixture holder unreachable")
+
+    monkeypatch.setattr(browser_copy_state, "read", unreadable)
     fake = synthetic_browser
     await fake.owner.run("a", ["open", "about:blank"])
     rendered = await fake.owner.run("b", ["open", "about:blank"])
@@ -158,6 +169,7 @@ async def test_a_missed_copy_starts_the_second_session_signed_out_without_failin
 async def test_unlaunched_holder_yields_the_profile_to_the_next_session(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     _saving_state(fake, monkeypatch)
+    await fake.owner._pin_native()
     first = await fake.owner._admit("a", lease_id=None)
     assert first.record.binding is None
     await fake.owner.run("b", ["open", "about:blank"])
@@ -173,6 +185,7 @@ async def test_unlaunched_holder_yields_the_profile_to_the_next_session(syntheti
 async def test_repeated_idle_transfers_redirect_waiting_copies(synthetic_browser, chrome154, monkeypatch):
     fake = synthetic_browser
     _saving_state(fake, monkeypatch)
+    await fake.owner._pin_native()
     first = await fake.owner._admit("a", lease_id=None)
     second = await fake.owner._admit("b", lease_id=None)
     await fake.owner.run("c", ["open", "about:blank"])
@@ -200,6 +213,31 @@ async def test_the_saved_profile_keeps_session_cookies_when_it_launches_again(sy
     assert all("--restore-last-session" in argv for argv in synthetic_browser.chrome_calls)
     assert len(synthetic_browser.chrome_calls) == 2
     await synthetic_browser.owner.shutdown()
+
+
+async def test_a_saved_profile_launch_forgets_the_last_browsers_pages_and_keeps_its_cookies(
+        synthetic_browser, chrome154, monkeypatch):
+    # #3834: A's browser closed with a filled page; Chrome restored it into B's launch on the same
+    # profile, and B's first navigation overwrote it. Chrome must find no page record to restore.
+    from host_access import browser_chrome
+    fake = synthetic_browser
+    default = browser_launch.profile_dir("b") / "Default"
+    (default / "Sessions").mkdir(parents=True)
+    (default / "Sessions" / "Tabs_1").write_text("A's form")
+    (default / "Cookies").write_text("cookie database")
+    launched = browser_chrome.ChromeProcess.launch
+    seen_at_launch = []
+
+    async def launch(executable, **kwargs):
+        seen_at_launch.append(((default / "Sessions").exists(), (default / "Cookies").exists()))
+        return await launched(executable, **kwargs)
+
+    monkeypatch.setattr(browser_chrome.ChromeProcess, "launch", launch)
+    await fake.owner.run("b", ["open", "about:blank"])
+    assert fake.owner._sessions["b"].record.profile == str(browser_launch.profile_dir("b"))
+    assert seen_at_launch == [(False, True)]
+    assert "--restore-last-session" in fake.chrome_calls[0]
+    await fake.owner.shutdown()
 
 
 def _cdp_browsers(monkeypatch, cookies_by_endpoint):
@@ -237,16 +275,8 @@ def _cdp_browsers(monkeypatch, cookies_by_endpoint):
 
 
 def _seeding(fake, monkeypatch, cookies):
-    """A `state save` that writes the holder's cookies, as agent-browser's state file holds them."""
-    import json
-    original = fake.owner._invoke
-
-    async def invoke(argv, *, timeout):
-        if "state" in argv and "save" in argv:
-            Path(argv[-1]).write_text(json.dumps({"cookies": cookies, "origins": []}))
-        return await original(argv, timeout=timeout)
-
-    monkeypatch.setattr(fake.owner, "_invoke", invoke)
+    """The holder's cookies as its copy starts from them."""
+    _saving_state(fake, monkeypatch, cookies)
 
 
 _HOLDER_SIGNIN = {"name": "sid", "value": "holder", "domain": "example.com", "path": "/", "expires": -1, "session": True}
@@ -321,7 +351,9 @@ async def test_a_launch_still_starts_when_its_applied_sign_ins_cannot_be_cleared
     await fake.owner.shutdown()
 
 
-async def test_production_browser_route_uses_profile_only_for_resolved_owners(synthetic_browser, chrome154, monkeypatch, tmp_path):
+async def test_production_browser_route_uses_profile_only_for_resolved_owners(
+    synthetic_browser, chrome154, monkeypatch, tmp_path, use_database,
+):
     from host_access.processes import ProcessOwner
     from infra import database
     from tools import browser_runtime
@@ -329,11 +361,18 @@ async def test_production_browser_route_uses_profile_only_for_resolved_owners(sy
     db_path = tmp_path / "owners.db"
     db = sqlite3.connect(db_path)
     db.execute("CREATE TABLE threads (id TEXT, user_id TEXT)")
+    # Pointing the real opener at this file also reaches every per-command
+    # reader, so the empty tables the output blanker reads must exist here too.
+    db.execute("CREATE TABLE saved_logins (id TEXT)")
+    db.execute(
+        "CREATE TABLE key_store_entries (name TEXT, label TEXT, description TEXT,"
+        " added_by_thread_id TEXT, added_by_name TEXT, created_at TEXT, set_at TEXT, value_ref TEXT)"
+    )
     db.executemany("INSERT INTO threads VALUES (?, ?)", [("owned", "user-1"), ("bad", "../escape"), ("null", None)])
     db.commit()
     db.close()
     monkeypatch.setattr(browser_launch, "_owner_key", _REAL_OWNER_KEY)
-    monkeypatch.setattr(database, "get_db", lambda: sqlite3.connect(db_path))
+    use_database(db_path)
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
     process_owner = ProcessOwner.__new__(ProcessOwner)
     process_owner._browser_owner = synthetic_browser.owner

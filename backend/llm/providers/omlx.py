@@ -4,7 +4,7 @@ This provider module speaks to oMLX directly (no CORSIA-built shell). The endpoi
 split is deliberate:
 
 - Public OpenAI-compat ``/v1/...`` — Bearer key once oMLX has one (none on a
-  fresh server, or once ``skip_api_key_verification`` is set on a loopback bind).
+  fresh server).
   ``GET /v1/models``, ``GET /v1/models/status``, ``POST /v1/models/{id}/unload``,
   ``POST /v1/chat/completions`` (warm pattern lives here).
 
@@ -31,13 +31,14 @@ pass a sparse cfg (just ``server_id``), ``_resolve_endpoint`` fills in
 host/port from the row + active endpoint.
 
 The module is split for size: endpoint/URL helpers live in
-``omlx_endpoints``, server+model lifecycle in ``omlx_lifecycle``, settings
-ops in ``omlx_settings``, inference shaping in ``omlx_thinking``. Public
-surface is preserved here via re-export.
+``omlx_endpoints``, server+model lifecycle in ``omlx_lifecycle``, cache reads
+in ``omlx_cache``, settings ops in ``omlx_settings``, inference shaping in
+``omlx_thinking``. Public surface is preserved here via re-export.
 """
 
 from __future__ import annotations
 
+from llm.providers.omlx_cache import get_cache_stats, probe_cache
 from llm.providers.omlx_endpoints import (
     _TIMEOUT,
     _admin_base,
@@ -50,14 +51,13 @@ from llm.providers.omlx_lifecycle import (
     _WARM_TIMEOUT,
     OmlxLoadedStateError,
     OmlxModelNotLoadedError,
+    OmlxNoAnswerError,
     _check_single,
     check_server,
-    get_cache_stats,
     list_disk_models,
     list_loaded,
     load_model,
     log,
-    probe_cache,
     require_loaded_model,
     shutdown,
     start_server,
@@ -65,11 +65,18 @@ from llm.providers.omlx_lifecycle import (
     unload_model,
     warm_cache,
 )
+from llm.providers.omlx_downloads import read_download_task, start_model_download
+from llm.providers.omlx_model_guard import person_only_model, pins
+from llm.providers.omlx_model_names import look_up_names, name_taken
 from llm.providers.omlx_settings import (
     get_model_config,
     get_model_runtime_info,
     get_model_settings,
     get_settings,
+    person_only_model_setting,
+    person_only_setting,
+    refused_setting,
+    save_global_settings,
     update_model_settings,
     update_settings,
 )
@@ -85,6 +92,7 @@ __all__ = [
     "_WARM_TIMEOUT",
     "OmlxLoadedStateError",
     "OmlxModelNotLoadedError",
+    "OmlxNoAnswerError",
     "_resolve_endpoint",
     "_api_base",
     "_admin_base",
@@ -108,6 +116,14 @@ __all__ = [
     "get_model_runtime_info",
     "get_model_settings",
     "update_model_settings",
+    "start_model_download",
+    "read_download_task",
+    "person_only_model",
+    "person_only_model_setting",
+    "person_only_setting",
+    "pins",
+    "refused_setting",
+    "save_global_settings",
     "make_inference_extra_body",
     "make_prompt_extra_body",
     "wire_reasoning_effort",

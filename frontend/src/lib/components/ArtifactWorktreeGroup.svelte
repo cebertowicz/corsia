@@ -6,7 +6,7 @@
 	import type { WorktreeGroupNode } from '$lib/api/artifactPane';
 	import ArtifactRow from './ArtifactRow.svelte';
 
-	let { group, expanded = false, onToggle, threadId = null, pendingDisplay = {}, onHide, onPin }: {
+	let { group, expanded = false, onToggle, threadId = null, pendingDisplay = {}, onHide, onPin, onKeep }: {
 		group: WorktreeGroupNode;
 		expanded?: boolean;
 		onToggle: (key: string) => void;
@@ -14,6 +14,7 @@
 		pendingDisplay?: Record<string, boolean>;
 		onHide: (artifactId: string) => void;
 		onPin: (artifactId: string, pinned: boolean) => void;
+		onKeep?: (artifactId: string) => void;
 	} = $props();
 
 	// Children are only rendered while open, so aria-controls is only emitted
@@ -38,7 +39,7 @@
 {#if expanded}
 	<div class="group-children" id={childrenId}>
 		{#each group.children as child (child.id)}
-			<ArtifactRow item={child} {threadId} pending={!!pendingDisplay[child.id]} {onHide} {onPin} />
+			<ArtifactRow item={child} {threadId} pending={!!pendingDisplay[child.id]} {onHide} {onPin} {onKeep} />
 		{/each}
 	</div>
 {/if}

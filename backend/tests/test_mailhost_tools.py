@@ -1,4 +1,4 @@
-"""Mail hosts through the surfaces agents and people use: ``mail_host_connect``, Settings › Keys,
+"""Mail hosts through the surfaces agents and people use: ``mail_host_connect``, Settings › Credentials,
 ``email_search``, ``email_read`` and ``calendar_list``. Servers are local TLS fakes (``mailhost_fakes``)."""
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from connections.mailhost import read as mail_read
 from connections.mailhost.errors import IMAP_OFF, PASSWORD_REFUSED, SERVER_UNREACHABLE, MailHostError
 from infra import key_store
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.calendar_list import CalendarListTool
 from tools.email_read import EmailReadTool, EmailSearchTool
 from tools.mail_host_connect import MailHostConnectTool
@@ -146,6 +146,29 @@ async def test_zoho_says_to_turn_imap_on_before_the_password(conductor) -> None:
     assert "IMAP" in result["first_turn_on_imap"] and "IMAP" in result["next"]
 
 
+async def test_a_host_with_no_app_password_page_is_never_told_to_post_one(conductor, servers) -> None:
+    built = servers()
+    first = await _connect(conductor, address=ADDRESS, **_typed(built))
+    again = await _connect(conductor, address=ADDRESS)
+    for result in (first, again):
+        assert result["app_password_url"] is None and result["click_path"] is None
+        assert "Post the app-password page" not in result["next"] and "click_path" not in result["next"]
+        assert "make an app password in their account settings on that host" in result["next"]
+        assert "the account's own password if the host has no app passwords" in result["next"]
+        assert "press Set key" in result["next"] and "goes to: 127.0.0.1." in result["next"]
+
+
+async def test_a_host_with_an_app_password_page_is_told_to_post_it(conductor) -> None:
+    result = await _connect(conductor, address="pat@icloud.com")
+    assert result["app_password_url"] and result["click_path"]
+    assert result["next"] == (
+        "Post the app-password page with post_update as a chat link the person opens in their own browser (its click "
+        "path is in click_path); never open it yourself and never ask for, read or repeat the password. Then tell them: "
+        "on the account's row in Settings › Connected apps, press Set key and paste the app password. CORSIA checks it "
+        "and the account shows Connected in Connected apps."
+    )
+
+
 async def test_gmail_microsoft_and_unknown_hosts_are_refused_without_adding_a_row(conductor) -> None:
     assert "google_connect" in await _connect(conductor, address="pat@gmail.com")
     assert "microsoft_connect" in await _connect(conductor, address="pat@Outlook.com")
@@ -157,14 +180,14 @@ async def test_gmail_microsoft_and_unknown_hosts_are_refused_without_adding_a_ro
 
 
 async def test_only_the_corsia_thread_may_connect(conductor, servers) -> None:
-    other = make_session(get_db(), prefix="worker")
+    other = make_thread(get_db(), prefix="worker")
     refused = await _connect(other, address=ADDRESS, **_typed(servers()))
     assert refused == "Error: Only the designated CORSIA thread can use mail host tools."
     assert (await MailHostConnectTool().execute(address=ADDRESS)).startswith("Error: current thread identity")
     assert count_rows() == 0
 
 
-# -- Settings › Keys --------------------------------------------------------------------------------
+# -- Settings › Credentials --------------------------------------------------------------------------------
 
 
 async def test_keys_cannot_create_an_entry_under_the_managed_prefix(client) -> None:
@@ -519,7 +542,7 @@ async def test_mail_account_parameters_describe_every_supported_mail_account() -
 
 async def test_mail_host_connect_description_uses_the_connected_apps_key_route() -> None:
     assert "Settings › Connected apps" in MailHostConnectTool().description
-    assert "Settings › Keys" not in MailHostConnectTool().description
+    assert "Settings › Credentials" not in MailHostConnectTool().description
 
 
 async def test_missing_mail_host_password_uses_the_connected_apps_key_route() -> None:

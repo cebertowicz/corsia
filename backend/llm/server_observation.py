@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
@@ -64,11 +65,91 @@ _PENDING: set[asyncio.Task] = set()
 _UNLISTED: dict[str, str | None] = {}
 
 
-# Observation generation per server: a process exit, or any source finding the server
-# unreachable (even one already offline), starts a new one. A
-# probe or load captures it before awaiting and publishes only if it is unchanged,
-# so a result begun before the server died never revives what it held.
+# Observation generation per server: a process exit, a server found unreachable (even one
+# already offline), or a server turned off or removed, starts a new one. A probe, load or
+# key-refusal write captures it before awaiting and publishes only if it is unchanged, so a
+# result begun before the server died, was disabled or was removed never revives what it held.
 _GENERATION: dict[str, int] = {}
+
+
+# Why a remote oMLX server's last sweep found no address answering: ``needed`` (401/403 with
+# no key sent) or ``refused`` (401/403 with the saved key). The managed sweep is its one
+# writer and replaces it whole on every pass, so it holds only what the latest pass saw.
+# Kept in memory because that pass runs every 10s; disabling or removing a server drops it,
+# as they drop the observed model set. Such a seat is offline and its models leave the
+# catalog, so this is what the seat's own settings show, not what an agent's catalog shows.
+_KEY_REFUSAL: dict[str, str] = {}
+
+
+# How busy each managed oMLX server was when its last sweep read it: its active and waiting
+# request counts and when it read them, or ``unreadable`` when that pass read a seat that was
+# still listed but proved nothing — a status carrying one count and not the other, or no
+# reading at all. The managed sweep is its one writer, kept in memory for the same reason as
+# the refusal above. Agents read it on the model catalog, which is the only catalog surface
+# they can reach: a seat's key stays with CORSIA, so no agent can read a server's own status
+# itself. A seat that refuses CORSIA's key or answers nothing is not listed at all — going
+# offline withdraws its models — so no reading of it reaches the catalog.
+_LOAD: dict[str, dict] = {}
+
+
+def record_load(server_id: str, payload: dict | None, *, generation: int | None = None) -> None:
+    """Replace a managed server's queue reading with what its latest sweep pass saw.
+
+    A reading without both counts is ``unreadable``, so the catalog never reports a count
+    nobody read. ``generation`` is the one the pass captured before probing: a pass begun
+    before the server was turned off or removed writes nothing, the way ``record_reachable``
+    drops a result from an earlier server instance.
+    """
+    from infra.time import utc_now, utc_storage_iso_to_api
+    from llm.providers.omlx_public_probe import status_queue_counts
+
+    if generation is not None and observation_generation(server_id) != generation:
+        return
+    counts = status_queue_counts(payload or {})
+    read_at = utc_storage_iso_to_api(utc_now())
+    _LOAD[server_id] = (
+        {"active_requests": counts[0], "waiting_requests": counts[1], "read_at": read_at}
+        if counts is not None else {"state": "unreadable", "read_at": read_at}
+    )
+
+
+def server_load(server_id: str) -> dict | None:
+    """One managed server's last queue reading, or None when no sweep has read it."""
+    return _LOAD.get(server_id)
+
+
+def forget_load(server_id: str) -> None:
+    """Drop a server that was turned off or removed; no reading of it is reported again."""
+    _LOAD.pop(server_id, None)
+
+
+def key_refusal(server_id: str) -> str | None:
+    """``needed`` or ``refused`` when the server's last sweep was refused for its key, else None."""
+    return _KEY_REFUSAL.get(server_id)
+
+
+def set_key_refusal(server_id: str, cause: str | None, *, generation: int | None = None) -> None:
+    """Replace the server's cause with what this sweep saw; tell subscribers when it changed.
+
+    ``generation`` is the one the pass captured before probing, so a pass begun before the
+    server was turned off or removed writes nothing instead of undoing what that dropped.
+    """
+    if generation is not None and observation_generation(server_id) != generation:
+        return
+    before = _KEY_REFUSAL.get(server_id)
+    if cause is None:
+        _KEY_REFUSAL.pop(server_id, None)
+    else:
+        _KEY_REFUSAL[server_id] = cause
+    if cause != before:
+        from llm import network_discovery as nd
+
+        nd._notify_models_changed_safe()
+
+
+def forget_key_refusal(server_id: str) -> None:
+    """Drop the cause of a server that was turned off or removed; no sweep reads it again."""
+    _KEY_REFUSAL.pop(server_id, None)
 
 
 def observation_generation(server_id: str) -> int:
@@ -200,14 +281,14 @@ def endpoint_failure_of(error: BaseException) -> str | None:
 
 
 def http_status_of(error: BaseException) -> int | None:
-    """The first HTTP status on ``error``'s :func:`exception_chain`, else None."""
-    import anthropic
-    import httpx
-    import litellm
-    import openai
+    """The first HTTP status on ``error``'s :func:`exception_chain`, else None.
 
+    Never imports a client library: this runs on the event loop (a provider-error
+    path), and a cold import there froze it for seconds the first time a fresh
+    process hit a provider error.
+    """
     for current in exception_chain(error):
-        status = _http_status(current, httpx, openai, anthropic, litellm)
+        status = _http_status(current)
         if status is not None:
             return status
     return None
@@ -230,13 +311,22 @@ def exception_chain(error: BaseException) -> Iterator[BaseException]:
         )
 
 
-def _http_status(error, httpx, openai, anthropic, litellm) -> int | None:
+def _loaded_class(library: str, name: str) -> Any:
+    """``library``'s class ``name``, or ``()``, which nothing is an instance of.
+
+    An exception can be of that class only once it exists, so a library that is
+    not loaded, or that another thread is still importing, has none to match.
+    """
+    return getattr(sys.modules.get(library), name, ())
+
+
+def _http_status(error: Any) -> int | None:
     # litellm's catch-all APIConnectionError carries a synthetic 500.
-    if isinstance(error, litellm.APIConnectionError):
+    if isinstance(error, _loaded_class("litellm", "APIConnectionError")):
         return None
-    if isinstance(error, (openai.APIStatusError, anthropic.APIStatusError)):
+    if isinstance(error, (_loaded_class("openai", "APIStatusError"), _loaded_class("anthropic", "APIStatusError"))):
         return error.status_code
-    if isinstance(error, httpx.HTTPStatusError):
+    if isinstance(error, _loaded_class("httpx", "HTTPStatusError")):
         return error.response.status_code
     return None
 

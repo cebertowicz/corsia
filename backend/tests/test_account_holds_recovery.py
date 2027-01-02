@@ -165,7 +165,7 @@ def test_pending_public_notice_keeps_history_and_fixed_chip_without_readiness_wa
     pending = wakes(db)[-1]
     assert len(wakes(db)) == before + 1
     assert json.loads(pending['metadata'])['summary'] == 'Delegated worker is waiting to resume'
-    assert 'Its account is ready; the input is waiting for its claim to resume.' in pending['content']
+    assert 'Its account is signed in; the input is waiting for its claim to resume.' in pending['content']
     assert 'it is signed out' not in pending['content']
     assert 'No recovery deadline is promised.' in pending['content']
     assert dict(db.execute('SELECT * FROM messages WHERE id=?', (original['id'],)).fetchone()) == original
@@ -212,15 +212,20 @@ async def test_actual_model_route_completion_keeps_same_brief_and_conditional_cl
         return batch
 
     monkeypatch.setattr('infra.thread_execution.execute_claimed_batch', paid_edge)
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'user'})
-    result = await set_thread_model('worker', 'synthetic-route-auth', {
-        'model': model, 'from_thread_id': 'parent', 'reason': 'authorized same-child recovery'})
+    async def _auth(_):
+        return {'id': 'user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
+    body = {'model': model, 'from_thread_id': 'parent', 'reason': 'authorized same-child recovery'}
     if same_vendor:
-        assert result.status_code == 202
-        receipt = json.loads(result.body)
-        assert receipt['switched'] is False and receipt['operation_id']
-        assert receipt['status'] == 'failed', receipt
+        # The same account has not discovered this model either: refused before any switch starts.
+        with pytest.raises(HTTPException) as exc:
+            await set_thread_model('worker', 'synthetic-route-auth', body)
+        assert exc.value.status_code == 422 and 'account_model_not_discovered' in exc.value.detail
+        assert db.execute("SELECT switch_operation_id FROM threads WHERE id='worker'").fetchone()[0] is None
     else:
+        monkeypatch.setattr('infra.key_store_providers.provider_keys', lambda: {'openai': 'key'})
+        result = await set_thread_model('worker', 'synthetic-route-auth', body)
         assert result['ok'] is True and result['changed'] is True and result['new_model'] == model
     await drive_thread('worker')
     row = db.execute("SELECT * FROM messages WHERE id='brief'").fetchone()
@@ -245,7 +250,10 @@ async def test_actual_route_rejects_unowned_sender_without_changing_hold(held_wo
     queue(db)
     mark(db)
     before = tuple(db.iterdump())
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'different-user'})
+    async def _auth(_):
+        return {'id': 'different-user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     with pytest.raises(HTTPException) as exc:
         await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
     assert exc.value.status_code == 403
@@ -267,7 +275,11 @@ async def test_actual_route_pending_receipt_keeps_input_unclaimed_until_source_f
     begin_batch_write(batch, attempt_id='ambiguous', started_at='t', db=db)
     queue(db)
     model = seed_destination(db)
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'user'})
+    async def _auth(_):
+        return {'id': 'user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
+    monkeypatch.setattr('infra.key_store_providers.provider_keys', lambda: {'openai': 'key'})
     result = await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
     assert result.status_code == 202
     body = json.loads(result.body)
@@ -293,10 +305,13 @@ async def test_denied_target_and_public_queued_rebind_moves_unwritten_hold_only(
     # Actor and destination both belong to this project; denial is the actual policy owner.
     set_legacy_policy('destination-project', 'codex', allowlist=[], default_account_id=None, db=db)
     before = tuple(db.iterdump())
-    monkeypatch.setattr('api.delegation_model.authenticate', lambda _: {'id': 'user'})
+    async def _auth(_):
+        return {'id': 'user'}
+
+    monkeypatch.setattr('api.delegation_model.authenticate_async', _auth)
     with pytest.raises(HTTPException) as exc:
         await set_thread_model('worker', 'synthetic-route-auth', {'model': model, 'from_thread_id': 'parent'})
-    assert exc.value.status_code == 409 and 'account_project_denied' in exc.value.detail
+    assert exc.value.status_code == 422 and 'account_project_denied' in exc.value.detail
     assert tuple(db.iterdump()) == before
 
 
@@ -455,7 +470,7 @@ def test_both_real_status_consumers_show_live_pending_separate_from_history(held
     count = len(wakes(db))
     before = tuple(db.iterdump())
     for result in (read_status(db, plan, 'worker', node.id), read_status(db, parent_plan, 'parent', step.id)):
-        assert 'Its account is ready; the input is waiting for its claim to resume.' in str(result)
+        assert "Its account is signed in; the input is waiting for its claim to resume." in str(result)
         assert 'it is signed out' not in str(result)
     assert tuple(db.iterdump()) == before
     assert len(wakes(db)) == count
@@ -579,8 +594,10 @@ def test_null_ambient_allowlist_denial_and_missing_project(accounts):
 
 def test_exact_target_wins_and_ambiguous_native_missing_are_omitted(accounts):
     from connections import read_account_readiness
+    from connections.account_policy import select_account
     db, default, *_ = accounts
     _known_default(db, default)
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     db.execute("INSERT INTO models(id,display_name,litellm_model,provider,provider_model_id,harness,created_at,updated_at) "
                "VALUES ('alias','Alias','codex/test','native','alias','native','t','t')")
     db.commit()
@@ -624,7 +641,7 @@ def test_each_consumer_owns_consistent_kind_and_readiness_snapshot(held_worker, 
             db.commit()
             nodes = [(service._node_row(db, step.id), service._plan_row(db, parent_plan.id))]
             facts = wait_causes.delegation_causes(nodes, db=observed)
-            assert 'Its account is ready; the input is waiting for its claim to resume.' in facts[step.id][0]['reason']
+            assert "Its account is signed in; the input is waiting for its claim to resume." in facts[step.id][0]['reason']
         assert observed.fired
         assert not db.in_transaction
         from connections import read_account_readiness
@@ -780,7 +797,10 @@ async def test_actual_boot_claims_ready_account_head_once_after_lost_notificatio
 
         custom = set_account_state(custom['id'], 'signed_in', expected_revision=custom['revision'], db=db)
         fresh = capture_receipt('codex', account_id=custom['id'], db=db)
-        assert cleanup_stale(fresh, quiesced=True, db=db)
+        assert cleanup_stale(fresh, db=db)
+        # The old links are gone, so the message now waits only for the new login's model list.
+        assert _row(db) == {**before, 'delivery_error': 'account_model_not_discovered'}
+        before = _row(db)
     _ready(db, custom)  # Stored readiness: application loop is absent, notification is lost.
     receipt = capture_receipt('codex', account_id=custom['id'], db=db)
     assert _row(db) == before
@@ -1058,8 +1078,10 @@ def test_shared_kind_uses_actual_head_and_current_saved_selector(accounts, cause
 
 
 def test_earlier_plain_or_unproved_head_never_selects_later_hold(accounts):
+    from connections.account_policy import select_account
     db, default, _, _ = accounts
     _known_default(db, default)
+    select_account('destination', 'codex', account_id=default['id'], db=db)
     _accept(db, 'first')
     _accept(db, 'later')
     _held(db, 'later')

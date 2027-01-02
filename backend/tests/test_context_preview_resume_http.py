@@ -76,7 +76,9 @@ def test_http_resume_preview_counts_the_retained_receipt_once(isolated_db, tmp_p
     db.commit()
 
     target = _target(harness="codex", model="codex/test")
-    monkeypatch.setattr(thread_runtime, "authenticate", lambda _: {"id": "user"})
+    async def _auth_stub(_):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_runtime, "authenticate_async", _auth_stub)
     monkeypatch.setattr(thread_runtime, "resolve_execution_target", lambda *_a, **_k: target)
     monkeypatch.setattr(context_preview, "resolve_execution_target", lambda *_a, **_k: target)
     monkeypatch.setattr(llm.resolution, "resolve_execution_target", lambda *_a, **_k: target)

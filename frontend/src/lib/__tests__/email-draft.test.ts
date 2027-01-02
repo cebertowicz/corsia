@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-	currentRecipients, headerLayout, newerEmails, newerEmailsLine, notFullAddressLine, previewLine, refusedEntries, repliedToId, senderAddress, senderName,
+	currentRecipients, emailTabTitle, headerLayout, newerEmails, newerEmailsLine, notFullAddressLine, previewLine, refusedEntries, repliedToId, senderAddress, senderName,
 	type EmailMessage, type ServerHeader,
 } from '$lib/emailDraft';
 import { fetchEmailDraftContext } from '$lib/api/emailDrafts';
@@ -52,6 +52,15 @@ describe('newer emails', () => {
 	});
 });
 
+describe('email tab title', () => {
+	it('uses the current subject and falls back for an empty or absent header', () => {
+		const draft = { id: 'draft', header: { text: 'To: person@example.com\nSubject: Hello there', recipients: [] } };
+		expect(emailTabTitle(draft, 'draft.md')).toBe('Hello there');
+		expect(emailTabTitle({ ...draft, header: { ...draft.header, text: 'Subject:  ' } }, 'draft.md')).toBe('draft.md');
+		expect(emailTabTitle(undefined, 'document.md')).toBe('document.md');
+	});
+});
+
 describe('the header layout', () => {
 	const DRAFT = ['From: Alex', 'To: dana@example.com, priya.raman', 'Cc: ', 'C', 'Subject: S', '', 'To: not a header'];
 
@@ -94,7 +103,7 @@ describe('reading a draft’s context', () => {
 
 	it('asks the draft’s route by artifact id and maps the server’s answer to the view’s names', async () => {
 		const fetchMock = vi.fn(async () => new Response(JSON.stringify({
-			status: 'ready', reason: null, replied_to: 'r-1', answered: ['dana.whitfield@example.com'],
+			state: 'open', read_at: '2026-11-24T19:00:00+00:00', target_version: 'v-1', status: 'ready', reason: null, replied_to: 'r-1', answered: ['dana.whitfield@example.com'],
 			conversation: [DANA, ANSWERED],
 			attachments: [{ name: 'map.png', path: '/w/map.png', size: 10, type: 'image', unavailable: false }],
 			notes: ['Same subject as an email from Oct 2.'],
@@ -103,7 +112,7 @@ describe('reading a draft’s context', () => {
 		const context = await fetchEmailDraftContext('art/1');
 		expect((fetchMock.mock.calls[0] as unknown[])[0]).toBe('/api/email-drafts/art%2F1/context');
 		expect(context).toEqual({
-			status: 'ready', reason: undefined, repliedTo: 'r-1', answered: ['dana.whitfield@example.com'],
+			state: 'open', readAt: '2026-11-24T19:00:00+00:00', targetVersion: 'v-1', status: 'ready', reason: undefined, repliedTo: 'r-1', answered: ['dana.whitfield@example.com'],
 			conversation: [DANA, ANSWERED],
 			attachments: [{ name: 'map.png', path: '/w/map.png', size: 10, type: 'image', unavailable: false }],
 			notes: ['Same subject as an email from Oct 2.'],

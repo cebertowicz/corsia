@@ -10,8 +10,6 @@ import pytest
 
 from delegation_docs_fixtures import _OWNER, _mk_thread, _patch, _registrable_roots, doc
 
-pytestmark = pytest.mark.integration
-
 QUOTE = "A unique tail sentence"
 
 

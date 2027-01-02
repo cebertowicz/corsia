@@ -12,14 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from pathlib import Path
 
 EXIT_FAILED = 2
 # No model source can work until the person signs in; a bare retry cannot help.
 EXIT_NEEDS_PROVIDER = 3
-# The install is not complete without the model, so it waits for the download.
-DOWNLOAD_CEILING_SECONDS = 4 * 60 * 60
 HEARTBEAT_SECONDS = 10.0
 LOG_NAME = "install-local-setup.log"
 
@@ -57,12 +56,14 @@ def _quiet_logs() -> Path:
     from loguru import logger
 
     from infra.config import LOGS_DIR
+    from infra.log_files import nofollow_log_opener
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     path = Path(LOGS_DIR) / LOG_NAME
+    log_file = open(path, "a", encoding="utf-8", opener=nofollow_log_opener)
     logger.remove()
-    logger.add(str(path), level="INFO", diagnose=False)  # frame values can hold keys (infra.log_locals)
-    logging.basicConfig(filename=str(path), level=logging.INFO, force=True)
+    logger.add(log_file, level="INFO", diagnose=False)  # frame values can hold keys (infra.log_locals)
+    logging.basicConfig(stream=log_file, level=logging.INFO, force=True)
     return path
 
 
@@ -74,8 +75,8 @@ def _installer_mode() -> None:
     local_setup_executable.STREAM_COMMAND_OUTPUT = True
     DownloadProgress.STEP = 5
     DownloadProgress.SECONDS = HEARTBEAT_SECONDS
-    local_setup_download.DOWNLOAD_WAIT_SECONDS = DOWNLOAD_CEILING_SECONDS
-    local_setup_download.DOWNLOAD_FOLLOW_SECONDS = DOWNLOAD_CEILING_SECONDS
+    # The install is not complete without the model, so the download never goes to the background.
+    local_setup_download.DOWNLOAD_WAIT_SECONDS = math.inf
 
 
 def _failed(why: str) -> int:
@@ -140,8 +141,6 @@ async def _setup(force_local: bool) -> int:
         result = await local_setup_flow._run_flight(on_stage=stages)
     finally:
         heartbeat.cancel()
-    if result.get("downloading"):
-        return _failed("the model download did not finish within 4 hours.")
     if not result.get("ok"):
         return _failed(str(result.get("message") or "setup failed."))
     print("     Local model is ready.", flush=True)

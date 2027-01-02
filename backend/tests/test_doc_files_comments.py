@@ -11,8 +11,6 @@ from auth_fixtures import OWNER_TOKEN
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 
 
@@ -50,8 +48,8 @@ def test_tree_prefers_logical_artifact_when_legacy_identity_has_same_path(
     from infra.database import get_db
     from registry import models, service
 
-    logical_owner = _new_session(integration_client, "logical owner")
-    legacy_owner = _new_session(integration_client, "legacy owner")
+    logical_owner = _new_thread(integration_client, "logical owner")
+    legacy_owner = _new_thread(integration_client, "legacy owner")
     logical = service.register_write_strict(logical_owner, str(doc_file))
     legacy = models.register_artifact(
         integration="workspace",
@@ -105,12 +103,10 @@ def test_content_reads_and_registers_on_open(integration_client, doc_file):
 
 
 def test_content_serves_context_dir_system_bootstrap_file(integration_client, integration_workspace):
-    # Directory-as-truth (Phase 1b): static system files live in the workspace
-    # context/ dir, dir-scanned as system bootstrap sources. They remain
-    # READABLE via the content API but stay READ-ONLY via the doc-write API —
-    # the system prompt must not be user-editable through the doc surface
-    # (the Conductor owns system-bootloader updates). Only the out-of-tree
-    # hardcoded-path special-case was removed, NOT the write protection.
+    # Workspace context files live in the workspace context/ dir, dir-scanned as
+    # bootstrap sources. They are readable via the content API and follow their
+    # owner like any document; only the generated System projection is read-only
+    # (test_files_revision_api covers that refusal).
     ctx_dir = integration_workspace / "context"
     ctx_dir.mkdir(exist_ok=True)
     system_file = ctx_dir / "CORSIA.md"
@@ -121,14 +117,13 @@ def test_content_serves_context_dir_system_bootstrap_file(integration_client, in
         assert r.status_code == 200
         assert "System truth lives here" in r.json()["text"]
 
-        # Write-protected: the doc-write API must refuse system bootstrap files
-        # even in-tree — otherwise it's a system-prompt-injection vector.
+        # The person saves it like any document they may write.
         w = integration_client.put(
             f"/api/files/content?token={_TOKEN}",
-            json={"path": str(system_file), "text": "# hijacked\n\nInjected.\n"},
+            json={"path": str(system_file), "text": "# CORSIA\n\nEdited by the person.\n"},
         )
-        assert w.status_code == 403
-        assert "System truth lives here" in system_file.read_text()
+        assert w.status_code == 200, w.text
+        assert "Edited by the person" in system_file.read_text()
     finally:
         if original is None:
             system_file.unlink(missing_ok=True)
@@ -147,7 +142,7 @@ def working_doc(integration_workspace):
     p.unlink(missing_ok=True)
 
 
-def _new_session(client, title):
+def _new_thread(client, title):
     return client.post(
         f"/api/threads?token={_TOKEN}", json={"title": title}
     ).json()["thread_id"]
@@ -173,7 +168,7 @@ def _pin_durable(working_doc, sid):
 
 
 def test_open_keeps_pinned_working_doc_visible(integration_client, working_doc):
-    sid = _new_session(integration_client, "pin test")
+    sid = _new_thread(integration_client, "pin test")
 
     art = _pin_durable(working_doc, sid)
     art_id = art["id"]
@@ -190,7 +185,7 @@ def test_open_keeps_pinned_working_doc_visible(integration_client, working_doc):
 
 
 def test_write_preserves_pinned_working_doc(integration_client, working_doc):
-    sid = _new_session(integration_client, "write pin test")
+    sid = _new_thread(integration_client, "write pin test")
     art_id = _pin_durable(working_doc, sid)["id"]
 
     saved = integration_client.put(
@@ -209,7 +204,7 @@ def test_open_unpinned_working_doc_defaults_ephemeral_but_visible(
     defaults to ephemeral retention but still shows as a normal visible
     node (design: quiet artifacts, not ephemeral ones, are what disappear
     from the primary list)."""
-    sid = _new_session(integration_client, "default ephemeral test")
+    sid = _new_thread(integration_client, "default ephemeral test")
 
     opened = integration_client.get(
         f"/api/files/content?token={_TOKEN}&path={working_doc}&thread_id={sid}"
@@ -386,11 +381,11 @@ def test_files_api_uses_only_valid_canonical_repo_bindings(
         assert response.status_code == 400, response.text
 
 
-def test_write_rejects_session_project_scope_mismatch(
+def test_write_rejects_thread_project_scope_mismatch(
     integration_client,
     canonical_repo_project,
 ):
-    sid = _new_session(integration_client, "scope mismatch")
+    sid = _new_thread(integration_client, "scope mismatch")
     pid = canonical_repo_project["project_id"]
     valid_file = canonical_repo_project["valid_file"]
     original = valid_file.read_text(encoding="utf-8")
@@ -458,7 +453,7 @@ def test_shared_document_write_is_atomic_and_reuses_identity(
     (category / "INDEX.md").write_text("# Planning\n", encoding="utf-8")
     target = category / "roadmap.md"
     missing_description = category / "undocumented.md"
-    sid = _new_session(integration_client, "shared document writer")
+    sid = _new_thread(integration_client, "shared document writer")
     try:
         created = integration_client.put(
             f"/api/files/content?token={_TOKEN}",

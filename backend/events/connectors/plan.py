@@ -46,4 +46,8 @@ MANIFEST = register(ConnectorManifest(
     classify=_classify,
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
+    label="Plan",
+    event_labels={"plan.node_blocked": "a task is blocked", "plan.review_requested": "a task is sent for review",
+                  "plan.node_completed": "a task is done"},
+    fact_labels={"plan_id": "the plan", "node_id": "the task"},
 ))

@@ -10,7 +10,8 @@
 	 * fakes it: the desktop shell (`window.__CORSIA_SHELL__` and its commands) and the server answers (`fetch`). The
 	 * frame script reaches each state by using the screens (click, type), never by editing the page.
 	 *   ?kind=setup&discover=looking|found|empty|denied&pair=ok|wrong_code|expired|too_many_tries|paused|busy|server|network|incompatible|too_old
-	 *   ?kind=devices&state=off|on|code|ending|not-announced|paused|starting|ports-taken|load-failed|loading|read-only|consumed|long-name|long-name-read-only
+	 *   ?kind=devices&state=off|on|code|ending|not-announced|not-announced-code|paused|starting|ports-taken|load-failed|loading|read-only|consumed|long-name|long-name-read-only
+	 *   &port=47902 (the port the host answers on, when it isn't the usual one)
 	 *   &theme=light|dark
 	 */
 	const query = page.url.searchParams;
@@ -23,7 +24,7 @@
 	const LONG = 'Alex’s Mac mini (2)';
 	const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 	const server = (patch: Record<string, unknown> = {}, name: string | null = 'Studio') => ({
-		enabled: true, listening: { port: 47901 }, announced_name: name, local_hostname: 'studio.local', computer_name: name ?? 'Studio', // the API always names the computer; only the announced name is null
+		enabled: true, listening: { port: Number(query.get('port') ?? 47901) }, announced_name: name, local_hostname: 'studio.local', computer_name: name ?? 'Studio', // the API always names the computer; only the announced name is null
 		lan_addresses: ['192.168.1.20'], code: { state: 'none' }, read_only: false, ...patch,
 	});
 	const active = (seconds: number) => ({ state: 'active', value: 'K7QX', expires_in_seconds: seconds });
@@ -38,16 +39,17 @@
 			code: () => json(server({ code: active(540) }, name)),
 			ending: () => json(server({ code: active(42) }, name)),
 			'not-announced': () => json(server({}, null)),
+			'not-announced-code': () => json(server({ code: active(540) }, null)),
 			paused: () => json(server({ code: { state: 'paused' } }, name)),
 			starting: () => json(server({ enabled: false }, null)),
 			'ports-taken': () => json(server({ enabled: false, listening: { error: 'No approved Devices port is available', reason: 'ports_taken' } }, null)),
 			'load-failed': () => json({}, 500),
 			loading: () => new Promise<Response>(() => {}),
-			'read-only': () => json(server({ code: { state: 'active', expires_in_seconds: 300 } }, name)),
+			'read-only': () => json(server({ read_only: true, code: { state: 'active', expires_in_seconds: 300 } }, name)),
 			// A joiner is about to pair: a code shows until the page's own websocket handler receives devices_updated.
 			consumed: () => json(server({ code: paired ? { state: 'none' } : active(540) }, 'Alex’s Mac mini')),
 			'long-name': () => json(server({}, name)),
-			'long-name-read-only': () => json(server({}, name)),
+			'long-name-read-only': () => json(server({ read_only: true }, name)),
 		};
 		let paired = false;
 		(window as unknown as Record<string, unknown>).__remoteFrame = { pair: () => { paired = true; handleMessage({ type: 'devices_updated' }, () => {}); } };

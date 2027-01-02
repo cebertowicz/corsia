@@ -16,6 +16,10 @@ _CONTROL_DETAIL_MAX = 300
 _SEEN_REQUEST_IDS_MAX = 20
 
 
+class SelectorRefused(RuntimeError):
+    """The CLI answered ``set_model`` with an error: the one probe failure that is about the selector."""
+
+
 def bounded_detail(value: str) -> str:
     """Trim harness-authored text to a length a log line can carry."""
     text = value.strip()
@@ -46,8 +50,8 @@ def control_error_detail(response: dict[str, Any]) -> str:
 def read_context_usage(stdout: bytes, selector: str) -> dict[str, Any]:
     """Return the usage payload a probe's control responses carry.
 
-    Raises ``RuntimeError`` naming the harness's own reason when the probe was
-    refused or never produced usage at all.
+    Raises ``SelectorRefused`` naming the harness's own reason when it refused
+    the selector, and a plain ``RuntimeError`` when it never produced usage.
     """
     seen_request_ids: list[str] = []
     for line in stdout.splitlines():
@@ -62,7 +66,7 @@ def read_context_usage(stdout: bytes, selector: str) -> dict[str, Any]:
                 seen_request_ids.append(text)
         if request_id == "corsia-set-model":
             if response.get("subtype") != "success":
-                raise RuntimeError(
+                raise SelectorRefused(
                     f"Claude Code rejected selector {selector}: "
                     f"{control_error_detail(response)}"
                 )

@@ -16,7 +16,7 @@ from uuid import uuid4
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def durable_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    thread_id = make_session(db, project_id="project-alpha", prefix="durable")
+    thread_id = make_thread(db, project_id="project-alpha", prefix="durable")
     db.execute("UPDATE threads SET agent_enabled=1 WHERE id=?", (thread_id,))
     db.commit()
 
@@ -375,21 +375,25 @@ def test_promotion_streams_claim_without_using_the_in_memory_write_path(
     assert not source.exists()
 
 
+@pytest.mark.parametrize("existing", [False, True])
 def test_startup_finishes_undo_after_crash_just_after_target_restore(
     durable_scope,
     monkeypatch,
+    existing,
 ):
     from registry import durable_writes, service
 
     workspace, project_root, thread_id, db = durable_scope
     target = project_root / "shared" / "planning" / "undo-crash.md"
+    if existing:
+        target.write_text("original\n")
     original_restore = durable_writes._restore_target
 
     def fail_registration(*_args, **_kwargs):
         raise RuntimeError("registration failed")
 
-    def restore_then_crash(path, backup):
-        original_restore(path, backup)
+    def restore_then_crash(path, backup, content_hash):
+        original_restore(path, backup, content_hash)
         raise RuntimeError("simulated crash after restore")
 
     monkeypatch.setattr(service, "register_write_strict", fail_registration)
@@ -405,13 +409,13 @@ def test_startup_finishes_undo_after_crash_just_after_target_restore(
             description="Crash recovery proof",
         )
 
-    assert not target.exists()
+    assert target.read_text() == "original\n" if existing else not target.exists()
     assert db.execute("SELECT COUNT(*) FROM durable_write_intents").fetchone()[0] == 1
 
     monkeypatch.setattr(durable_writes, "_restore_target", original_restore)
     durable_writes.recover_write_intents(workspace=workspace)
 
-    assert not target.exists()
+    assert target.read_text() == "original\n" if existing else not target.exists()
     assert list(target.parent.glob(".corsia-write-*")) == []
     assert db.execute("SELECT COUNT(*) FROM durable_write_intents").fetchone()[0] == 0
 
@@ -901,7 +905,7 @@ def test_category_writer_can_edit_existing_category_index(durable_scope):
     assert target.read_text(encoding="utf-8") == "# Planning\n\n- roadmap.md\n"
 
 
-def test_ordinary_session_still_cannot_create_a_new_category(durable_scope):
+def test_ordinary_thread_still_cannot_create_a_new_category(durable_scope):
     from registry.durable_writes import write_text
     from registry.shared_write_errors import DurableWritePolicyError
 
@@ -1646,8 +1650,8 @@ async def test_corsia_write_and_edit_tools_use_durable_shared_seam(
     ]
     assert producers == ["write_file", "edit_file", "multi_edit"]
     artifact_id = json.loads(multiple)["artifact"]["id"]
-    # The write runs off the loop, but the socket nudge must come from the loop.
-    assert announced == [(artifact_id, True)] * 3
+    # The nudge reads who follows the document, so it runs on the worker that saved it.
+    assert announced == [(artifact_id, False)] * 3
 
 
 def _working_text(text: str, *, stale: bool) -> str:
@@ -1898,8 +1902,10 @@ def _edit_item(db, batch_id: str, *, latest_text: str, save_count: int, last_at:
     db.commit()
 
 
-def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_back(durable_scope):
-    """Nothing merges: the promote fails, its bytes and comments go back, both documents are as they were."""
+def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_back(durable_scope, monkeypatch):
+    """Nothing merges: the promote fails, its bytes and comments go back, both documents are as they were.
+
+    The other document arrives after the first checks, so the refusal comes with the file already moved."""
     from registry import durable_writes, models
     from registry.shared_write_errors import DurableWritePolicyError
 
@@ -1907,8 +1913,15 @@ def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_bac
         durable_scope, "collision.md", stale=True,
     )
     _user_id, root, reply, suggestion = _seed_comment_state(db, source_id, thread_id)
-    target_id, own = _shared_target(durable_scope, "collision.md")
     target = project_root / "shared" / "planning" / "collision.md"
+    real_check, arrived = durable_writes.checked_promotion, []
+
+    def checked_then_taken(*args, **kwargs):
+        checked = real_check(*args, **kwargs)
+        arrived.append(_shared_target(durable_scope, "collision.md")[0])
+        return checked
+
+    monkeypatch.setattr(durable_writes, "checked_promotion", checked_then_taken)
 
     with pytest.raises(DurableWritePolicyError) as refused:
         durable_writes.promote_file(
@@ -1916,6 +1929,7 @@ def test_a_promote_onto_a_document_that_holds_comments_is_refused_and_rolled_bac
             workspace=workspace, description="Promoted launch plan",
         )
 
+    [target_id] = arrived
     # The working file kept its bytes, its threads and its own identity.
     assert source.read_text(encoding="utf-8") == text
     assert sorted(str(row[0]) for row in db.execute(

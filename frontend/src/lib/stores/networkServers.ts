@@ -66,6 +66,8 @@ export interface NetworkServer {
 	/** The person marked this machine as theirs, so its models count as local. */
 	private?: boolean;
 	has_key?: boolean;
+	/** Why the last status read of oMLX on another computer was refused: no key sent, or the saved one refused. */
+	key_problem?: 'needed' | 'refused' | null;
 	masked_key?: string;
 	/** True only for CORSIA's own oMLX, online or not: identity, never status (read ``status`` for that). */
 	corsia_omlx?: boolean;
@@ -144,6 +146,27 @@ export async function updateNetworkServer(
 		return data;
 	} catch (e) {
 		return { ok: false, message: String(e) };
+	}
+}
+
+/** Give, replace (`api_key`) or remove (`clear_key`) the API key of oMLX on another computer; it is checked and the server read again before this returns. */
+export async function changeOmlxServerKey(
+	serverId: string,
+	change: { api_key: string } | { clear_key: true },
+): Promise<{ ok: boolean; status?: string; message?: string }> {
+	try {
+		const res = await apiFetch(`${BASE}/api/settings/network-servers/${serverId}`, {
+			sessionInAddress: true,
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(change),
+		});
+		const data = await res.json().catch(() => ({}));
+		await loadNetworkServers();
+		if (res.ok && data.ok) return { ok: true, status: data.status };
+		return { ok: false, message: typeof data.detail === 'string' ? data.detail : 'Couldn’t save the API key. Try again.' };
+	} catch {
+		return { ok: false, message: 'Couldn’t save the API key. Try again.' };
 	}
 }
 

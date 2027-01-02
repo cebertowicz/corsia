@@ -69,13 +69,14 @@ def _target_row(model: str, *, db) -> dict | None:
         "SELECT * FROM models WHERE litellm_model = ?", (model,)
     ).fetchall()
     if not matches and model.startswith("omlx@"):
-        provider_model_id = model.partition("/")[2]
-        if provider_model_id:
-            matches = db.execute(
-                "SELECT * FROM models WHERE provider = 'omlx' "
-                "AND provider_model_id = ? AND available = 1",
-                (provider_model_id,),
-            ).fetchall()
+        # A server id no row names: only a model one server serves resolves.
+        from llm.network_row_identity import AmbiguousServedModel, unique_row_by_served_id
+
+        try:
+            fallback = unique_row_by_served_id(db, "omlx", model.partition("/")[2])
+        except AmbiguousServedModel as exc:
+            raise ValueError(f"ambiguous model transport identity: {model}") from exc
+        matches = [fallback] if fallback else []
     if len(matches) > 1:
         raise ValueError(f"ambiguous model transport identity: {model}")
     if matches:

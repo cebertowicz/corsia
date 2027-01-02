@@ -19,7 +19,7 @@ import { sendMessage, stopRequestedTurns, stopTurn } from './send';
 import { subscribedThreads } from './state';
 import { _resetTurnStateForTests, getTurnState } from './turnState';
 import { logout, token, user } from '../stores/auth';
-import { connectionError, connectionState, drainStatus } from '../stores/connection';
+import { connectionError, connectionInterrupted, connectionState, drainStatus } from '../stores/connection';
 import { activeThreadId, messages } from '../stores/threads';
 
 type Frame = Record<string, unknown>;
@@ -56,6 +56,12 @@ const live = () => sockets().filter(socket => socket.readyState !== FakeSocket.C
 let connected = 0;
 let stopListening: () => void;
 let drainBody: () => Promise<unknown>;
+
+/** The page comes back to the foreground. */
+function comeBack() {
+	Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+	document.dispatchEvent(new Event('visibilitychange'));
+}
 
 async function flush() {
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
@@ -121,12 +127,61 @@ afterEach(() => {
 	user.set(null);
 	activeThreadId.set(null);
 	messages.set([]);
+	delete (document as { visibilityState?: unknown }).visibilityState;
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
 describe('connection ownership lifecycle', () => {
+	it('reports the first failed socket for a user signed in during setup', () => {
+		user.set({ id: 'user-a', name: 'Maya' });
+		signIn('session-a');
+		const first = sockets()[0];
+		first.open();
+		expect(get(connectionInterrupted)).toBe(false);
+		first.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+		vi.advanceTimersByTime(1500);
+		const retry = sockets()[1];
+		retry.open();
+		expect(get(connectionInterrupted)).toBe(true);
+		retry.authOk('user-a');
+		expect(get(connectionInterrupted)).toBe(false);
+		retry.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+		token.set('session-b');
+		expect(get(connectionInterrupted)).toBe(false);
+	});
+
+	it('keeps an outage through manual Retry and three failed handshakes, clearing it on authentication', () => {
+		signIn('session-a');
+		let socket = sockets().at(-1)!;
+		socket.open();
+		expect(get(connectionState)).toBe('connecting');
+		expect(get(connectionInterrupted)).toBe(false);
+		socket.authOk('user-a');
+		socket.nativeClose();
+		expect(get(connectionInterrupted)).toBe(true);
+
+		reconnectNow();
+		for (const delay of [1500, 2250, 3375]) {
+			socket = sockets().at(-1)!;
+			socket.open();
+			expect(get(connectionState)).toBe('connecting');
+			expect(get(connectionInterrupted)).toBe(true);
+			socket.nativeClose();
+			vi.advanceTimersByTime(delay);
+			expect(sockets().at(-1)).not.toBe(socket);
+		}
+		socket = sockets().at(-1)!;
+		socket.open();
+		expect(get(connectionInterrupted)).toBe(true);
+		socket.authOk('user-a');
+		expect(get(connectionState)).toBe('connected');
+		expect(get(connectionInterrupted)).toBe(false);
+	});
+
 	it('reuses the same-session owner while connecting and open', () => {
 		signIn('session-a');
 		connect();
@@ -268,7 +323,7 @@ describe('connection ownership lifecycle', () => {
 	});
 });
 
-describe('URL identity precedence (Governance controls)', () => {
+describe('URL identity precedence (identity controls)', () => {
 	it.each(['connecting', 'open', 'authenticated'] as const)(
 		'G-a: a different URL session wins over a cached owner that is %s',
 		(stage) => {
@@ -339,7 +394,7 @@ describe('URL identity precedence (Governance controls)', () => {
 	});
 });
 
-describe('stale frames and recovery (Turn & Delivery controls)', () => {
+describe('stale frames and recovery (turn and delivery controls)', () => {
 	it('TD-1: a stale auth_ok with an older snapshot changes nothing after B is current', () => {
 		authenticated('session-a', 'user-a');
 		const a = sockets()[0];
@@ -432,13 +487,13 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 
 	it('TD-5: subscriptions go only to the socket whose auth_ok is handled', () => {
 		const a = authenticated('session-a', 'user-a');
-		const aSubscribes = a.types().filter(type => type === 'subscribe_session').length;
+		const aSubscribes = a.types().filter(type => type === 'subscribe_thread').length;
 		const b = authenticated('session-b', 'user-b');
-		const bSubscribes = b.types().filter(type => type === 'subscribe_session').length;
+		const bSubscribes = b.types().filter(type => type === 'subscribe_thread').length;
 		expect(bSubscribes).toBeGreaterThan(0);
 		a.authOk('user-a');
-		expect(a.types().filter(type => type === 'subscribe_session')).toHaveLength(aSubscribes);
-		expect(b.types().filter(type => type === 'subscribe_session')).toHaveLength(bSubscribes);
+		expect(a.types().filter(type => type === 'subscribe_thread')).toHaveLength(aSubscribes);
+		expect(b.types().filter(type => type === 'subscribe_thread')).toHaveLength(bSubscribes);
 	});
 
 	it('TD-6: a duplicate receipt on A writes nothing after B replaces it, and the input goes to B', async () => {
@@ -491,5 +546,75 @@ describe('stale frames and recovery (Turn & Delivery controls)', () => {
 		await flush();
 		expect(sockets()).toHaveLength(1);
 		expect(calls.restore).toBe(1);
+	});
+});
+
+describe('a socket that died unseen', () => {
+	it('back in the foreground, frames queued ahead of the answer keep the socket', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		// The server's answer is still behind writes that queued while the page was away.
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'plans_changed' });
+		vi.advanceTimersByTime(2_500);
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('a heartbeat timeout reconnects after its backoff even when the socket never reports closed', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(45_000);
+		expect(a.closeCalls).toBe(1);
+		expect(get(connectionState)).toBe('disconnected');
+		expect(sockets()).toHaveLength(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+		// The half-open socket's close arriving late changes nothing.
+		a.nativeClose();
+		vi.advanceTimersByTime(60_000);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('back in the foreground, a socket the server answers is kept as it is', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		expect(a.types().at(-1)).toBe('ping');
+		a.receive({ type: 'ping' });
+		vi.advanceTimersByTime(44_000);
+		expect(sockets()).toEqual([a]);
+		expect(a.closeCalls).toBe(0);
+		expect(get(connectionState)).toBe('connected');
+	});
+
+	it('back in the foreground, a socket the server does not answer is replaced within seconds', () => {
+		const a = authenticated('session-a', 'user-a');
+		comeBack();
+		vi.advanceTimersByTime(2_999);
+		expect(a.closeCalls).toBe(0);
+		vi.advanceTimersByTime(1);
+		expect(a.closeCalls).toBe(1);
+		vi.advanceTimersByTime(1_500);
+		expect(sockets()).toHaveLength(2);
+	});
+
+	it('the check never pushes back a heartbeat that is already due sooner', () => {
+		const a = authenticated('session-a', 'user-a');
+		vi.advanceTimersByTime(44_000);
+		comeBack();
+		vi.advanceTimersByTime(1_000);
+		expect(a.closeCalls).toBe(1);
+	});
+
+	it('back in the foreground before signing in, nothing is sent', () => {
+		signIn('session-a');
+		const a = sockets()[0];
+		a.open();
+		comeBack();
+		expect(a.types()).not.toContain('ping');
 	});
 });

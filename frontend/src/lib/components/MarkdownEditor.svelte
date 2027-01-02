@@ -3,7 +3,7 @@
 	import type * as Y from 'yjs';
 	import { liveDocumentBinding } from '$lib/cm/live-document-binding';
 	import { EditorView, keymap } from '@codemirror/view';
-	import { EditorState, Compartment, type ChangeDesc } from '@codemirror/state';
+	import { Compartment, type ChangeDesc } from '@codemirror/state';
 	import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands';
 	import { markdown } from '@codemirror/lang-markdown';
 	import { GFM } from '@lezer/markdown';
@@ -16,23 +16,30 @@
 	import { get } from 'svelte/store';
 	import { markdownTasks } from '$lib/cm/markdown-tasks';
 	import { CaretRule, releasesPress } from '$lib/cm/caret-rule';
-	import { commentMarks, coveredByMove, highlightAtPress, highlightsAtPress, pickHighlight, openCommentIds, paintSignature, setCommentRanges, type CommentRange } from '$lib/cm/comment-marks';
+	import { endingsEffect, parseStored, spanToShown, storedChanges, storedText, storedTextExtension, toShown } from '$lib/cm/stored-text';
+	import { caretAtPress, commentMarks, createSheetCoverage, highlightAtPress, highlightsAtPress, pickHighlight, openCommentIds, paintSignature, setCommentRanges, type CommentRange } from '$lib/cm/comment-marks';
 	import { pendingCommentMark, setPendingComment } from '$lib/cm/pending-comment-mark';
-	import { selectionRange, type CommentSelection } from '$lib/stores/commentSelection';
+	import { type CommentSelection } from '$lib/stores/commentSelection';
 	import type { CardMode } from '$lib/docCommentSurfaceState.svelte';
 	import { ANCHOR_MOVED } from '$lib/components/ui/Popover.svelte';
 	import { commentRail } from '$lib/cm/comment-rail';
 	import { imagePins } from '$lib/cm/image-pins';
 	import { commentNewSigns } from '$lib/cm/comment-new-signs';
 	import { widgetComments } from '$lib/cm/widget-comments';
-	import { selectionOffer, type SelectionOffer } from '$lib/cm/selection-offer';
+	import { footOffer, offerInStoredText, passageOffer, selectionOffer, type SelectionOffer } from '$lib/cm/selection-offer';
 	import { cardQuoteLabel } from '$lib/cm/widget-cells';
 	import { suggestionMarks } from '$lib/cm/suggestion-marks';
-	import { presenceMarks, setPresenceRanges, type PresenceRange } from '$lib/cm/presence-marks';
+	import { suggestionHistory, suggestionHistoryEffect, type SuggestionHistoryEntry } from '$lib/cm/suggestionHistory';
+	import { acceptSuggestion as recordAcceptance, replaceExternalDocument } from '$lib/cm/suggestionAcceptance';
+	import { suggestionHistoryKeys } from '$lib/cm/suggestionHistoryKeys';
+	import { presenceMarks, presenceRangesOnShown, setPresenceRanges, type PresenceRange } from '$lib/cm/presence-marks';
 	import { createTypedReveal, revealTypedUnder, settleTypedReveals } from '$lib/cm/typed-reveal';
 	import { jumpToComment, type JumpTarget } from '$lib/cm/comment-jump';
 	import { attachPreviewFeed, type PreviewFrameSource } from '$lib/stores/livePreviewFeed';
-	import { captureDocumentPlace, dispatchKeepingPlace, holdPlace, keepPlaceWhenEditorMoves, reportDocumentPlaceOnScroll, type TextDocumentPlace } from '$lib/documentReadingPlace';
+	import { captureDocumentPlace, holdPlace, keepPlaceWhenEditorMoves, reportDocumentPlaceOnScroll, type TextDocumentPlace } from '$lib/documentReadingPlace';
+
+	import { commentComposerAnchor } from '$lib/cm/comment-composer-anchor';
+	import { documentInputPolicy, dispatchReadingTransactions, clearDocumentInput } from '$lib/cm/document-reading';
 
 	let {
 		value = $bindable(''),
@@ -40,6 +47,7 @@
 		typingAllowed = false,
 		previews = null,
 		readOnly = false,
+		reading = false,
 		imageBase = null,
 		onOpenImage,
 		onOpenLink,
@@ -57,7 +65,8 @@
 		pendingComment = null,
 		scrollTo = null,
 		tabInstanceId = null,
-		onDocumentPlace
+		onDocumentPlace,
+		onSuggestionHistory, onSuggestionHistoryRecovery,
 	}: {
 		value?: string;
 		liveText?: Y.Text | null;
@@ -65,6 +74,7 @@
 		/** Where an agent's edits arrive while it is still writing them; they type out before they are saved. */
 		previews?: PreviewFrameSource | null;
 		readOnly?: boolean;
+		reading?: boolean;
 		/** Where this document lives, so its markdown images resolve against it; none means they stay links. */
 		imageBase?: { path: string; projectId: string | null; imageCacheKey?: string } | null;
 		/** Opens a drawn image larger in the canvas; without it an image is only selected. */
@@ -92,6 +102,7 @@
 		/** The mounted tab identity keeps a delayed scroll sample from landing on the next tab. */
 		tabInstanceId?: string | null;
 		onDocumentPlace?: (instanceId: string, place: TextDocumentPlace) => void;
+		onSuggestionHistory?: (entry: SuggestionHistoryEntry, before: string, after: string) => Promise<boolean>; onSuggestionHistoryRecovery?: () => void;
 	} = $props();
 
 	// Read at each remote update, so a dropped connection stops typing without a reconfigure.
@@ -99,30 +110,19 @@
 	const typedReveal = createTypedReveal({ canType: () => typingOk });
 	let host = $state<HTMLDivElement>();
 	let view = $state<EditorView>();
-	const roComp = new Compartment();
-	const documentComp = new Compartment();
+	const roComp = new Compartment(), documentComp = new Compartment(), historyComp = new Compartment();
 	let activeText: Y.Text | null = null;
 	let binding: ReturnType<typeof liveDocumentBinding> | undefined;
-	const localHistory = [history(), keymap.of(historyKeymap)];
+	const localHistory = [historyComp.of(history()), suggestionHistory, suggestionHistoryKeys((entry, before, after) => onSuggestionHistory?.(entry, before, after) ?? Promise.resolve(false), () => onSuggestionHistoryRecovery?.()), keymap.of(historyKeymap)];
 	let syncing = false;
 	let curHighlights: CommentRange[] = [];
 
-	/**
-	 * Where the new-comment card sits. Once its composer is open the draft's own captured range is the answer, because
-	 * that range already follows every local and remote edit; the selection's offsets are only good until then. A range
-	 * the draft has lost keeps the card where it was last drawn, so its message stays readable. Text in a table cell (selected in
-	 * its open editor) anchors as prose does, to the lines its words are drawn on.
-	 */
-	function composerAnchor(v: EditorView, from: number, to: number): () => DOMRect | null {
-		let drawn: DOMRect | null = null;
-		return () => {
-			const range = pendingComment ? selectionRange(pendingComment) : { from, to };
-			if (!range) return drawn;
-			const rows = range.to <= v.state.doc.length ? cellTextRows(v, range.from, range.to) ?? rowsOf(v, range.from, range.to) : null;
-			if (rows) drawn = rows;
-			return rows;
-		};
-	}
+	const composerAnchor = (v: EditorView, from: number, to: number) => commentComposerAnchor(v, from, to, () => pendingComment);
+
+	/** Clear document input at an explicit mode boundary, preserving independent comment focus. */
+	export function clearInputSelection() { if (view) clearDocumentInput(view); }
+	/** A kept draft's passage offered as a selection of it would be, or the view's foot for one with no place (`to` = `from`); the box marks it, so the input selection goes. */
+	export function offerFor(from: number, to: number): SelectionOffer | null { if (!view) return null; ({ from, to } = spanToShown(view.state, { from, to })); const offer = to > from ? passageOffer(view, from, to, composerAnchor) : footOffer(view); clearDocumentInput(view); return offer && offerInStoredText(view, offer); }
 
 	let moved = false;
 	/** Tell open cards their text may have moved. The layout is read once CodeMirror has finished updating. */
@@ -144,32 +144,32 @@
 	}
 
 	import { rowsOf } from '$lib/cm/comment-anchor-geometry';
-	import { cellTextRows, emptyCellKey } from '$lib/cm/widget-cell-comment';
+	import { cellTextRows, textlessCellKey } from '$lib/cm/widget-cell-comment';
 	import { openCellState } from '$lib/cm/widget-cell-state';
 	import { cellEditorExtensions } from '$lib/cm/widget-cell-setup';
 
 	/** A card's label for a comment on a table's text or its quote from code, read from this editor's own syntax tree; undefined while the editor is not up. */
 	export function widgetLabel(from: number | undefined, to: number | undefined, quote: string): string | null | undefined {
-		return view ? cardQuoteLabel(view.state, from, to, quote) : undefined;
+		return view ? cardQuoteLabel(view.state, from === undefined ? from : toShown(view.state, from), to === undefined ? to : toShown(view.state, to), quote.replace(/\r\n?/g, '\n')) : undefined;
 	}
 
 	/**
 	 * Whether the text at `from` (a draft's, or an opened thread's) needs revealing now the sheet that overlays this editor came up
 	 * (always) or moved (only when it covered text the reader had in view); a reader's own scroll away from it is never undone.
 	 */
-	let bandBefore: { top: number; bottom: number } | null = null;
-	export function coveredBySheet(from: number, opening: boolean): boolean {
-		if (!view) return opening;
-		const { band, covered } = coveredByMove(view, from, opening ? null : bandBefore);
-		bandBefore = band;
-		return opening || covered;
-	}
+	const sheetCoverage = createSheetCoverage();
+	export function coveredBySheet(from: number, opening: boolean): boolean { return sheetCoverage(view, view ? toShown(view.state, from) : from, opening); }
 
 	/** The document a label is read from: a new one with every edit, so a cached label knows when its table may have changed. */
 	export function widgetLabelStamp(): unknown { return view?.state.doc; }
 
 	/** This editor's view while it is up, for a caller that adds its own extension slot (an email draft's header). */
 	export function editorView(): EditorView | undefined { return view; }
+
+	/** Record a server acceptance as one isolated local history step. */
+	export function acceptSuggestion(text: string, eventId: string, ids: string[]): boolean {
+		return !!view && !activeText && recordAcceptance(view, text, eventId, ids);
+	}
 
 	/** A click on a mark drawn inside a table or diagram: one comment opens as a click on its text does, several as their margin marker does. */
 	function focusWidgetComments(ids: string[], opener: HTMLElement, click?: MouseEvent, fromText = false) {
@@ -180,24 +180,28 @@
 	/** Which highlight the reader is in: a press decides until a key or a later press moves the caret (`caret-rule.ts`). */
 	const caretRule = new CaretRule();
 
-	function handleSelection(v: EditorView, click?: MouseEvent, typed?: boolean) {
+	/** `pressed` is what the press landed on, read when it landed (a press only, never a caret report): the innermost highlight and the threads stacked on that text. */
+	function handleSelection(v: EditorView, click?: MouseEvent, typed?: boolean, pressed?: { hit: CommentRange | undefined; stacked: CommentRange[] }) {
 		const r = v.state.selection.main;
 		const offer = selectionOffer(v, composerAnchor);
 		if (r.empty && !offer) {
-			const read = caretRule.read(!!click, !!typed, () => click ? highlightAtPress(v, click, curHighlights, cardMode !== 'sheet') : pickHighlight(curHighlights.filter((h) => !h.point && r.from >= h.from && r.from <= h.to), cardMode !== 'sheet'));
+			const read = caretRule.read(!!click, !!typed, () => click ? (pressed ? pressed.hit : highlightAtPress(v, click, curHighlights)) : pickHighlight(curHighlights.filter((h) => !h.point && r.from >= h.from && r.from <= h.to), cardMode !== 'sheet'));
 			if (!read) return;
 			onSelect?.(null);
 			const { hit, arrived } = read;
-			// Where a card would cover the text (sheet, popover), only a tap or click opens it; keys and typing are editing. A caret in a suggestion opens none on the phone; a press on its insert does (suggestionMarks).
-			const opens = cardMode === 'sheet' ? !!click && !hit?.suggestion : cardMode === 'popover' ? !!click : arrived || !!click;
-			const stacked = hit && !hit.suggestion && click ? highlightsAtPress(v, click, curHighlights).filter((h) => !h.suggestion) : [];
-			if (hit && opens && stacked.length > 1 && v.coordsAtPos(r.from)) focusWidgetComments(stacked.map((h) => h.id), (click!.target as Element | null)?.closest<HTMLElement>('.cm-comment-anchor') ?? v.dom, click, true);  // two or more threads on the pressed text open as a list, as their margin marker does; a press whose innermost highlight is a suggestion opens that suggestion, as on dev
-			else if (hit && opens && v.coordsAtPos(r.from)) {
+			// Where a card would cover the text (sheet, popover), only a tap or click opens it; keys and typing are editing. A tap or click opens a suggestion's card in every mode; a caret that keys moved into a suggestion opens none on the phone (`pickHighlight`).
+			const opens = cardMode === 'margin' ? arrived || !!click : !!click;
+			if (hit && opens && click) caretAtPress(v, click, hit.id, curHighlights);
+			// The caret is read after it has been placed: `r` is the one from before, which can be a position far outside the drawn rows, with no box.
+			const caret = v.state.selection.main.from;
+			const stacked = hit && !hit.suggestion && click ? (pressed ? pressed.stacked : highlightsAtPress(v, click, curHighlights)).filter((h) => !h.suggestion) : [];
+			if (hit && opens && stacked.length > 1 && v.coordsAtPos(caret)) focusWidgetComments(stacked.map((h) => h.id), (click!.target as Element | null)?.closest<HTMLElement>('.cm-comment-anchor') ?? v.dom, click, true);  // two or more threads on the pressed text open as a list, as their margin marker does; a press whose innermost highlight is a suggestion opens that suggestion, as on dev
+			else if (hit && opens && v.coordsAtPos(caret)) {
 				onAnchorFocus?.(hit.id, liveAnchor(hit.id), hit.suggestion ? true : undefined, click);
 			} else if (!hit) onCaretAway?.();
 		} else {
 			caretRule.range();
-			onSelect?.(offer);
+			onSelect?.(offer && offerInStoredText(v, offer));
 		}
 	}
 
@@ -206,11 +210,13 @@
 		binding = activeText ? liveDocumentBinding(activeText) : undefined;
 		// The save key is the document's in prose and in an open table cell alike; a cell's edit is in the document as it is typed.
 		const saveKey = keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { onSave?.(); return true; } }]);
+		const raw = activeText?.toString() ?? value;
 		const v = new EditorView({
-			doc: activeText?.toString() ?? value,
+			doc: parseStored(raw).text,
 			parent: host!,
-			dispatchTransactions: dispatchKeepingPlace,
+			dispatchTransactions: dispatchReadingTransactions,
 			extensions: [
+				storedTextExtension(raw),
 				documentComp.of(binding?.extensions ?? localHistory),
 				saveKey,
 				cellEditorExtensions.of(saveKey),
@@ -226,20 +232,22 @@
 				pendingCommentMark,
 				suggestionMarks(() => ({ focus: (id, click) => onAnchorFocus?.(id, liveAnchor(id), true, click), hover: (id) => onSuggestionHover?.(id) })),
 				commentRail,
-				widgetComments({ onSelect: (sel) => onSelect?.(sel), onFocus: focusWidgetComments }),
+				widgetComments({ onSelect: (sel) => onSelect?.(sel && view ? offerInStoredText(view, sel) : sel), onFocus: focusWidgetComments }),
 				imagePins({ onFocus: focusWidgetComments }),
 				commentNewSigns,
 				presenceMarks,
 				typedReveal,
 				EditorView.lineWrapping,
 				EditorView.contentAttributes.of({ spellcheck: 'true' }),
-				roComp.of(EditorState.readOnly.of(readOnly)),
+				roComp.of(documentInputPolicy(readOnly, reading)),
 				EditorView.domEventHandlers({
 					mousedown(press, v) {
 						caretRule.pressStarted();
 						onSelect?.(null);
+						// What the press landed on is read now, where the reader pressed: the frame that reads the press can come after the list reloads and the text moves, and the press does not follow it.
+						const pressed = { hit: highlightAtPress(v, press, curHighlights), stacked: highlightsAtPress(v, press, curHighlights) };
 						// The press is read a frame after mouseup, once the editor has placed the caret; a key that moves it first supersedes the press.
-						const up = () => { caretRule.pressUp(press); requestAnimationFrame(() => { if (caretRule.settled(press)) handleSelection(v, press); }); };
+						const up = () => { caretRule.pressUp(press); requestAnimationFrame(() => { if (caretRule.settled(press)) handleSelection(v, press, undefined, pressed); }); };
 						window.addEventListener('mouseup', up, { once: true });
 						return false;
 					}
@@ -247,17 +255,20 @@
 				// The caret a press placed can be reported after mouseup as a plain 'select' (CodeMirror labels any report 50 ms past the pointer so, as a phone tap's can be): only a key, or a change that is not the press, drops it (`caret-rule.ts`).
 				EditorView.domEventObservers({ keydown() { caretRule.released(); } }),
 				EditorView.updateListener.of((u) => {
-					if (u.docChanged) {
-						value = u.state.doc.toString();
-						if (!syncing) onEdit?.(u.changes, openCommentIds(u.startState));
-						if (u.transactions.some((t) => t.isUserEvent('input') || t.isUserEvent('delete'))) onTyping?.();
+					// The document's own text can change where the editor's does not: someone else storing a line break another way.
+					const changes = storedChanges(u);
+					if (!changes.empty) {
+						value = storedText(u.state);
+						if (!syncing && !u.transactions.some(t => t.effects.some(effect => effect.is(suggestionHistoryEffect)))) onEdit?.(changes, openCommentIds(u.startState));
 					}
+					if (u.docChanged && u.transactions.some((t) => t.isUserEvent('input') || t.isUserEvent('delete'))) onTyping?.();
 					if (u.docChanged || u.geometryChanged || u.viewportChanged) announceMoved();
-					if (u.docChanged || u.geometryChanged || u.viewportChanged) onLayout?.(u.docChanged ? (p) => u.changes.mapPos(p) : undefined);
+					// Open cards are told their text may have moved, with a reader of their held places after this edit.
+					if (!changes.empty || u.geometryChanged || u.viewportChanged) onLayout?.(changes.empty ? undefined : (p) => changes.mapPos(p));
 					if (u.transactions.some(releasesPress)) caretRule.released();
 					// The editor's selection is the one writer of its Comment offer, an open empty cell's whole-cell offer included: an empty cell opening or emptied raises it, its first character takes it away.
 					// The cell closing leaves the offer up, so a press on it (which closes the cell) still lands on it.
-					const offerMoved = u.selectionSet || (!!u.state.field(openCellState, false) && emptyCellKey(u.startState) !== emptyCellKey(u.state));
+					const offerMoved = u.selectionSet || (!!u.state.field(openCellState, false) && textlessCellKey(u.startState) !== textlessCellKey(u.state));
 					if (offerMoved && !caretRule.holding() && !u.transactions.some((t) => t.isUserEvent('select.pointer') || t.isUserEvent('select.doc-comment'))) {
 						handleSelection(u.view, undefined, u.docChanged);
 					}
@@ -292,14 +303,14 @@
 		activeText = text;
 		// A different live text (a reset or replacement) cannot be trusted to still hold what was typing.
 		if (previous) settleTypedReveals(view);
-		const next = text?.toString() ?? value;
+		const next = parseStored(text?.toString() ?? value);
 		syncing = true;
 		try {
 			// The sync plugin captures its Y.Text at construction. Recreate plugin
 			// values for a different store without dispatching its snapshot as edits.
 			view.setState(view.state.update({
-				effects: documentComp.reconfigure(binding?.extensions ?? localHistory),
-				changes: { from: 0, to: view.state.doc.length, insert: next },
+				effects: [documentComp.reconfigure(binding?.extensions ?? localHistory), endingsEffect(next)],
+				changes: { from: 0, to: view.state.doc.length, insert: next.text },
 			}).state);
 			// Another document is open in this editor: its place is wherever it opened.
 			holdPlace(view, captureDocumentPlace(view));
@@ -309,23 +320,19 @@
 	$effect(() => {
 		const next = value;
 		if (liveText) return;
-		const current = view?.state.doc.toString();
+		const current = view && storedText(view.state);
 		if (view && current !== undefined && next !== current) {
 			// Only the span that differs is replaced, so a comment mark on text this change leaves alone keeps its place (a whole-document
 			// replace maps every mark to the end of the document and its comment reads as 'Text changed').
-			let from = 0;
-			while (from < current.length && from < next.length && current[from] === next[from]) from += 1;
-			let tail = 0;
-			while (tail < current.length - from && tail < next.length - from && current[current.length - 1 - tail] === next[next.length - 1 - tail]) tail += 1;
 			syncing = true;
-			try { view.dispatch({ changes: { from, to: current.length - tail, insert: next.slice(from, next.length - tail) } }); }
+			try { replaceExternalDocument(view, next, historyComp); }
 			finally { syncing = false; }
 		}
 	});
 
 	$effect(() => {
-		const ro = readOnly;
-		view?.dispatch({ effects: roComp.reconfigure(EditorState.readOnly.of(ro)) });
+		const policy = documentInputPolicy(readOnly, reading);
+		view?.dispatch({ effects: roComp.reconfigure(policy) });
 	});
 
 	$effect(() => {
@@ -342,7 +349,9 @@
 	$effect(() => {
 		// A marker's card anchors to the rows of the comment's text, read again as the canvas scrolls.
 		const ranges = highlights.map((h) => ({
-			...h,
+			...(view ? spanToShown(view.state, h) : h),
+			// Its words are compared with what the editor draws, whatever line breaks the file has.
+			suggestion: h.suggestion && { ...h.suggestion, quote: parseStored(h.suggestion.quote).text, insert: parseStored(h.suggestion.insert).text },
 			onMarkerFocus: h.onMarkerFocus && ((ids: string[], opener: HTMLElement, _anchor?: () => DOMRect | null, click?: MouseEvent, fromText?: boolean) => h.onMarkerFocus!(ids, opener, () => {
 				const focused = get(focusedDocComment);
 				const id = focused && ids.includes(focused) ? focused : ids.find((candidate) => curHighlights.some((highlight) => highlight.id === candidate));
@@ -361,11 +370,7 @@
 
 	let lastPresencePainted = '';
 	$effect(() => {
-		const ranges = presence.map((range) => ({
-			...range,
-			span: { ...range.span },
-			highlightSpan: range.highlightSpan ? { ...range.highlightSpan } : null,
-		}));
+		const ranges = view ? presenceRangesOnShown(view.state, presence) : presence.map((range) => ({ ...range }));
 		const sig = ranges.map((range) => [
 			range.threadId, range.name, range.color, range.span.from, range.span.to,
 			range.highlightSpan?.from ?? '', range.highlightSpan?.to ?? '', range.highlightKind ?? '',
@@ -382,7 +387,7 @@
 		if (!editor || !target) return;
 		// Only a new target moves the reader. The jump reads other state (the visible band asks whether a sheet is over the
 		// text); tracked, a sheet closing would replay the jump and pull focus back to the text from the sheet's opener.
-		untrack(() => jumpToComment(editor, target, host));
+		untrack(() => jumpToComment(editor, spanToShown(editor.state, target), host));
 	});
 </script>
 

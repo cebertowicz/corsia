@@ -8,6 +8,7 @@ here, removing a server drops it, and a reader resolves it with
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 from collections.abc import Iterable
 
@@ -58,13 +59,22 @@ def set_server_key(server_id: str, value: object, *, db: sqlite3.Connection | No
     key_store.set_managed_value(entry_name(server_id), value, db=db)
 
 
+def ensure_server_key(server_id: str) -> str:
+    """The key for CORSIA's own oMLX, saving a generated one when none is set."""
+    key = resolve_server(server_id)
+    if key is None:
+        key = secrets.token_urlsafe(32)
+        set_server_key(server_id, key)
+    return key
+
+
 def remove_server_key(server_id: str, *, db: sqlite3.Connection | None = None) -> None:
     """Drop a server's key, entry and value. Removing an absent one is fine."""
     key_store.drop_managed_entry(entry_name(server_id), db=db)
 
 
 def server_key_rows(servers: Iterable[dict]) -> list[dict]:
-    """Status rows for Settings › Keys, one per server listed: never a value."""
+    """Status rows for Settings › Credentials, one per server listed: never a value."""
     listed = [(str(s["id"]), str(s["instance_name"])) for s in servers]
     stored = server_keys(server_id for server_id, _ in listed)
     return [

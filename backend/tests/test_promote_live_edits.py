@@ -1,5 +1,6 @@
 """A promote never strands a live edit: the open document is saved into the file before it moves."""
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,8 @@ from doceditor.live_publication_record import WriteActor
 from doceditor.live_runtime import LiveDocuments
 from doceditor.live_store import BrowserMessage
 from doceditor.live_text import clone
-from tests.test_durable_writes import _working_file
+from tests.doc_feedback_helpers import add_comment
+from tests.test_durable_writes import _shared_target, _working_file
 from tests.test_durable_writes import durable_scope as durable_scope
 
 NOT_SAVED = "This document has changes that couldn’t be saved, so it wasn’t moved. Try again in a moment."
@@ -198,7 +200,9 @@ async def test_the_pane_relocate_carries_the_unsaved_text_too(durable_scope, tmp
     from api import registry_pane
 
     manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False)
-    monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": _user_of(thread_id)})
+    async def _auth_stub(token):
+        return {"id": _user_of(thread_id)}
+    monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub)
     target = source.parent / "renamed.md"
     try:
         await registry_pane.relocate_artifact_endpoint(
@@ -265,7 +269,9 @@ async def test_a_pane_request_for_a_thread_the_caller_does_not_own_closes_nothin
     from api import registry_pane
 
     manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False)
-    monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": "someone-else"})
+    async def _auth_stub2(token):
+        return {"id": "someone-else"}
+    monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub2)
     try:
         with pytest.raises(HTTPException) as refused:
             await registry_pane.relocate_artifact_endpoint(
@@ -287,6 +293,78 @@ async def test_a_promote_the_caller_may_not_make_closes_nobodys_document(durable
         receipt = await _promote(workspace, "other-thread", source)
         assert receipt.startswith("Error") and "saved" not in receipt
         assert manager.documents.get(source_id) is entry and source.exists()
+    finally:
+        await asyncio.wait_for(manager.close(), 20)
+
+
+@pytest.mark.parametrize("typed", [True, False], ids=["typed", "untouched"])
+@pytest.mark.parametrize(("change", "refusal"), [
+    ({}, "Promotion destination already exists"),
+    ({"category": "nowhere"}, "nowhere"),
+    ({"description": " "}, "A description is required"),
+    ({"update_trigger": None}, "An `update_trigger` is required"),
+], ids=["name-taken", "unknown-category", "no-description", "no-trigger"])
+@pytest.mark.asyncio
+async def test_a_promote_its_destination_refuses_leaves_the_document_open(
+    durable_scope, tmp_path, monkeypatch, change, refusal, typed,
+):
+    from tools.promote import PromoteArtifactTool
+
+    manager, entry, workspace, thread_id, source, source_id = await _open(
+        durable_scope, tmp_path, monkeypatch, False, typed=typed)
+    before, shared = source.read_text(), workspace / "projects" / "alpha" / "shared" / "planning" / "live.md"
+    if not change:
+        shared.write_text("already here\n")
+    call = {"category": "planning", "description": "Promoted launch plan", "update_trigger": "when it changes", **change}
+    try:
+        receipt = await PromoteArtifactTool(workspace).execute(str(source), _thread_id=thread_id, **call)
+        assert receipt.startswith("Error") and refusal in receipt
+        assert manager.documents.get(source_id) is entry and entry.live.text.startswith("TYPED ") is typed
+        assert source.read_text() == before
+        assert (shared.read_text() if shared.exists() else None) == (None if change else "already here\n")
+    finally:
+        await asyncio.wait_for(manager.close(), 20)
+
+
+@pytest.mark.parametrize("typed", [True, False], ids=["typed", "untouched"])
+@CARRIED_AND_STALE
+@pytest.mark.asyncio
+async def test_a_promote_whose_comments_clash_leaves_the_document_open(durable_scope, tmp_path, monkeypatch, stale, typed):
+    """An earlier document at the shared path left comments behind, and this file has its own."""
+    manager, entry, workspace, thread_id, source, source_id = await _open(
+        durable_scope, tmp_path, monkeypatch, stale, typed=typed)
+    db, before = durable_scope[3], source.read_text()
+    add_comment(db, source_id, author_kind="user", author_id=None, author="Alex")
+    db.commit()
+    _shared_target(durable_scope, "live.md")
+    try:
+        receipt = await _promote(workspace, thread_id, source)
+        assert receipt.startswith("Error") and "both have comments" in receipt
+        assert manager.documents.get(source_id) is entry and entry.live.text.startswith("TYPED ") is typed
+        assert source.read_text() == before
+    finally:
+        await asyncio.wait_for(manager.close(), 20)
+
+
+@pytest.mark.asyncio
+async def test_a_name_taken_after_the_checks_still_refuses_the_promote(durable_scope, tmp_path, monkeypatch):
+    """The checks run again under the hold, so a file that arrives in between is not overwritten."""
+    from tools import promote
+
+    manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False)
+    shared = workspace / "projects" / "alpha" / "shared" / "planning" / "live.md"
+    real = promote.hold_for_move
+
+    @asynccontextmanager
+    async def taken_meanwhile(documents, path):
+        async with real(documents, path):
+            shared.write_text("arrived first\n")
+            yield
+    monkeypatch.setattr(promote, "hold_for_move", taken_meanwhile)
+    try:
+        receipt = await _promote(workspace, thread_id, source)
+        assert receipt.startswith("Error") and "Promotion destination already exists" in receipt
+        assert shared.read_text() == "arrived first\n" and source.read_text().startswith("TYPED ")
     finally:
         await asyncio.wait_for(manager.close(), 20)
 
@@ -449,7 +527,9 @@ async def test_a_pane_relocate_that_waited_on_a_move_of_the_same_file_is_refused
     from api import registry_pane
 
     manager, entry, workspace, thread_id, source, source_id = await _open(durable_scope, tmp_path, monkeypatch, False, typed=False)
-    monkeypatch.setattr(registry_pane, "authenticate", lambda token: {"id": _user_of(thread_id)})
+    async def _auth_stub3(token):
+        return {"id": _user_of(thread_id)}
+    monkeypatch.setattr(registry_pane, "authenticate_async", _auth_stub3)
     winner, loser = source.parent / "first.md", source.parent / "second.md"
     _another_relocation_wins_the_race(monkeypatch, thread_id, source_id, winner)
     try:

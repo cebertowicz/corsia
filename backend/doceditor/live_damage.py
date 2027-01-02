@@ -9,6 +9,7 @@ current writable viewer's actor.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from dataclasses import replace
 import logging
 from typing import TYPE_CHECKING
@@ -37,16 +38,28 @@ class DamageSave:
         self.loop = asyncio.get_running_loop()
         self.scheduled = False
         self.attempted = False
+        # Findings observed off-loop and not yet handled; each is handled once.
+        self.unsettled: deque[StoreRefused] = deque()
 
     def observe(self, error: StoreRefused) -> None:
         """Store hook, called from any thread before a refusal is raised."""
         if not falls_back_to_plain(store_refusal(error).kind):
             return
+        self.unsettled.append(error)
         try:
-            self.loop.call_soon_threadsafe(self.found, error)
+            self.loop.call_soon_threadsafe(self.settle)
         except RuntimeError:
             log.error("Live document %s found its store damaged after its loop closed; its text was not saved",
                       self.entry.artifact_id)
+
+    def settle(self) -> None:
+        """On the loop: handle every finding observed so far.
+
+        The queued call does this, and so can a caller that has just seen the
+        refusal raised and must act on the stop before the loop runs that call.
+        """
+        while self.unsettled:
+            self.found(self.unsettled.popleft())
 
     def found(self, error: StoreRefused) -> None:
         """Queue the save behind admitted lane operations, once until it has run."""
@@ -76,9 +89,12 @@ class DamageSave:
         if actor is None:
             self._refused("no_viewer")
             return
+        # Taken here with the text, before anything yields: a move followed later must not count as shown.
+        ranges, moves = dict(live.ranges), dict(live.moves)
         try:
             await self.entry.lane.validate_actor(text, actor)
-            publication = await asyncio.to_thread(self._publication, actor, text, prior_text, prior_hash)
+            publication = replace(await asyncio.to_thread(self._publication, actor, text, prior_text, prior_hash),
+                                  ranges=ranges, moves=moves)
             await self.entry.lane.write(text, prior_hash, Operation("replace", content=text, actor=actor))
         except FileChangedOutside:
             self._refused("file_changed_outside")
@@ -100,7 +116,7 @@ class DamageSave:
         if publication is None:
             publication = Publication(actor.thread_id, actor.origin, actor.description, prior.state,
                                       Publication.decision_for(path, None))
-        return replace(publication, ranges=dict(self.entry.live.ranges))
+        return publication
 
     @staticmethod
     def _register(publication: Publication, text: str, result_hash: str) -> None:

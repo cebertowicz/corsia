@@ -9,11 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from events.connectors import github_head_checks as checks
+from events.connectors import github_head_pending as pending
 from events.connectors import github_repo_activity as poller
 from events.connectors.github_notifications_feed import GhResponse
 from tests.test_github_pr_facts import _rule
 
 READ_FACT = {"field": "draft", "op": "present"}
+
+
+@pytest.fixture(autouse=True)
+def own_pending_lock(monkeypatch):
+    """Each test gets its own pending-heads lock (see test_github_head_checks_restart.py)."""
+    monkeypatch.setattr(pending, "_lock", asyncio.Lock())
 
 
 def payload(sha="abc"):
@@ -132,6 +139,7 @@ async def test_four_held_reads_keep_pending_and_clear_memory(monkeypatch, caplog
     assert not agg._tasks and not agg._facts
     kept = [r for r in caplog.records if "kept for restart after retries" in r.message]
     assert len(kept) == 1 and kept[0].levelno == logging.WARNING
+    assert kept[0].getMessage().endswith("o/r@abc: budget_exhausted")
     assert [entry["head_sha"] for entry in await checks.pending.pending()] == ["abc"]
     await checks.pending.forget("o/r", "abc")
 

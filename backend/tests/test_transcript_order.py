@@ -15,7 +15,7 @@ def _connection() -> sqlite3.Connection:
     return connection
 
 
-def test_draw_transcript_position_atomically_advances_the_session_counter() -> None:
+def test_draw_transcript_position_atomically_advances_the_thread_counter() -> None:
     """A position draw spends exactly the current counter value once."""
     from thread.transcript_order import draw_transcript_position
 

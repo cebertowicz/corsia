@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from core.skill_validation import validate_skill_bundle
-from core.workflow_verdict_read import _subtrees, run_roots
+from core.correction_attribution import run_roots
+from core.workflow_verdict_read import _subtrees
 from tests.skill_sidecar_helpers import POINTER
 from tests.test_workflow_task_fields import _mutate, db
 from plans import service
@@ -167,10 +168,10 @@ def test_nested_versions_use_each_reference(db, monkeypatch, tmp_path):
 
 def test_nested_runs_are_distinct_measurement_subtrees():
     nodes = [
-        {"id": "outer", "parent_id": None, "follow_up_of": None, "kind": "phase", "workflow_ref": "outer", "assignee": None},
-        {"id": "outer-task", "parent_id": "outer", "follow_up_of": None, "kind": "task", "workflow_ref": "outer", "assignee": None},
-        {"id": "inner", "parent_id": "outer", "follow_up_of": None, "kind": "phase", "workflow_ref": "inner", "assignee": None},
-        {"id": "inner-task", "parent_id": "inner", "follow_up_of": None, "kind": "task", "workflow_ref": "inner", "assignee": None},
+        {"id": "outer", "parent_id": None, "follow_up_of": None, "served_step": None, "kind": "phase", "workflow_ref": "outer", "assignee": None},
+        {"id": "outer-task", "parent_id": "outer", "follow_up_of": None, "served_step": None, "kind": "task", "workflow_ref": "outer", "assignee": None},
+        {"id": "inner", "parent_id": "outer", "follow_up_of": None, "served_step": None, "kind": "phase", "workflow_ref": "inner", "assignee": None},
+        {"id": "inner-task", "parent_id": "inner", "follow_up_of": None, "served_step": None, "kind": "task", "workflow_ref": "inner", "assignee": None},
     ]
     roots = run_roots(nodes)
     assert {node["id"] for node in roots} == {"outer", "inner"}
@@ -181,9 +182,9 @@ def test_nested_runs_are_distinct_measurement_subtrees():
 
 def test_a_sent_back_task_outside_a_run_stays_one_run():
     nodes = [
-        {"id": "task", "parent_id": None, "follow_up_of": None, "workflow_ref": "sample"},
-        {"id": "revision", "parent_id": None, "follow_up_of": "task", "workflow_ref": "sample"},
-        {"id": "second", "parent_id": None, "follow_up_of": "revision", "workflow_ref": "sample"},
-        {"id": "other", "parent_id": None, "follow_up_of": "task", "workflow_ref": "another"},
+        {"id": "task", "parent_id": None, "follow_up_of": None, "served_step": None, "workflow_ref": "sample"},
+        {"id": "revision", "parent_id": None, "follow_up_of": "task", "served_step": None, "workflow_ref": "sample"},
+        {"id": "second", "parent_id": None, "follow_up_of": "revision", "served_step": None, "workflow_ref": "sample"},
+        {"id": "other", "parent_id": None, "follow_up_of": "task", "served_step": None, "workflow_ref": "another"},
     ]
     assert [node["id"] for node in run_roots(nodes)] == ["task", "other"]

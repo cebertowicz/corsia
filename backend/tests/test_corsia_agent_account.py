@@ -278,7 +278,7 @@ def _lose(db, personal, how):
     elif how == "signed_out":
         set_account_state(personal["id"], "signed_out", expected_revision=get_account(personal["id"])["revision"])
     else:
-        set_policy(None, "codex", rollover=True, order=[personal["id"]], disabled=[personal["id"]],
+        set_policy(None, "codex", rollover=True, disabled=[personal["id"]],
                    expected_revision=effective_policy(None, "codex", db=db)["revision"], db=db)
     db.commit()
 
@@ -321,7 +321,7 @@ def test_mark_f_with_rollover_off_the_pick_is_refused_and_no_model_is_saved(cond
 
 
 @pytest.mark.parametrize("how", ["signed_out", "removed", "turned_off"])
-def test_mark_f_at_the_claim_only_a_turned_off_binding_moves_and_a_signed_out_or_removed_one_is_held(conductor, how):
+def test_mark_f_at_the_claim_a_turned_off_or_signed_out_binding_moves_and_a_removed_one_is_held(conductor, how):
     from connections.account_rollover import commit_rollover, plan_rollover
     from infra.input_admission import accept_thread_input
     from infra.thread_inputs import _claimable_prefix
@@ -331,17 +331,18 @@ def test_mark_f_at_the_claim_only_a_turned_off_binding_moves_and_a_signed_out_or
     _pick()
     accept_thread_input(CONDUCTOR, role="user", content="hello", intent="apply_now", message_id="queued", db=db)
     _lose(db, personal, how)
-    # Only a project not permitting the account is a movable hold: the claim's prefix is offered to a move.
+    # A project not permitting the account, or a bound account signed out (no reset to wait for), is a
+    # movable hold: the claim's prefix is offered to a move. A removed account stays held.
     # The prefix is read inside the claim's writer transaction, as start_idle_turn reads it.
     with write_transaction(db, scope="test_claim_prefix"):
         head = _claimable_prefix(db, CONDUCTOR, movable=True)
 
-    if how == "turned_off":
+    if how != "removed":
         assert head
         with write_transaction(db, scope="test_claim_rollover"):
             assert commit_rollover(plan_rollover(CONDUCTOR, eligible_rows=head[2], db=db), db=db) is not None
         assert chosen_account_id(CONDUCTOR, "codex", db=db) == work["id"]
-        assert [switch["reason"] for switch in _switches(db)] == ["account_not_permitted"]
+        assert [switch["reason"] for switch in _switches(db)] == [_LOST[how]]
     else:
         assert head is None
         assert _bindings(db) == {"codex": personal["id"]} and _switches(db) == []
@@ -388,13 +389,13 @@ def test_mark_d_a_turned_off_account_is_refused_but_one_left_out_of_a_saved_orde
     db, work, personal = conductor
     _discover(db, personal)
     revision = effective_policy(None, "codex", db=db)["revision"]
-    set_policy(None, "codex", rollover=True, order=[work["id"]], disabled=[personal["id"]],
+    set_policy(None, "codex", rollover=True, disabled=[personal["id"]],
                expected_revision=revision, db=db)
     assert bind_corsia_agent_account(CONDUCTOR, personal["id"], user_id="user", observed=_observed(db, personal)) == {
         "bound": False, "reason": "not_permitted"}
     assert _bindings(db) == {}
 
-    set_policy(None, "codex", rollover=True, order=[work["id"]], disabled=[],
+    set_policy(None, "codex", rollover=True, disabled=[],
                expected_revision=revision + 1, db=db)
     assert bind_corsia_agent_account(CONDUCTOR, personal["id"], user_id="user", observed=_observed(db, personal)) == {
         "bound": True, "reason": None}
@@ -589,7 +590,7 @@ def test_the_sources_payload_names_a_turned_off_bound_account_as_the_lost_bindin
     db, work, personal = conductor
     _discover(db, personal)
     bind_corsia_agent_account(CONDUCTOR, personal["id"], user_id="user")
-    set_policy(None, "codex", rollover=False, order=[work["id"]], disabled=[personal["id"]],
+    set_policy(None, "codex", rollover=False, disabled=[personal["id"]],
                expected_revision=effective_policy(None, "codex", db=db)["revision"], db=db)
     db.commit()
 

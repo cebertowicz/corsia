@@ -10,7 +10,7 @@ import time
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -50,12 +50,12 @@ def ownership_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    owner = make_session(db, project_id="project-alpha", title="Documents", prefix="owner")
-    other = make_session(db, project_id="project-alpha", title="Other Lane", prefix="other")
-    conductor = make_session(db, project_id="project-alpha", title="Conductor", prefix="conductor")
-    plain = make_session(db, project_id="project-alpha", title="Plain Chat", prefix="plain")
-    worker = make_session(db, project_id="project-alpha", title="Worker", prefix="worker")
-    nested = make_session(db, project_id="project-alpha", title="Nested", prefix="nested")
+    owner = make_thread(db, project_id="project-alpha", title="Documents", prefix="owner")
+    other = make_thread(db, project_id="project-alpha", title="Other Lane", prefix="other")
+    conductor = make_thread(db, project_id="project-alpha", title="Conductor", prefix="conductor")
+    plain = make_thread(db, project_id="project-alpha", title="Plain Chat", prefix="plain")
+    worker = make_thread(db, project_id="project-alpha", title="Worker", prefix="worker")
+    nested = make_thread(db, project_id="project-alpha", title="Nested", prefix="nested")
     db.execute(
         "UPDATE threads SET agent_enabled=1 WHERE id IN (?,?,?)",
         (owner, other, conductor),
@@ -233,7 +233,7 @@ def test_non_owner_is_refused_and_conductor_and_user_edits_are_recorded(ownershi
     assert all(field in refusal for field in ("`doc_path`", "`quote`", "`replacement`"))
     assert f"`{scope['category'] / 'gate.md'}`" in refusal
     assert "owned by Documents" in refusal
-    assert "Only its owner, the conductor, or the user edits it directly." in refusal
+    assert "Only its owner, the conductor, or the person edits it directly." in refusal
     assert "the owner applies it. To raise a point without a text change, comment instead." in refusal
 
     conductor_edit = _write(

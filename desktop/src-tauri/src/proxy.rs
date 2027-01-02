@@ -632,9 +632,10 @@ mod tests {
         (port, task)
     }
 
-    /// A port nothing listens on.
+    /// A port nothing listens on. It is never bound here: a port bound and then dropped can still
+    /// accept a connection while a child another test is spawning holds a copy of the socket.
     async fn dead_port() -> u16 {
-        TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port()
+        1
     }
 
     /// A resolver that counts its calls and answers each from `ports` in order

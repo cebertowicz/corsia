@@ -3,15 +3,18 @@ import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
 	loginByUrl,
-	createSession,
 	waitForWsConnected,
 	saveEvidenceScreenshot,
 	TEST_SESSION_TOKEN,
 	TEST_TOKEN,
+	e2eModel,
 } from '../support/corsia';
+import { injectMessage } from '../support/mock';
 
 const tok = encodeURIComponent(TEST_TOKEN);
 const sessionTok = encodeURIComponent(TEST_SESSION_TOKEN);
+// Only the mock backend can put a line in a chat without running a model.
+const seeded = process.env.CORSIA_E2E_MOCK === '1';
 
 test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the hidden designated thread', () => {
 	test('Conductor rail item opens the designated conductor though it is absent from the sidebar', async ({ page, request }, testInfo) => {
@@ -29,8 +32,15 @@ test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the h
 			.find((p: any) => p.name === projName);
 		expect(proj, 'seeded project present').toBeTruthy();
 
-		const condId = await createSession(request, condTitle);
-		expect((await request.post(`/api/threads/${condId}/system-message?token=${tok}`, { data: { content: marker } })).ok()).toBeTruthy();
+		// The product's own conductor creation scopes the thread to its project; a bare thread would
+		// leave the project scope when opened, which is not the shape this journey proves.
+		const condCreated = await request.post(`/api/threads?token=${TEST_TOKEN}`, {
+			data: { title: condTitle, model: e2eModel(), project_id: proj.id },
+		});
+		expect(condCreated.ok()).toBeTruthy();
+		const condId = ((await condCreated.json()).thread_id ?? '') as string;
+		expect(condId).not.toBe('');
+		if (seeded) await injectMessage(request, condId, { content: marker }, TEST_TOKEN);
 
 		expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${proj.id}`, { data: { thread_id: condId } })).ok()).toBeTruthy();
 
@@ -69,7 +79,9 @@ test.describe('@flow:conductor-nav @surface:navigation conductor nav opens the h
 		await waitForWsConnected(page);
 		await expect(page.locator('.pane-scope')).toContainText(projName);
 
-		await expect(page.getByText(marker)).toBeVisible({ timeout: 10_000 });
+		// The header offers this only while the open chat is the project's conductor.
+		await expect(page.locator('.shell-header').getByRole('button', { name: `Measurement for ${projName}`, exact: true })).toBeVisible();
+		if (seeded) await expect(page.getByText(marker)).toBeVisible({ timeout: 10_000 });
 
 		await saveEvidenceScreenshot(page, testInfo, 'conductor-nav-opens-hidden-thread');
 	});

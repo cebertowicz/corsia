@@ -280,7 +280,7 @@ def approve_proposal(
             if chosen is not None:
                 _assert_selected_projects_exist(chosen, db=conn)
             if _reaches_nothing(current_reach, db=conn):
-                raise AppReachError("Choose where it works first, then approve it.")
+                raise AppReachError("Choose access first, then approve it.")
             _assert_name_available(app["name"], current_reach, app_id=app_id, db=conn)
             if chosen is not None:
                 conn.execute("DELETE FROM connected_app_reach WHERE app_id=?", (app_id,))

@@ -273,7 +273,6 @@ async def dispatch_native_delegation(
     settle_delivery_terminal: TerminalSettlement | None = None,
     media_projection=None,
 ) -> tuple[str, asyncio.Task, TurnIdentity]:
-    from infra import state
     from ws.turn import execute_turn
 
     ws = _HeadlessWS(user["id"])
@@ -336,7 +335,6 @@ async def dispatch_native_ws(
     settle_delivery_terminal: TerminalSettlement | None = None,
     media_projection=None,
 ) -> tuple[str, TurnIdentity]:
-    from infra import state
     from ws.turn import execute_turn
 
     effective_reasoning_effort = _resolve_thread_effort(

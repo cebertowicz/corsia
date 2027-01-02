@@ -105,7 +105,7 @@ def targets(text: str) -> list[str]:
 def reference_cards(
     db, text: str, bases: Sequence[Path], user_id: str, *, covered: Mapping[str, Collection[str]] | None = None,
     lookup_memo: dict[str, FileLookup] | None = None, origin: Path | None = None,
-    fallback_origin: Path | None = None,
+    fallback_origin: Path | None = None, strict: bool = False,
 ) -> list[dict]:
     """Cards for accessible files ``text`` names.
 
@@ -134,7 +134,14 @@ def reference_cards(
             tried.add(path)
             found = lookups.get(path)
             if found is None:
-                found = lookup_file(path, list(bases), db=db)
+                try:
+                    found = lookup_file(path, list(bases), db=db, strict=strict)
+                except OSError:
+                    if strict:
+                        raise
+                    # A path the server may not read (an unreadable folder on the way)
+                    # is no card; it must not cost the other files the text names.
+                    found = FileLookup(None, False, False, None)
                 lookups[path] = found
             if found.is_file:
                 break

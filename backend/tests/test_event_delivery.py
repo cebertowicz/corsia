@@ -10,7 +10,7 @@ import pytest
 
 from core.turn_core import TurnIdentity
 from shared_send_fixtures import _install_fake_native_context_agent
-from tests.event_routing_helpers import mk_session as _mk_session
+from tests.event_routing_helpers import mk_thread as _mk_thread
 
 pytestmark = pytest.mark.usefixtures("signed_in_defaults")  # a harness turn needs a signed-in Default: no ambient login
 
@@ -102,9 +102,9 @@ class TestDelivery:
     def test_target_validity_uses_canonical_lifecycle(self, isolated_db):
         from events.delivery import thread_exists_and_active
 
-        _mk_session("dormancy-target")
-        _mk_session("user-target")
-        _mk_session("purged-target")
+        _mk_thread("dormancy-target")
+        _mk_thread("user-target")
+        _mk_thread("purged-target")
         conn = sqlite3.connect(str(isolated_db))
         conn.execute(
             "UPDATE threads SET lifecycle_state='archived', "
@@ -139,7 +139,7 @@ class TestDelivery:
         from events.delivery import enqueue_event_wake, format_event_input
         from infra.database import get_db
 
-        _mk_session("queued-event-wake", model="codex/gpt-5-codex")
+        _mk_thread("queued-event-wake", model="codex/gpt-5-codex")
         details = {"guidance": "Verify durable state before repeating effects."}
         db = get_db()
         try:
@@ -190,9 +190,9 @@ class TestDelivery:
     def test_event_wake_records_the_model_identity_delivery_compares_against(
         self, isolated_db,
     ):
-        """The RESOLVED catalog id, not the raw string on the session row.
+        """The RESOLVED catalog id, not the raw string on the thread row.
 
-        These two spellings of one model are routinely different — a session
+        These two spellings of one model are routinely different — a thread
         can carry a transport string (``mock/test-model``) whose catalog row id
         is ``mock-test-model``. The delivery boundary compares the descriptor
         against the RESOLVED target, so storing the raw string made an event
@@ -220,8 +220,8 @@ class TestDelivery:
         )
         db.commit()
         db.close()
-        # The session holds the TRANSPORT spelling, which is legal and common.
-        _mk_session("divergent-wake", model="raw/divergent-transport")
+        # The thread holds the TRANSPORT spelling, which is legal and common.
+        _mk_thread("divergent-wake", model="raw/divergent-transport")
 
         db = get_db()
         try:
@@ -255,7 +255,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_cc_main_thread_delivered_via_feed_main(self, isolated_db):
-        _mk_session("cc-main", model="claude-code/opus")
+        _mk_thread("cc-main", model="claude-code/opus")
         import subagents.cc_runtime as cc_runtime
         from events.delivery import deliver_to_thread
 
@@ -270,7 +270,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_cc_subagent_delivered_via_feed(self, isolated_db):
-        _mk_session("cc-sub", spawned_by="parent", model="claude-code/sonnet")
+        _mk_thread("cc-sub", spawned_by="parent", model="claude-code/sonnet")
         import subagents.cc_runtime as cc_runtime
         from events.delivery import deliver_to_thread
 
@@ -294,7 +294,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_codex_main_thread_delivered_via_feed_main(self, isolated_db):
-        _mk_session("cx-main", model="codex/gpt-5-codex")
+        _mk_thread("cx-main", model="codex/gpt-5-codex")
         import subagents.codex_runtime as codex_runtime
         from events.delivery import deliver_to_thread
 
@@ -322,7 +322,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_resumable_codex_subagent_delivered_via_feed(self, isolated_db):
-        _mk_session("cx-sub", spawned_by="parent", model="codex/gpt-5-codex")
+        _mk_thread("cx-sub", spawned_by="parent", model="codex/gpt-5-codex")
         import subagents.codex_runtime as codex_runtime
         from events.delivery import deliver_to_thread
 
@@ -352,7 +352,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_new_codex_subagent_event_spawns_first_turn(self, isolated_db):
-        _mk_session("cx-new-sub", spawned_by="parent", model="codex/gpt-5-codex")
+        _mk_thread("cx-new-sub", spawned_by="parent", model="codex/gpt-5-codex")
         import subagents.codex_runtime as codex_runtime
         from events.delivery import deliver_to_thread
 
@@ -383,8 +383,8 @@ class TestDelivery:
     @pytest.mark.asyncio
     async def test_existing_codex_subagent_event_without_thread_id_reconstructs(
             self, isolated_db):
-        _mk_session("parent", model="opus")
-        _mk_session("cx-lost-sub", spawned_by="parent", model="codex/gpt-5-codex")
+        _mk_thread("parent", model="opus")
+        _mk_thread("cx-lost-sub", spawned_by="parent", model="codex/gpt-5-codex")
         from infra.input_writes import begin_batch_write, settle_batch_write
         from infra.queries import insert_message
         from infra.thread_driver import admit_input, finish_turn
@@ -461,7 +461,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_codex_refusal_leaves_visible_failed_event_row(self, isolated_db):
-        _mk_session("cx-dead", spawned_by="parent", model="codex/gpt-5-codex")
+        _mk_thread("cx-dead", spawned_by="parent", model="codex/gpt-5-codex")
         import subagents.codex_runtime as codex_runtime
         from events.delivery import deliver_to_thread
 
@@ -490,7 +490,7 @@ class TestDelivery:
     async def test_codex_connection_failure_leaves_visible_failed_event_row(
         self, isolated_db,
     ):
-        _mk_session("cx-no-conn", spawned_by="parent", model="codex/gpt-5-codex")
+        _mk_thread("cx-no-conn", spawned_by="parent", model="codex/gpt-5-codex")
         import subagents.codex_runtime as codex_runtime
         from events.delivery import deliver_to_thread
 
@@ -518,7 +518,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_live_codex_event_steers_and_persists_input(self, isolated_db):
-        _mk_session("cx-busy", spawned_by="parent", model="codex/gpt-5-codex")
+        _mk_thread("cx-busy", spawned_by="parent", model="codex/gpt-5-codex")
         import subagents.codex_runtime as codex_runtime
         from events.delivery import deliver_to_thread
 
@@ -549,7 +549,7 @@ class TestDelivery:
 
     @pytest.mark.asyncio
     async def test_native_thread_delivered_via_execute_turn(self, isolated_db):
-        _mk_session("native-1", model="opus")
+        _mk_thread("native-1", model="opus")
         from events.delivery import deliver_to_thread
 
         async def _ok(*a, **k):

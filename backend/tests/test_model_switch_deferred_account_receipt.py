@@ -36,7 +36,7 @@ def _configure_cross_vendor_destination(db):
                               models={'claude-code/target': {'context_window': 4096}}, db=db)
     policy = effective_policy('destination-project', 'claude-code', db=db)
     set_policy('destination-project', 'claude-code', rollover=True,
-               order=[first['id'], second['id']], disabled=[],
+               disabled=[],
                expected_revision=policy['revision'], db=db)
     select_account('destination', 'claude-code', account_id=first['id'], db=db)
     db.commit()

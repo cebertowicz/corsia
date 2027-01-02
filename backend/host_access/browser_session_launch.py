@@ -2,7 +2,7 @@
 
 Chrome locks a profile to one running browser. The first session of an owner holds the shared profile; a
 session that starts while it is held launches on a throwaway profile seeded with a copy of the holder's
-sign-in (agent-browser's private ``state save`` / ``state load``), kept in private state and removed on close.
+sign-in (read over CDP, restored with agent-browser's ``state load``), kept in private state and removed on close.
 Cookies a copy gains are written back to the profile's browser when the copy closes, or kept until it next runs.
 A session whose owning user cannot be resolved receives neither the profile nor a copy.
 """
@@ -13,18 +13,23 @@ import contextlib
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from host_access import browser_cli, browser_executables, browser_identity as identity, browser_launch
+from host_access import (browser_cdp, browser_chrome_choice, browser_cli, browser_copy_state, browser_executables,
+                         browser_grant_effects, browser_identity as identity, browser_launch)
 
 logger = logging.getLogger(__name__)
-_STATE_SAVE_TIMEOUT = 30.0
-_COOKIE_TIMEOUT = 5.0
+# Restoring the copied sign-in into the copy's browser before its first action; past this the copy's launch
+# fails as "saved sign-in could not be restored" instead of hanging. 30 s is the limit the state step has
+# had since sign-in copies began (#1546).
+_STATE_LOAD_TIMEOUT = 30.0
+# Reading the holder's sign-in for a copy, while the holder's own commands wait on its lock; past this the
+# copy starts signed out and the holder is freed. browser_copy_state keeps its reads inside this.
+_COPY_READ_TIMEOUT = 30.0
 # The Network.Cookie fields Storage.setCookies accepts back as a CookieParam.
 _COOKIE_PARAMS = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires",
                   "priority", "sourceScheme", "sourcePort", "partitionKey")
@@ -50,10 +55,9 @@ async def _acquire_owner_lock(owner: Any) -> None:
 
 
 async def pin_native(owner: Any, *, changed_message: str) -> None:
-    """Resolve and pin both native executables before session admission."""
-    from host_access.browser_session_state import BrowserSetupError
+    """Resolve and pin agent-browser before session admission; browser_chrome_choice picks the Chrome at admission."""
     async with owner._native_lock:
-        try:
+        with browser_chrome_choice.setup_errors():
             path, fingerprint = await asyncio.to_thread(browser_cli.resolve_native, owner.binary)
             if owner._native is not None:
                 if (path, fingerprint) != owner._native_source:
@@ -75,19 +79,9 @@ async def pin_native(owner: Any, *, changed_message: str) -> None:
             version = browser_cli.admitted_version(result.stdout)
             if await asyncio.to_thread(browser_cli.resolve_native, owner.binary) != source_identity:
                 raise identity.BrowserIdentityChanged(changed_message)
-            chrome, source = await select_chrome(owner, path)
-            user_agent = browser_launch.user_agent(await asyncio.to_thread(browser_launch.chrome_major, chrome))
             await asyncio.to_thread(prepare_directories)
             owner._native_source = source_identity
             owner._native = browser_cli.NativeExecutable(path, fingerprint, version)
-            owner._chrome = chrome
-            owner._user_agent = user_agent
-            logger.info("managed Chrome resolved from %s (%s)", chrome, source)
-        except identity.BrowserIdentityError as exc:
-            # Setup refusal precedes admission; it never enters cleanup state.
-            raise BrowserSetupError(str(exc)) from exc
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            raise BrowserSetupError("Shared browser setup could not complete; try browser setup again") from exc
 
 
 async def start_chrome(owner: Any, runtime: Any) -> None:
@@ -104,12 +98,16 @@ async def start_chrome(owner: Any, runtime: Any) -> None:
         owned = frozenset(item.chrome.process.pid for item in owner._sessions.values()
                           if item.chrome is not None and not item.chrome.closed)
         await asyncio.to_thread(close_orphans, runtime.record.profile, owned)
+        # No browser runs on the profile now; this session starts without the last browser's pages.
+        await asyncio.to_thread(browser_launch.forget_open_pages, runtime.record.profile)
     runtime.chrome = await ChromeProcess.launch(
         owner._chrome, profile=runtime.record.profile,
         headless=not runtime.record.show_window, ua=owner._user_agent,
-        record=(owner.socket_dir, runtime.record.session))
+        record=(owner.socket_dir, runtime.record.session), site_profile=runtime.record.site_profile)
     runtime.chrome.release_stream()
     if runtime.record.profile:
+        from host_access.browser_grant_cleanup import recover_launch
+        await recover_launch(runtime)
         await apply_kept_signins(runtime)
     runtime.attempt_started_at = time.time()
     runtime.attempt = browser_cli.CommandResult(-1, "", "", completion="unknown")
@@ -139,9 +137,9 @@ async def verify_stream(owner: Any, runtime: Any, result: Any = None) -> None:
     await asyncio.to_thread(require_listener, runtime.record.binding.pid, actual)
 
 
-async def close_after_failure(runtime: Any) -> Exception | None:
-    """Retain an unresolved Chrome handle without replacing the original cleanup cause."""
-    from host_access.browser_session_state import BrowserSessionCleanupError
+async def close_after_failure(runtime: Any, cause: BaseException | None = None) -> Exception | None:
+    """Retain an unresolved Chrome handle; the log names ``cause``, which the returned error replaces upstream."""
+    from host_access.browser_session_state import BrowserSessionCleanupError, error_name
     if runtime.chrome is None:
         return None
     try:
@@ -149,16 +147,37 @@ async def close_after_failure(runtime: Any) -> Exception | None:
         runtime.chrome = None
         return None
     except Exception:
-        logger.exception("managed Chrome cleanup also failed during session recovery")
+        logger.exception("managed Chrome cleanup also failed during session recovery (after %s)",
+                         error_name(cause) if cause is not None else "a reap")
         return BrowserSessionCleanupError("managed Chrome cleanup could not be verified")
 
 
-async def resolve_profile(thread_id: str) -> tuple[str | None, str | None]:
-    """Resolve the saved profile and any notice about platform availability."""
+async def session_profiles(owner: Any, thread_id: str) -> tuple[str | None, str | None, str | None, bool]:
+    """The profile to launch on, its notice, the owner's profile the session's grants are recorded under, and
+    whether this browser stands in for one on that profile (never for a thread with no known owner)."""
+    fallback = await browser_chrome_choice.for_new_session(owner)
+    profile, notice = await resolve_profile(thread_id, fallback=fallback)
+    site_profile = await browser_grant_effects.session_profile(thread_id, profile, fallback=fallback)
+    return profile, notice, site_profile, fallback and site_profile is not None
+
+
+async def resolve_profile(thread_id: str, *, fallback: bool = False) -> tuple[str | None, str | None]:
+    """Resolve the saved profile, or None with a notice when this browser starts on a throwaway one.
+
+    ``fallback``: the downloaded Chrome stands in for the installed one. Either of the two, opened on a profile
+    the other wrote, deletes every cookie in it (#3965), so the stand-in never opens the saved profile.
+    """
+    if fallback:
+        return None, _SIGNIN_MISSED
     profile = await asyncio.to_thread(browser_launch.profile_dir, thread_id)
     if profile is not None and sys.platform == "linux":
         return None, "Saved sign-in isn't available on Linux. This browser starts signed out and forgets sign-ins when it closes."
     return (str(profile), None) if profile is not None else (None, _SIGNIN_MISSED)
+
+
+def not_started(runtime: Any) -> bool:
+    """Whether this session has no browser and none on the way: only its place is kept."""
+    return runtime.record.binding is None and runtime.attempt is None and not runtime.command_lock.locked()
 
 
 def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> tuple[str | None, str | None]:
@@ -168,7 +187,7 @@ def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> 
     holder = next((runtime for runtime in sessions.values() if runtime.record.profile == profile), None)
     if holder is None:
         return profile, None
-    if holder.record.binding is None and not holder.command_lock.locked() and holder.attempt is None:
+    if not_started(holder):
         previous = holder.record.thread_id
         holder.record = replace(holder.record, profile=None, copy_of=thread_id)
         for waiting in sessions.values():
@@ -182,7 +201,7 @@ def assign(sessions: Mapping[str, Any], profile: str | None, thread_id: str) -> 
 def flags(record: Any, ua: str | None) -> Sequence[str]:
     """Keep launch settings stable across the CDP connection's commands."""
     if sys.platform == "linux":
-        args = ["--args", browser_launch.managed_launch_args(None, headless=False)]
+        args = ["--args", browser_launch.managed_launch_args(None, headless=not record.show_window)]
         if not record.show_window and ua:
             args.extend(["--user-agent", ua])
         return [*args, "--init-script", str(browser_launch.STEALTH_INIT_SCRIPT)]
@@ -202,7 +221,7 @@ async def restore_copy(owner: Any, runtime: Any) -> None:
         runtime.record = replace(runtime.record, profile_notice=_SIGNIN_MISSED)
         return
     runtime.attempt = await owner._invoke(
-        owner._session_argv(runtime, ("state", "load", str(copy))), timeout=_STATE_SAVE_TIMEOUT)
+        owner._session_argv(runtime, ("state", "load", str(copy))), timeout=_STATE_LOAD_TIMEOUT)
     await owner._observe_attempt(runtime)
     if runtime.attempt.returncode or runtime.attempt.timed_out or runtime.attempt.completion != "exited":
         logger.warning("browser sign-in copy could not be restored: completion=%s timed_out=%s exit=%s",
@@ -233,18 +252,18 @@ async def seed_copy(owner: Any, runtime: Any) -> None:
     target = browser_launch.copy_path(record.session)
     try:
         async with holder.command_lock:
-            if holder.record.binding is None or holder.record.terminal_state != "running":
+            if (holder.record.binding is None or holder.record.terminal_state != "running"
+                    or holder.chrome is None or not holder.chrome.endpoint):
                 logger.warning("browser sign-in copy unavailable: holder not running")
                 runtime.record = replace(runtime.record, profile_notice=_SIGNIN_MISSED)
                 return
-            result = await owner._invoke(
-                owner._session_argv(holder, ("state", "save", str(target))), timeout=_STATE_SAVE_TIMEOUT)
-        if result.returncode == 0 and not result.timed_out and result.completion == "exited" and target.is_file():
-            os.chmod(target, 0o600)
-        else:
-            logger.warning("browser sign-in copy was not saved: exit=%s", result.returncode)
-            target.unlink(missing_ok=True)
-            runtime.record = replace(runtime.record, profile_notice=_SIGNIN_MISSED)
+            # Read in place, never agent-browser's `state save`: it loads each visited site in a new tab of
+            # the holder's browser and can stall there past its limit.
+            state = await asyncio.wait_for(browser_copy_state.read(holder.chrome.endpoint), _COPY_READ_TIMEOUT)
+        from host_access.browser_grant_copy import write_state
+        if record.site_profile is None:
+            raise RuntimeError("browser profile unavailable")
+        await asyncio.to_thread(write_state, record.site_profile, target, state)
     except Exception:
         logger.warning("browser sign-in copy failed", exc_info=True)
         with contextlib.suppress(OSError):
@@ -253,10 +272,9 @@ async def seed_copy(owner: Any, runtime: Any) -> None:
 
 
 def drop_copy(record: Any) -> None:
-    """Delete this session's copy of the sign-in once it is gone."""
-    if record.copy_of:
-        with contextlib.suppress(OSError):
-            browser_launch.copy_path(record.session).unlink()
+    """Delete this session's copy of the sign-in, if there is one."""
+    with contextlib.suppress(OSError):
+        browser_launch.copy_path(record.session).unlink()
 
 
 def kept_signins_path(profile: str) -> Path:
@@ -281,10 +299,16 @@ def _write_cookies(path: Path, cookies: Sequence[Mapping[str, Any]]) -> None:
     if not cookies:
         path.unlink(missing_ok=True)
         return
+    _write_private_json(path, {"cookies": list(cookies)})
+
+
+def _write_private_json(path: Path, data: Mapping[str, Any]) -> None:
     temporary = path.with_name(f"{path.name}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump({"cookies": list(cookies)}, handle)
+        json.dump(data, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(temporary, path)
 
 
@@ -303,71 +327,50 @@ async def keep_copy_signins(owner: Any, runtime: Any) -> None:
         if profile is None:
             return
         async with CdpClient(runtime.chrome.endpoint, max_size=None) as cdp:
-            current = (await asyncio.wait_for(cdp.call("Storage.getCookies"), _COOKIE_TIMEOUT)).get("cookies")
+            current = (await asyncio.wait_for(cdp.call("Storage.getCookies"), browser_cdp.BROWSER_CALL_TIMEOUT)).get("cookies")
         seeded = {_cookie_key(cookie): cookie.get("value")
                   for cookie in await asyncio.to_thread(_read_cookies, browser_launch.copy_path(record.session))}
-        gained = [cookie for cookie in current or () if isinstance(cookie, dict)
-                  and seeded.get(_cookie_key(cookie), object()) != cookie.get("value")]
+        gained = [{**cookie, browser_copy_state.SEEDED: seeded.get(_cookie_key(cookie))} for cookie in current or ()
+                  if isinstance(cookie, dict) and seeded.get(_cookie_key(cookie), object()) != cookie.get("value")]
         if not gained:
             return
-        kept = kept_signins_path(profile)
-        # One synchronous read-merge-write, so copies closing together cannot drop each other's cookies.
-        _write_cookies(kept, list({_cookie_key(cookie): cookie
-                                   for cookie in [*_read_cookies(kept), *gained]}.values()))
+        from host_access.browser_grant_copy import merge
+        await asyncio.to_thread(merge, profile, gained)
     except Exception:
         logger.warning("browser sign-in made on a copy could not be kept", exc_info=True)
         return
     holder = next((item for item in owner._sessions.values() if item.record.profile == profile
                    and item.chrome is not None and item.record.terminal_state == "running"), None)
-    if holder is not None:
-        await apply_kept_signins(holder)
+    if holder is None:
+        return
+    # Under the lock a site clear takes, so no clear runs between reading the kept file and setCookies.
+    from host_access.browser_grant_cleanup import _acquire
+    try:
+        await _acquire(holder.command_lock)
+    except TimeoutError as exc:
+        logger.warning("kept browser sign-ins wait for the next launch (%s)", type(exc).__name__)
+        return
+    try:
+        if holder.record.terminal_state == "running" and holder.chrome is not None:
+            await apply_kept_signins(holder)
+    finally:
+        holder.command_lock.release()
 
 
 async def apply_kept_signins(runtime: Any) -> None:
-    """Write kept cookies into the saved profile's browser; Storage.setCookies never navigates a page."""
-    from host_access.browser_cdp import CdpClient
-    kept = kept_signins_path(runtime.record.profile)
-    cookies = await asyncio.to_thread(_read_cookies, kept)
+    """Write kept cookies into the saved profile's browser, but none it changed since their copy started."""
+    from host_access import browser_grant_copy
+    cookies = await asyncio.to_thread(browser_grant_copy.kept, runtime.record.profile)
     if not cookies or runtime.chrome is None:
         return
-    params = [{key: cookie[key] for key in _COOKIE_PARAMS if key in cookie
-               and not (key == "expires" and cookie.get("session"))} for cookie in cookies]
     try:
-        async with CdpClient(runtime.chrome.endpoint, max_size=None) as cdp:
-            await asyncio.wait_for(cdp.call("Storage.setCookies", cookies=params), _COOKIE_TIMEOUT)
+        await browser_copy_state.write_back(runtime.chrome.endpoint, cookies, _COOKIE_PARAMS)
     except Exception:
         logger.warning("kept browser sign-ins could not be written yet; they wait for the next launch", exc_info=True)
         return
     applied = {json.dumps(cookie, sort_keys=True) for cookie in cookies}
     try:
-        _write_cookies(kept, [cookie for cookie in _read_cookies(kept)
-                              if json.dumps(cookie, sort_keys=True) not in applied])
-    except OSError:
+        await asyncio.to_thread(browser_grant_copy.forget_applied, runtime.record.profile, applied)
+    except (OSError, ValueError):
         # The cookies are in the browser; a file left behind is applied again, harmlessly, next launch.
         logger.warning("applied browser sign-ins could not be cleared from the kept file", exc_info=True)
-
-
-async def select_chrome(owner: Any, agent_browser: str) -> tuple[str | None, str]:
-    """The Chrome agent-browser launches; with none installed, fetch agent-browser's own first."""
-    chrome, source = await asyncio.to_thread(browser_cli.chrome_executable)
-    if sys.platform == "darwin":
-        from host_access import browser_download
-        if chrome is None:
-            chrome = await asyncio.to_thread(browser_cli.downloaded_chrome_executable)
-        if chrome is not None:
-            try:
-                return await asyncio.to_thread(browser_executables.trusted_chrome, chrome), source
-            except identity.BrowserIdentityError:
-                logger.info("installed Chrome could not be authenticated; using private download")
-        return await browser_download.install(agent_browser, owner.socket_dir), "private-download"
-    if source == "default" and await asyncio.to_thread(browser_cli.chrome_download_missing):
-        # No Chrome on this Mac: agent-browser's own install fetches Chrome for Testing
-        # into the person's home, with no admin step.
-        install = await owner._invoke((agent_browser, "install"), timeout=browser_cli.CHROME_INSTALL_TIMEOUT)
-        if install.completion != "exited" or install.timed_out or install.returncode:
-            logger.warning("agent-browser install failed: completion=%s timed_out=%s exit=%s stderr=%s",
-                           install.completion, install.timed_out, install.returncode, (install.stderr or "")[-500:])
-            raise identity.BrowserIdentityError(
-                "agent-browser could not download its browser (Chrome for Testing); "
-                "try again, and tell the person if it keeps failing")
-    return chrome, source

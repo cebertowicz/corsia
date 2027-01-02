@@ -6,11 +6,12 @@
 	import { docCanvasBounds } from '$lib/actions/docCanvasBounds';
 	import { isMobile, isShortTouch, prefersReducedMotion } from '$lib/stores/viewport';
 	import { onDestroy, untrack } from 'svelte';
+	import { createViewerActivityEmail } from '$lib/docViewerActivityEmail.svelte';
 	import { ensureEditorArtifactId, releaseDocEditor } from '$lib/stores/activeDocEditor';
 	import { docComments, commentLoads, remapComments, markThreadViewed, hasUnread, pickedComments } from '$lib/stores/docComments';
 	import { suggestionRefusals } from '$lib/stores/suggestionRefusals';
 	import { focusedDocComment } from '$lib/stores/docCommentFocus';
-	import { commentDraft, commentDraftScope, discardCommentDraft, setCommentBody } from '$lib/stores/commentDraft';
+	import { commentDraft, commentDraftScope } from '$lib/stores/commentDraft';
 	import { createViewerCommentDraft } from '$lib/docViewerCommentDraft.svelte';
 	import { createCommentScrollTarget } from '$lib/docViewerScrollTarget.svelte';
 	import { createPressReveal } from '$lib/docPressReveal.svelte';
@@ -23,40 +24,40 @@
 	import DocHistorySurface from './DocHistorySurface.svelte';
 	import { createViewerHistory } from '$lib/docViewerHistory.svelte';
 	import type { DocOpenRefusal } from '$lib/docOpenRefusal';
-	import { handleViewerFailure } from '$lib/docViewerFailure';
+	import { loadCurrentViewer } from '$lib/docViewerContentLoad';
 	import { applyDocumentContent } from '$lib/docViewerApplyContent';
-	import { bindViewerSession, reopenOnReconnect } from '$lib/docViewerLiveBinding.svelte';
+	import { bindViewerSession, reloadAfterLegacySave, reopenOnReconnect } from '$lib/docViewerLiveBinding.svelte';
 	import { bindViewerDraft } from '$lib/docViewerDraftBinding.svelte';
-	import { createCommentRetryToast, createThreadActions, prepareDocumentReload, reloadDocumentFeedback, teardownDocumentViewer, verifyAndApplyDocumentFreshness } from '$lib/docViewerOperations';
+	import { prepareDocumentReload, reloadDocumentFeedback, teardownDocumentViewer, verifyAndApplyDocumentFreshness } from '$lib/docViewerOperations';
+	import { createThreadActions } from '$lib/threadActions';
 	import { closeCardPopover, handleDocumentKey, type DocumentKeyState } from '$lib/docViewerKeyboard';
 	import { acceptAllOpen, openSuggestionCount } from '$lib/docAcceptAll';
 	import { closeCellUnderSheet, createCommentSurfaceState, focusDocumentEditor, openColumnOnLoad } from '$lib/docCommentSurfaceState.svelte';
 	import { awaitsFirstMark, canvasCommentHighlights, canvasCommentScrollTarget, commentSurfaceStatus, commentsInDocumentOrder } from '$lib/docCanvasComments';
-	import { leavePreviousTarget, loadSignal, loadViewerContent, openFromDraft, type ViewerContent } from '$lib/docViewerLoading';
+	import { leavePreviousTarget, type ViewerContent } from '$lib/docViewerLoading';
 	import { liveDocumentBindings } from '$lib/stores/liveDocuments';
 	import { connectionState } from '$lib/stores/connection';
 	import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 	import { syncActiveDocumentEditor } from '$lib/docViewerEditorState';
 	import type { DocViewerTarget } from '$lib/docViewerTarget';
-	import type { DocViewerProps } from '$lib/docViewerProps';
+	import type { DocState, DocViewerProps } from '$lib/docViewerProps';
 	import { createViewerHeader } from '$lib/docViewerHeader.svelte';
-	import { withDraftArtifactId, existingDraft } from '$lib/stores/docSaveQueue';
+	import { createSuggestionBusy, createViewerSuggestionHistory } from '$lib/docViewerSuggestionHistory.svelte';
 	import { createDocSaveState } from '$lib/docViewerSaveState.svelte';
-	import { reload as reloadAttentionQueue } from '$lib/stores/attentionDock.svelte';
 	import DocCommentSurface from './DocCommentSurface.svelte';
 	import DocViewerEditorSurface from './DocViewerEditorSurface.svelte';
-	import DocPresenceStatus from './DocPresenceStatus.svelte';
+	import DocPresenceStatus, { type PresenceView } from './DocPresenceStatus.svelte';
+	import DocPresenceAvatars from './DocPresenceAvatars.svelte';
 	import DocCanvasActivity from './DocCanvasActivity.svelte';
 	import DocBottomBand from './DocBottomBand.svelte';
 	import DocViewerStatus from './DocViewerStatus.svelte';
 	import ReviewBar from './ReviewBar.svelte';
-	import { createReviewBarState } from '$lib/reviewBarState.svelte';
-	import { toasts } from '$lib/stores/toast';
+	import { documentAskOf } from '$lib/reviewBarState.svelte';
 	import type { PresenceRange } from '$lib/cm/presence-marks';
 	import DocumentViewport from './DocumentViewport.svelte';
 	import { createDocImageCacheKey } from '$lib/docImageCacheKey.svelte';
-
-	type DocState = 'loading' | 'ready' | 'error';
+	import { createDocumentReading } from '$lib/docViewerReading.svelte';
+	import { createThreadHomes } from './comments/threadHomes';
 
 	let {
 		target,
@@ -68,8 +69,10 @@
 		onOpenImage,
 		onDocumentPlace,
 		covered = false,
-		readStampSuppressed = false,
+		offScreen = false,
 		onLanded,
+		protectReplyLanding = false,
+		tabThreadId = null,
 	}: DocViewerProps = $props();
 
 	let docState = $state<DocState>('loading');
@@ -83,7 +86,7 @@
 	const focusedComment = $derived($focusedDocComment);
 
 	let editText = $state('');
-	let suggestionBusyId = $state<string | null>(null);
+	const busy = createSuggestionBusy(); const suggestionBusyId = $derived(busy.id); // held until every overlapping decision ends
 	let feedbackStatus = $state<DocViewerStatus>();
 
 	const save = createDocSaveState(() => target);
@@ -100,8 +103,8 @@
 		liveGeneration = state.textGeneration;
 	});
 
-	const commentRetryToast = createCommentRetryToast(toasts);
 	let presenceRanges = $state<PresenceRange[]>([]);
+	let presenceView = $state<PresenceView | null>(null);
 	let activity = $state<DocCanvasActivity>();
 	const imageKey = createDocImageCacheKey(() => target?.threadId, () => loadedArtifactId);
 	// The comments pane derives orphaning from the text currently on screen (and a refused accept)
@@ -109,24 +112,42 @@
 	$effect(() => syncActiveDocumentEditor({ target, draft: save.draft, docState, artifactId: loadedArtifactId, text: editText, readonly: readonly || confirming }));
 
 	const listedComments = $derived(commentsInDocumentOrder(loadedArtifactId ? ($docComments[loadedArtifactId] ?? []) : [], editText, loadedArtifactId ? $suggestionRefusals[loadedArtifactId] : undefined, suggestionBusyId));
+	// The viewer is not rebuilt per document: a card that closes as another document loads is still read in its own.
+	const homes = createThreadHomes();
+	$effect.pre(() => homes.note((loadedArtifactId ? $docComments[loadedArtifactId] ?? [] : []).map((comment) => comment.id), loadedArtifactId));
 	const commentStatus = $derived(commentSurfaceStatus(listedComments));
 	const unreadThreads = $derived(listedComments.filter(hasUnread));
 	const scroll = createCommentScrollTarget({
 		focused: () => focusedComment, comments: () => listedComments, text: () => editText, listOpen: () => commentUI.state?.kind === 'list',
 	});
-	let docRoot = $state<HTMLElement>();
-	let editorSurface = $state<ReturnType<typeof DocViewerEditorSurface>>();
-	/** The resolved drawer over the document at every width: its count and whether it is open, shared by the header's control and the surface. */
-	let resolvedCount = $state(0), resolvedOpen = $state(false);
+	let docRoot = $state<HTMLElement>(), editorSurface = $state<ReturnType<typeof DocViewerEditorSurface>>();
+	const suggestionHistory = createViewerSuggestionHistory({ target: () => target, artifact: () => loadedArtifactId, unavailable: () => !!liveSession || suggestionBusyId !== null, isLive: () => !!liveSession,
+		accept: (text, eventId, ids) => editorSurface?.acceptSuggestion(text, eventId, ids) ?? false,
+		setText: (text) => editText = text, setBusy: (held) => busy.hold(held), reload: () => reload() });
+	/** The comments drawer's selected view: resolved threads shown or hidden. The count is the surface's own. */
+	let resolvedOpen = $state(false);
 	let commentSurface = $state<ReturnType<typeof DocCommentSurface>>();
+	const typingAvailable = () => docState === 'ready' && !readonly && !confirming && !openRefusal && suggestionBusyId === null;
+	// A primitive, for the reason targetKey is one: a revision refresh replaces the `target` object with the same id, and that must not end Edit.
+	const openingId = $derived(target?.instanceId ?? null);
+	const reading = createDocumentReading({ opening: () => openingId, offScreen: () => offScreen && !covered, available: typingAvailable,
+		clearSelection: () => { editorSurface?.clearInputSelection(); draftController.select(null); } });
 
 	// Whether the margin column is up is the surface's own answer, the one its cards and column follow.
 	const columnFits = () => commentSurface?.cardMode() === 'margin';
-	const commentUI = createCommentSurfaceState(() => focusDocumentEditor(docRoot), () => targetKey, columnFits);
-	const reviewBarState = createReviewBarState();
+	const commentUI = createCommentSurfaceState(() => focusDocumentEditor(docRoot), columnFits);
+	let reviewBarInstance: ReviewBar | undefined = $state();
+	const activityEmailState = createViewerActivityEmail(() => loadedArtifactId, () => reviewBarInstance);
+	const reviewBarState = activityEmailState.bar;
+	let askReach = $state(0); // How far the docked ask card reaches up from the canvas's foot: the touch Comment button is held above it.
+	/** The ask waiting on this document, for Details while its card is hidden (under a comment sheet, or stepped aside for Details). */
+	const askSheetHidden = $derived(commentUI.state != null && commentUI.sheetUp);
+	const documentAsk = $derived(documentAskOf(reviewBarState, askSheetHidden));
 	closeCellUnderSheet(commentUI, () => docRoot);
 	// Below the margin width a card opened from the text is a popover over it: the caret leaving or a key typed in the text closes it, so it never covers what is being written.
 	const closeTextCard = () => { if (commentSurface?.cardMode() === 'popover' && commentUI.state?.kind === 'thread' && commentUI.state.fromText) commentUI.close(); };
+	// The text shows the hovered thread's mark focused; its card only wears the focused ring (`ringId`). The pick alone opens,
+	// places and reads a card, so a passing pointer neither holds a New mark nor moves the margin nor takes the writer turn.
 	const shownFocus = $derived(commentUI.hovered ?? focusedComment);
 	// The list over the text, as the sheet or (below the margin width) the popover: the selection's Comment button waits for it to close.
 	const listOverText = $derived(commentUI.sheetUp || (commentUI.state?.kind === 'list' && commentSurface?.cardMode() === 'popover'));
@@ -137,12 +158,12 @@
 	const { notePress, revealCard, revealDraft } = createPressReveal({ highlights: () => highlights, view: () => editorSurface?.editorView(), coveredBySheet: (from, opening) => editorSurface?.coveredBySheet(from, opening), scrollTo: (to) => { scroll.value = to; }, draft: () => draftController.draft, sheetUp: () => commentUI.sheetUp });
 	// A marker over comments on parts of one image opens the image, at the comment when it is the only one (DCOL-FR13.5).
 	function focusMarker(ids: string[], opener: HTMLElement, reading?: () => DOMRect | null, click?: MouseEvent, fromText = false) { notePress(ids, click); pickedComments.set(new Set(ids)); images.openOr(ids, ids.length === 1 ? { id: ids[0] } : undefined, () => openCards.markers(ids, opener, reading, click, fromText)); }
-	function onDocEdit(changes: ChangeDesc, open: ReadonlySet<string>) { if (loadedArtifactId) remapComments(loadedArtifactId, changes, open); images.remap((p) => changes.mapPos(p)); }
+	function onDocEdit(changes: ChangeDesc, open: ReadonlySet<string>) { if (loadedArtifactId) remapComments(loadedArtifactId, changes, open); images.remap((p, assoc) => changes.mapPos(p, assoc)); }
 
 	const accent = $derived($projects.find((project) => project.id === target?.projectId)?.accent_color ?? null);
 	const images = createDocViewerImages({
 		onOpenImage: () => onOpenImage, root: () => docRoot, comments: () => listedComments, artifactId: () => loadedArtifactId,
-		target: () => target, readOnly: () => readonly || confirming, text: () => editText, session: () => liveSession, accent: () => accent,
+		target: () => target, tabThreadId: () => tabThreadId ?? target?.threadId ?? null, readOnly: () => readonly || confirming, text: () => editText, session: () => liveSession, accent: () => accent,
 		feedback: () => feedbackStatus?.feedback(), imageCacheKey: () => imageKey.current, showInText: focusInText });
 	/** The comments of the image shown over this document, bound to it as it is now: an image's host rebuilds them when it shows one. */
 	export function imageComments() { return images.comments(); }
@@ -150,7 +171,7 @@
 	const replyNavigation = createReplyNavigation({
 		target: () => target, ready: () => !!loadedArtifactId && $commentLoads[loadedArtifactId]?.state === 'ready' && docState === 'ready',
 		comments: () => listedComments, text: () => editText,
-		show: (thread, landing, picked) => { if (thread && landing) scroll.value = landing; if (thread) focusedDocComment.set(thread.id); commentUI.state = { kind: 'list' }; if (thread && picked) pickedComments.set(new Set([thread.id])); },
+		show: (thread, landing, picked) => { if (thread && landing) scroll.value = landing; if (thread) focusedDocComment.set(thread.id); resolvedOpen = !!thread?.resolved; commentUI.state = { kind: 'list' }; if (thread && picked) pickedComments.set(new Set([thread.id])); },
 		openImageOr: (id, otherwise) => { images.openOr([id], { id }, otherwise); pickedComments.set(new Set([id])); }, onLanded: () => onLanded?.(),
 	});
 	export function jumpToUnread(id: string, beforeText?: () => void) { replyNavigation.goTo(id, beforeText); }
@@ -158,10 +179,9 @@
 	function focusFromCard(id: string, placement?: 'top') { commentUI.engage(); images.openOr([id], { id }, () => focusInText(id, placement)); }
 
 	const draftController = createViewerCommentDraft({
-		scope: () => targetKey, draft: () => $commentDraft, session: () => liveSession,
-		generation: () => liveGeneration, text: () => editText, isOpen: () => commentUI.state?.kind === 'draft',
-		ensureArtifactId: ensureEditorArtifactId, onFailure: commentRetryToast.remember,
-		onStart: commentUI.openDraft, onClose: commentUI.close,
+		scope: () => targetKey, target: () => target, draft: () => $commentDraft, session: () => liveSession,
+		generation: () => liveGeneration, text: () => editText, isOpen: () => commentUI.state?.kind === 'draft', onStart: commentUI.openDraft, onClose: commentUI.close,
+		ensureArtifactId: ensureEditorArtifactId, ready: () => docState === 'ready' && liveConnection === 'connected' && !!editorSurface, offerFor: (from, to) => editorSurface?.offerFor(from, to) ?? null,
 		awaitsMark: (id) => awaitsFirstMark(listedComments.find((item) => item.id === id), highlights.some((range) => range.id === id)),
 	});
 	async function submitComment(text: string, taggedAgentIds: string[], mentions: import('$lib/components/comments/mentionSelection').MentionOccurrence[]) {
@@ -172,7 +192,7 @@
 		commentUI.state = { kind: 'thread', id };
 		commentDraft.set(null);
 		feedbackStatus?.commentCreated();
-		commentRetryToast.dismissAfterSuccess();
+		draftController.restore(true);
 	}
 	const threadActions = createThreadActions(() => loadedArtifactId, () => feedbackStatus?.commentCreated(), () => target?.threadId ?? null);
 
@@ -180,8 +200,6 @@
 	// unrelated re-render that recreates the `target` prop object (e.g. a
 	// sibling tab's status update) never re-triggers a reload.
 	const targetKey = $derived(commentDraftScope(target));
-	// A comment the user has typed but not posted: the review bar never answers over it.
-	const composerHasText = $derived(Boolean($commentDraft && $commentDraft.scope === targetKey && $commentDraft.body?.trim()));
 
 	let prevTarget: DocViewerTarget | null = null;
 	let reloadNonce = $state(0);
@@ -195,61 +213,45 @@
 	function applyViewerContent(d: DocViewerTarget, content: ViewerContent, seq: number): void {
 		applyDocumentContent(d, content, seq, { loadSeq: () => loadSeq, shown: () => docState === 'ready', signal: onSignal,
 			feedback: () => feedbackStatus, apply: (value, awaiting) => {
-				editText = value.text; loadedArtifactId = value.artifactId; readonly = !value.writable; serverReadOnly = !value.writable; confirming = false; history.setAvailable(value.history === true);
+				editText = value.text; loadedArtifactId = value.artifactId; readonly = !value.writable; serverReadOnly = !value.writable; confirming = false; history.setAvailable(value.history === true, value.historyPath ?? null);
 				header.loaded(d, value); docState = 'ready'; legacyAwaitingSave = awaiting;
 			},
 		});
 	}
-	$effect(() => {
-		if (!legacyAwaitingSave || !save.draft || save.draft.status !== 'saved') return;
-		legacyAwaitingSave = false;
-		reloadNonce += 1;
-	});
+	reloadAfterLegacySave(() => legacyAwaitingSave, () => save.draft?.status === 'saved', () => { legacyAwaitingSave = false; }, () => { reloadNonce += 1; });
 	reopenOnReconnect(() => $connectionState === 'connected', () => openRefusal?.code === 'not_connected', () => { reloadNonce += 1; });
+	const applyLoaded = (content: ViewerContent) => { if (target && !liveSession) applyViewerContent(target, content, ++loadSeq); };
 	function onPrepareCleanReload(): Promise<(() => void) | null> {
-		const d = target;
-		if (!d || liveSession) return Promise.resolve(null);
 		const seq = loadSeq;
-		return prepareDocumentReload(d, () => seq === loadSeq, (content) => applyViewerContent(d, content, ++loadSeq));
+		return target && !liveSession ? prepareDocumentReload(target, () => seq === loadSeq, applyLoaded) : Promise.resolve(null);
 	}
 	$effect(() => {
 		const key = targetKey;
 		reloadNonce;
 		if (!key) return;
-		untrack(() => {
+		return untrack(() => {
 			const d = target;
 			if (!d) return;
 			const seq = ++loadSeq;
-			const signal = loadSignal(onSignal, d);
-
+			// Only the previous target's comment draft is dropped, and what was typed in it is kept (#3088).
+			draftController.leave(prevTarget, key);
 			prevTarget = leavePreviousTarget(prevTarget, d);
-
-			draftController.select(null);
 			commentUI.closeAll();
-			focusedDocComment.set(null); discardCommentDraft(commentDraftScope(prevTarget));
-			// These fields describe the mounted target, not its predecessor; a reload of the same file keeps the server's known answer.
-			const nextId = withDraftArtifactId(d).artifactId; if (nextId !== loadedArtifactId) serverReadOnly = false; loadedArtifactId = nextId;
-			const opened = openFromDraft(existingDraft(d), loadedArtifactId);
-			readonly = opened.unsaved;
-			confirming = opened.confirming;
-			if (opened.text !== null) editText = opened.text;
-			header.begin(d);
-			openRefusal = null; liveUnavailable = null;
-			docState = opened.text === null ? 'loading' : 'ready';
-			signal(opened.signal);
-			void loadViewerContent({
-				target: d, isCurrent: () => seq === loadSeq,
-				onReady: (content) => { liveUnavailable = content.liveUnavailable; applyViewerContent(d, content, seq); },
-				onSnapshot: (text) => { editText = text; },
-				onUnavailable: () => signal({ status: 'unavailable' }),
-			})
-				.catch((e) => {
-					if (seq !== loadSeq) return;
-					handleViewerFailure(e, opened, { signal, reloadAttention: () => { void reloadAttentionQueue(); },
-						fail: (failure) => { openRefusal = failure.refusal; docState = failure.state;
-							if (failure.text !== null) editText = failure.text; readonly = failure.readonly; confirming = false; },
-					});
-				});
+			return loadCurrentViewer({ target: d, isCurrent: () => seq === loadSeq, onSignal,
+				begin: (nextId, opened) => {
+					// These fields describe the mounted target, not its predecessor; a reload of the same file keeps the server's known answer.
+					if (nextId !== loadedArtifactId) serverReadOnly = false;
+					loadedArtifactId = nextId; readonly = opened.unsaved; confirming = opened.confirming;
+					if (opened.text !== null) editText = opened.text;
+					header.begin(d); openRefusal = null; liveUnavailable = null;
+					docState = opened.text === null ? 'loading' : 'ready';
+				},
+				ready: (content) => { liveUnavailable = content.liveUnavailable; applyViewerContent(d, content, seq); },
+				snapshot: (text) => { editText = text; },
+				failure: (failure) => { openRefusal = failure.refusal; docState = failure.state;
+					if (failure.text !== null) editText = failure.text; readonly = failure.readonly; confirming = false; },
+				reloadAttention: activityEmailState.reloadAttention,
+			});
 		});
 	});
 
@@ -264,10 +266,19 @@
 
 <svelte:window onkeydown={(event) => handleDocumentKey(event, keyState())} onkeydowncapture={(event) => closeCardPopover(event, keyState())} />
 <DocumentViewport instanceId={target?.instanceId} ready={docState === 'ready'} root={docRoot} />
-
-<div class="doc" class:margin-room={commentSurface?.marginShown()} use:docCanvasBounds bind:this={docRoot} in:fade={{ duration: $prefersReducedMotion ? 0 : 160, easing: cubicOut }}>
+<div class="doc" class:activity-email={activityEmailState.active} class:margin-room={commentSurface?.marginShown()} use:docCanvasBounds bind:this={docRoot} in:fade={{ duration: $prefersReducedMotion ? 0 : 160, easing: cubicOut }}>
+	{#if target && loadedArtifactId}
+		<DocPresenceStatus {target} artifactId={loadedArtifactId} root={docRoot}
+			textCurrent={liveConnection === null || liveConnection === 'connected' || liveConnection === 'refused'}
+			projectComment={(comment) => commentsInDocumentOrder([comment], editText, $suggestionRefusals[loadedArtifactId!], suggestionBusyId)[0]}
+			bind:ranges={presenceRanges} bind:presenceView {onPrepareCleanReload}
+			onArrival={(frame) => void activity?.arrive(frame)}
+			onFeedback={(id, feedback) => feedbackStatus?.sync(id, feedback)} />
+	{/if}
 	<DocViewerStatus
-		title={target?.name ?? 'Document'}
+		touchReading={reading.touch} editing={reading.editing} canEdit={typingAvailable()} onEnterEdit={reading.enter} onDone={reading.finish}
+		commentTaskBar={reviewBarState}
+		ask={documentAsk}
 		commentsOpen={commentUI.state?.kind === 'list'}
 		commentsLoading={docState === 'loading' || (loadedArtifactId ? $commentLoads[loadedArtifactId]?.state === 'loading' : false)}
 		saveStatus={history.restoring ? 'saving' : save.status}
@@ -277,12 +288,11 @@
 		readonly={readonly && !confirming && !openRefusal}
 		commentCount={commentStatus.commentCount}
 		unreadCount={unreadThreads.length}
-		{resolvedCount} {resolvedOpen} resolvedInColumn={columnFits()} onOpenResolved={() => resolvedOpen = !resolvedOpen}
 		artifactId={loadedArtifactId}
 		viewingThreadId={target?.threadId ?? null}
 		reviewTargetKey={targetKey}
 		targetInstanceId={target?.instanceId ?? null}
-		imageOpen={covered} activityRoot={docRoot}
+		imageOpen={covered} {offScreen} activityRoot={docRoot}
 		{onReload}
 		onOpenComments={(opener) => { history.close(); commentUI.openList(opener); }}
 		historyAvailable={history.available}
@@ -297,22 +307,14 @@
 		onReopen={() => reloadNonce += 1}
 		onRead={() => reloadNonce += 1}
 	>
-		{#snippet reviewBar()}{@render reviewControls()}{/snippet}
-		{#snippet presence()}
-			{#if target && loadedArtifactId}
-				<DocPresenceStatus {target} artifactId={loadedArtifactId} {docState} root={docRoot}
-					textCurrent={liveConnection === null || liveConnection === 'connected' || liveConnection === 'refused'}
-					projectComment={(comment) => commentsInDocumentOrder([comment], editText, $suggestionRefusals[loadedArtifactId!], suggestionBusyId)[0]}
-					bind:ranges={presenceRanges} {onPrepareCleanReload}
-					onArrival={(frame) => void activity?.arrive(frame)}
-					onFeedback={(id, feedback) => feedbackStatus?.sync(id, feedback)} />
-			{/if}
-		{/snippet}
+		{#snippet reviewBar()}<ReviewBar bind:this={reviewBarInstance} bind:capsuleClearance={askReach} emailReview={activityEmailState.active} docked={!activityEmailState.active && ($isMobile || $isShortTouch)} artifactId={loadedArtifactId} bar={reviewBarState} reading={docState === 'ready'} draftOpen={draftController.hasText} suppressed={askSheetHidden} pendingSuggestions={readonly || confirming || suggestionHistory.busy ? 0 : openSuggestionCount(listedComments)} onAcceptAll={async () => { busy.hold(true); try { return await acceptAllOpen(() => target, loadedArtifactId ?? '', { onText: suggestionHistory.showAccepted, onDocumentChanged: reload }); } finally { busy.hold(false); } }} onAnswered={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)} />{/snippet}
+		{#snippet presence()}<DocPresenceAvatars view={presenceView} artifactId={loadedArtifactId} instanceId={target?.instanceId} ready={docState === 'ready'} />{/snippet}
 	</DocViewerStatus>
 	{#if target}<DocBottomBand artifactId={loadedArtifactId} threads={unreadThreads} root={docRoot} ready={docState === 'ready'} {covered} sheetModalOpen={commentUI.sheetUp} onJump={(thread) => { commentUI.restoreReplyFocus(() => docRoot); replyNavigation.goTo(thread.id); }} onControlGone={() => focusDocumentEditor(docRoot)} />{/if}
 	<DocCanvasActivity bind:this={activity} root={docRoot} artifactId={loadedArtifactId} threadId={target?.threadId ?? null} onJump={(span) => scroll.value = { ...span, origin: 'navigation' }} />
 	<DocViewerEditorSurface
 		bind:this={editorSurface}
+		onSuggestionHistory={suggestionHistory.change} onSuggestionHistoryRecovery={reload}
 		artifactId={loadedArtifactId}
 		{docState}
 		documentName={target?.name ?? 'this document'}
@@ -324,6 +326,7 @@
 		pendingComment={draftController.pendingComment}
 		scrollTo={scroll.value}
 		onSave={flushNow}
+		onFlush={flushNow}
 		onSelect={draftController.select}
 		onAnchorFocus={(id, anchor, viaSuggestion, click) => { notePress([id], click); openCards.comment(id, anchor, viaSuggestion, click); }}
 		onCaretAway={() => { if (!commentUI.release()) closeTextCard(); }}
@@ -332,14 +335,16 @@
 		onSuggestionHover={commentUI.hover}
 		onEdit={onDocEdit}
 		onLayout={(mapPos) => activity?.editorChanged(mapPos)}
+		reading={reading.reading} touchReading={reading.touch}
 		readOnly={readonly || confirming || suggestionBusyId !== null}
 		imageBase={target && { ...target, imageCacheKey: imageKey.current }}
 		onOpenImage={onOpenImage ? (request) => images.open(request) : undefined}
 		tabInstanceId={target?.instanceId ?? null}
 		{onDocumentPlace}
 		saveError={save.error}
+		onUseFile={applyLoaded}
 		pendingSel={draftController.pending}
-		{listOverText}
+		{listOverText} bottomClear={askReach}
 		onStartComment={draftController.start}
 	/>
 	{#if history.open && history.available && target}<DocHistorySurface {target} readOnly={serverReadOnly} applyRestore={history.restore} onRestored={async () => { (await onPrepareCleanReload())?.(); }} bind:restoring={() => history.restoring, history.setRestoring} narrow={isPaneDrawer()} within={docRoot?.closest<HTMLElement>('.leaf-body') ?? docRoot} {covered} onClose={history.close} />{/if}
@@ -349,16 +354,20 @@
 		anchor={commentUI.anchor}
 		anchorAtClick={commentUI.atClick}
 		bounds={docRoot}
+		{protectReplyLanding}
+		commentsEntry={feedbackStatus?.commentsButton()}
+		feedback={feedbackStatus?.feedback()}
 		narrow={isPaneDrawer()}
 		phone={$isMobile || $isShortTouch}
 		onRelease={commentUI.release}
 		quiet={commentUI.quiet}
 		comments={listedComments}
 		widgetLabel={{ read: (from, to, quote) => editorSurface?.widgetLabel(from, to, quote), stamp: () => editorSurface?.widgetLabelStamp() }}
-		focusedId={shownFocus}
+		focusedId={focusedComment}
+		ringId={commentUI.hovered}
 		draft={draftController.draft}
 		draftReason={draftController.reason}
-		onDraftBody={(body) => setCommentBody(body, targetKey)}
+		onDraftBody={draftController.setBody}
 		onCancelDraft={draftController.cancel}
 		onClose={commentUI.close}
 		onThreadMissing={commentUI.focusRemainingThread}
@@ -368,26 +377,24 @@
 		onRetry={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)}
 		onSubmit={submitComment}
 		onReply={threadActions.reply}
-		onViewed={(id, replyId) => loadedArtifactId ? markThreadViewed(loadedArtifactId, id, replyId) : Promise.resolve()}
+		onViewed={(id, replyId) => homes.stamp(id, (home) => markThreadViewed(home, id, replyId))}
 		onResolve={threadActions.resolve}
 		onAgree={threadActions.agree}
 		{target}
 		artifactId={loadedArtifactId}
-		readOnly={readonly || confirming}
-		onSuggestionBusy={(busy, id) => suggestionBusyId = busy ? id ?? '' : null}
-		onSuggestionAccepted={(text) => { if (!liveSession) editText = text; }}
+		draftScope={draftController.keepKey}
+		readOnly={readonly || confirming || suggestionHistory.busy}
+		onSuggestionBusy={(held, id) => busy.hold(held, id)}
+		onSuggestionAccepted={suggestionHistory.showAccepted}
 		onDocumentChanged={reload}
 		onSheetModalChange={(open) => commentUI.sheetUp = open}
 		onRevealDraft={revealDraft} onRevealCard={revealCard}
 		images={images.groups}
 		{covered}
-		{readStampSuppressed}
+		{offScreen}
 		draftOverColumn={commentUI.draftOverColumn}
 		opened={commentUI.opened}
-		bind:resolvedCount bind:resolvedOpen
+		bind:resolvedOpen
 	/>
 </div>
-{#snippet reviewControls()}
-	<ReviewBar artifactId={loadedArtifactId} bar={reviewBarState} draftOpen={composerHasText} suppressed={commentUI.state != null && commentUI.sheetUp} pendingSuggestions={readonly || confirming ? 0 : openSuggestionCount(listedComments)} onAcceptAll={async () => { suggestionBusyId = ''; try { return await acceptAllOpen(target, loadedArtifactId ?? '', { onText: (text) => { if (!liveSession) editText = text; }, onDocumentChanged: reload }); } finally { suggestionBusyId = null; } }} onAnswered={() => reloadDocumentFeedback(loadedArtifactId, undefined, () => loadSeq, feedbackStatus)} />
-{/snippet}
 <!-- Styles are in DocViewer.css. -->

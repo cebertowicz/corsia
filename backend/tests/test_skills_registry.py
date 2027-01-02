@@ -243,6 +243,27 @@ def test_invalid_and_duplicate_same_scope_skills_are_omitted(tmp_path):
     assert len(duplicate_errors) == 2
 
 
+def test_a_skill_file_that_is_not_utf8_is_an_error_and_the_other_skills_still_load(tmp_path):
+    from core.skills_registry import resolve_effective_skills, skill_context_sources
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _skill(workspace, "skills/review", _valid("review"))
+    _skill(workspace, "skills/menu", _valid("menu"))
+    with (workspace / "skills" / "menu" / "SKILL.md").open("ab") as saved:
+        saved.write("Café\n".encode("latin-1"))
+
+    asked = {"thread_id": "sess", "project_id": None, "workspace": workspace, "db": _db()}
+    resolved = resolve_effective_skills(**asked)
+
+    assert [row.name for row in resolved.included if row.scope != "system"] == ["review"]
+    [error] = resolved.errors
+    assert error.name == "menu"
+    assert error.errors == ["SKILL.md isn't saved as UTF-8 text. Save it again as UTF-8."]
+    index = next(row for row in skill_context_sources(**asked) if row.source_id == "dynamic:skills-index")
+    assert "review" in index.prompt_content
+
+
 def test_missing_projects_table_keeps_workspace_skills_available(tmp_path):
     from core.skills_registry import resolve_effective_skills
 
@@ -632,7 +653,7 @@ def test_corsia_agent_role_skill_explicitly_overrides_agent_role_in_the_same_sco
     conn.execute("INSERT INTO threads (id, agent_enabled) VALUES ('conductor', 0)")
     conn.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
-        ("corsia_agent_thread_id", '{"session_id": "conductor"}', "t"),
+        ("corsia_agent_thread_id", '{"thread_id": "conductor"}', "t"),
     )
 
     resolved = resolve_effective_skills(

@@ -93,7 +93,7 @@ describe('ArtifactPane — node kinds', () => {
 		});
 	});
 
-	it('never renders a subagent/session row — no session-derived rows exist in the DTO', () => {
+	it('never renders a subagent/thread row — no thread-derived rows exist in the DTO', () => {
 		mountPane({ nodes: [docNode()], needs_attention: [] });
 		expect(host.querySelector('.ic.subagent')).toBeNull();
 	});

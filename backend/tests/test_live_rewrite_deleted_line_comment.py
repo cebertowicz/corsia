@@ -10,7 +10,7 @@ import pytest
 from doceditor import live_diff
 from doceditor.comment_anchoring import resolve_threads
 from doceditor.live_document import LiveDocument
-from doceditor.live_text import apply_text, create, follow_spans
+from doceditor.live_text import apply_text, create, follow_spans, utf16_slice
 
 HEAD = "# Plan\n\n- keep one\n"
 TAIL = "- keep two\n"
@@ -293,3 +293,183 @@ def test_a_pure_insert_or_delete_of_fifty_thousand_lines_costs_linear_time():
         changes = live_diff.text_changes(old, new)
         assert perf_counter() - started < 0.5  # linear takes about 10 ms; the per-line join took about 3 s
         assert len(changes) == 1 and _applied(old, changes) == new
+
+
+def test_one_line_rewritten_to_an_unrelated_line_keeps_none_of_its_letters():
+    """One line for one line used to be paired without the alike test, so letters the two lines happen to share survived."""
+    old = HEAD + "- quartz maple ridge falcon\n" + TAIL
+    new = HEAD + "- lantern brook sparrow ember\n" + TAIL
+    assert live_diff._alike("- quartz maple ridge falcon\n", "- lantern brook sparrow ember\n") == 0
+    changes = live_diff.text_changes(old, new)
+    assert _applied(old, changes) == new
+    # The old line goes whole and the new one comes in whole: no stretch of it is a survivor of the old one.
+    assert changes == [(len(HEAD), len(HEAD) + len("- quartz maple ridge falcon\n"), ""),
+                       (len(HEAD) + len("- quartz maple ridge falcon\n"), len(HEAD) + len("- quartz maple ridge falcon\n"), "- lantern brook sparrow ember\n")]
+    _gone_where_it_was(_after_rewrite(old, new, "ridge falcon"), len(HEAD))
+
+
+def test_one_line_rewritten_to_an_unrelated_line_is_one_delete_then_one_insert():
+    unrelated = "- lantern brook sparrow ember\n"
+    one = live_diff.text_changes(HEAD + "- quartz maple ridge falcon\n" + TAIL, HEAD + unrelated + TAIL)
+    assert len(one) == 2 and one[0][2] == "" and one[1][2] == unrelated
+
+
+def test_a_typo_fix_in_one_line_stays_paired_and_keeps_the_comment_on_its_words():
+    old = HEAD + "- the marker was lefft beside the gate\n" + TAIL
+    new = HEAD + "- the marker was left beside the gate\n" + TAIL
+    changes = live_diff.text_changes(old, new)
+    assert len(changes) == 1 and changes[0][2] == ""  # one letter out, the rest of the line untouched
+    comment = _after_rewrite(old, new, "beside the gate")
+    assert comment["orphaned"] is False
+    assert new[comment["from_off"]:comment["to_off"]] == "beside the gate"
+
+
+def test_a_line_half_changed_but_still_more_than_half_alike_stays_paired():
+    old = HEAD + "- red green blue yellow orange purple\n" + TAIL
+    new = HEAD + "- red green blue yellow brown black\n" + TAIL
+    assert live_diff._alike("- red green blue yellow orange purple\n", "- red green blue yellow brown black\n") > 0
+    comment = _after_rewrite(old, new, "red green")
+    assert comment["orphaned"] is False
+    assert new[comment["from_off"]:comment["to_off"]] == "red green"
+
+
+def test_a_line_past_the_character_cap_is_not_compared_for_likeness(monkeypatch):
+    """A line this long is replaced as a block anyway; the quadratic likeness test must not run on it (#2887's bound)."""
+    def compared(left, right):
+        raise AssertionError("a line past the character cap is paired without the likeness test")
+    monkeypatch.setattr(live_diff, "_alike", compared)
+    old = HEAD + ("x" * (live_diff.MAX_CHARACTER_BLOCK + 10)) + "\n" + TAIL
+    new = HEAD + ("y" * (live_diff.MAX_CHARACTER_BLOCK + 10)) + "\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+
+
+def test_a_long_single_line_edited_in_one_word_is_still_paired():
+    old = HEAD + PARAGRAPH + "\n" + TAIL
+    new = HEAD + PARAGRAPH.replace("common", "usual", 1) + "\n" + TAIL
+    changes = live_diff.text_changes(old, new)
+    assert len(changes) == 1 and _applied(old, changes) == new
+
+
+def test_a_short_line_inside_a_longer_word_is_not_kept():
+    """'a' is inside 'the cat sat' only as a letter of other words, so it is not the old line carried inside the new one."""
+    assert not live_diff._keeps_text("a\n", "the cat sat\n")
+    assert live_diff._pair_lines(["a\n"], ["the cat sat\n"]) == [("a\n", None), (None, "the cat sat\n")]
+
+
+def test_a_short_line_is_kept_only_at_word_edges():
+    assert live_diff._keeps_text("a b\n", "PREFIX \U0001f680 a b!\n")
+    assert live_diff._keeps_text("cat\n", "the cat sat\n")
+    assert not live_diff._keeps_text("cat\n", "the concatenation\n")
+    assert not live_diff._keeps_text("cat\n", "the cats\n")
+    assert live_diff._keeps_text("- cat\n", "x- cat y\n")  # a non-word edge needs no boundary
+    assert not live_diff._keeps_text("\n", "anything\n") and not live_diff._keeps_text("  \n", "any  thing\n")
+
+
+def test_containment_is_a_substring_never_a_subsequence():
+    """'cat' is a subsequence of this line (c-a-t scattered through other words), but not inside it."""
+    new = "counts the green tips a pine row gets when the soil is still damp\n"
+    assert not live_diff._keeps_text("cat\n", new)
+    old = HEAD + "cat\n" + TAIL
+    changes = live_diff.text_changes(old, HEAD + new + TAIL)
+    assert _applied(old, changes) == HEAD + new + TAIL
+    _gone_where_it_was(_after_rewrite(old, HEAD + new + TAIL, "cat"), len(HEAD))
+
+
+def test_a_short_line_inside_a_new_line_over_two_hundred_characters_keeps_a_comment_on_exactly_its_own_characters():
+    """The character diff runs SequenceMatcher with its default junk heuristic, which drops common letters of a line this long."""
+    filler = "the pine rows stand in the dry soil and the green tips wait on the ridge until the damp comes in again "
+    old = HEAD + "kiln fire\n" + TAIL
+    new = HEAD + filler + "kiln fire" + " and the soil stays still" + filler + "\n" + TAIL
+    assert len(new.split("\n")[3]) > 200
+    comment = _after_rewrite(old, new, "kiln fire")
+    assert comment["orphaned"] is False
+    assert new[comment["from_off"]:comment["to_off"]] == "kiln fire"
+    assert comment["from_off"] == new.index("kiln fire")
+
+
+def _kept_where_it_was(old: str, new: str, quote: str) -> str:
+    """The text the comment holds after the rewrite; it must not be orphaned."""
+    comment = _after_rewrite(old, new, quote)
+    assert comment["orphaned"] is False, comment
+    return new[comment["from_off"]:comment["to_off"]]
+
+
+def test_words_typed_inside_and_around_a_short_line_keep_a_comment_on_its_own_word():
+    """A short line typed into on both sides within one write is still that line: its word is kept, not the line rewritten."""
+    old = HEAD + "- milk\n" + TAIL
+    new = HEAD + "- oat milk, eggs, bread\n" + TAIL
+    changes = live_diff.text_changes(old, new)
+    assert _applied(old, changes) == new
+    assert all(first == last for first, last, _ in changes), "only insertions: nothing of the line is deleted"
+    assert _kept_where_it_was(old, new, "milk") == "milk"
+
+
+def test_a_short_line_inside_a_line_over_two_hundred_characters_with_a_junk_letter_keeps_its_own_characters():
+    """The matcher's junk heuristic anchored the old line's only rare letter on the 'g' of 'big' earlier in the new line."""
+    words = "the a to of and on in at it was we he she men tan hat mat red cat sat pond calm farm barn near path soon then fire sleep rest lamp".split()
+    filler = " ".join(words[(index * 7) % len(words)] for index in range(60))
+    old = HEAD + "dog ran\n" + TAIL
+    new = HEAD + "the big " + filler + " dog ran soon then the fire\n" + TAIL
+    assert len(new) - len(HEAD) - len(TAIL) > 200
+    changes = live_diff.text_changes(old, new)
+    assert _applied(old, changes) == new
+    assert all(first == last for first, last, _ in changes), "only insertions: 'dog ran' is carried whole"
+    assert _kept_where_it_was(old, new, "dog ran") == "dog ran"
+
+
+def test_a_line_whose_words_survive_in_order_with_other_text_between_them_is_kept():
+    old = HEAD + "zq xv\n" + TAIL
+    new = HEAD + "PREFIX zq \U0001f680 and other words xv!\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+    for quote in ("zq", "xv"):
+        comment = _after_rewrite(old, new, quote)
+        assert comment["orphaned"] is False
+        # Offsets are UTF-16 units; the rocket is two.
+        assert utf16_slice(new, comment["from_off"], comment["to_off"]) == quote
+
+
+def test_an_unrelated_line_that_holds_the_old_words_in_order_takes_the_comment_over_the_words_between():
+    """The class of line the words-in-order test newly pairs, pinned so it is intended.
+
+    The old line's words are all there, in order, each a whole word, so the line is carried and the comment keeps
+    its words; text that now sits between them is inside the comment's span, as text typed inside a comment is.
+    Words that are not all there, or only inside other words, pair nothing (see the cases above).
+    """
+    old = HEAD + "- the cat\n" + TAIL
+    new = HEAD + "- we saw the big dog and the black cat nap\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+    assert _kept_where_it_was(old, new, "the cat") == "the black cat"
+    missing = HEAD + "- we saw the big dog and a cow nap\n" + TAIL
+    _gone_where_it_was(_after_rewrite(old, missing, "the cat"), len(HEAD))
+
+
+def test_earlier_copies_of_the_old_words_are_not_pulled_into_the_comment():
+    """The words are taken where they sit closest together, so an earlier 'the' does not stretch the comment.
+
+    Reported on the review of 3392d9251: the first 'the' was taken, and the comment covered 'the big dog and the cat'.
+    """
+    old = HEAD + "- the cat\n" + TAIL
+    new = HEAD + "- we saw the big dog and the cat nap\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+    assert _kept_where_it_was(old, new, "the cat") == "the cat"
+    assert live_diff._kept_runs("a b c\n", "a x a b y b c\n") == [(0, 1, 4), (2, 3, 10), (4, 5, 12)]
+
+
+def test_a_pair_kept_by_its_words_is_never_handed_to_the_matcher(monkeypatch):
+    def refused(*args, **kwargs):
+        raise AssertionError("a kept pair's changes are read from its words' positions")
+    monkeypatch.setattr(live_diff, "SequenceMatcher", refused)
+    old = HEAD + "- milk\n" + TAIL
+    new = HEAD + "- oat milk, eggs, bread\n" + TAIL
+    assert _applied(old, live_diff.text_changes(old, new)) == new
+
+
+def test_the_words_of_a_long_line_are_found_in_one_forward_scan():
+    """Hundreds of words, each present in a new line twice the size: the whole answer is a few milliseconds."""
+    old = " ".join(f"w{number}" for number in range(300)) + "\n"
+    new = " ".join(f"x{number} w{number}" for number in range(300)) + "\n"
+    assert len(old) < live_diff.MAX_CHARACTER_BLOCK and len(new) < live_diff.MAX_CHARACTER_BLOCK
+    started = perf_counter()
+    changes = live_diff.text_changes(old, new)
+    assert perf_counter() - started < 1
+    assert _applied(old, changes) == new

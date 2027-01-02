@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from uuid import UUID
 
 from loguru import logger
 
@@ -31,8 +32,8 @@ from infra.worktree_reaper_scan import Candidate, idle_since, newest_tree_mtime
 
 # The one short idle clock, a full day. A published worktree with no open PR
 # leaves once idle this long. So does a worktree whose owning worker is gone,
-# uncommitted and unpublished work included (copied out first unless the owner
-# is purged, since an archived worker can come back); its branch outlives the tree.
+# uncommitted and unpublished work included; its branch outlives the tree.
+# No reading yet: needs how long a gone owner's worktree is still returned to.
 SHORT_IDLE_THRESHOLD_SECONDS = 86400
 
 
@@ -46,12 +47,9 @@ def _load_thread_lifecycles() -> dict[str, RemovalVerdict | None]:
     """Map every thread id to how a gone owner's idle worktree leaves; None while it may return.
 
     DISCARD: any purged thread (worker, roster agent or root thread), so it cannot
-    come back; its tree goes with nothing copied out. SALVAGE: a temporary worker
-    (spawned, not a roster agent) archived for any reason; every archive can be
-    undone (the person unarchives it, new activity wakes a dormant one, a settled
-    one is sent back), so its tree is removed only after its uncommitted work is
-    copied out. None: every other thread, including an archived roster agent or
-    root thread; its worktree is never gone here.
+    come back. DIRTY: a temporary worker (spawned, not a roster agent) archived
+    for any reason. None: every other thread, including an archived roster agent
+    or root thread; its worktree is never gone here.
     """
     from infra.database import get_db
 
@@ -69,7 +67,7 @@ def _load_thread_lifecycles() -> dict[str, RemovalVerdict | None]:
         if state == "purged":
             verdicts[str(row["id"])] = RemovalVerdict.DISCARD
         elif worker and state == "archived":
-            verdicts[str(row["id"])] = RemovalVerdict.SALVAGE
+            verdicts[str(row["id"])] = RemovalVerdict.DIRTY
         else:
             verdicts[str(row["id"])] = None
     return verdicts
@@ -91,12 +89,13 @@ class CheckContext:
     _lifecycles: dict[str, RemovalVerdict | None] | None = field(default=None, init=False)
     _lifecycles_loaded: bool = field(default=False, init=False)
 
-    def owner_verdict(self, owner: str | None, *, fresh: bool = False) -> RemovalVerdict | None:
+    def owner_verdict(
+        self, owner: str | None, *, fresh: bool = False,
+    ) -> RemovalVerdict | None:
         """How a gone owner's worktree leaves, or None while any thread it can mean may return.
 
-        A short owner matches by prefix. A name no thread row matches, or an unreadable
-        thread table, answers None, so the worktree keeps the ordinary checks: a tree made
-        by hand, or a database restored from before its owner existed, is never discarded.
+        A short owner matches by prefix. An unmatched full UUID is gone;
+        an unreadable table and unmatched short names remain unknown.
         """
         if owner is None:
             return None
@@ -111,16 +110,22 @@ class CheckContext:
             return None
         matches = [verdict for thread, verdict in self._lifecycles.items()
                    if thread == owner or thread.startswith(owner)]
-        if not matches or None in matches:
-            return None
+        if not matches:
+            try:
+                full_uuid = str(UUID(owner)) == owner
+            except ValueError:
+                full_uuid = False
+            return RemovalVerdict.DIRTY if full_uuid else None
         if all(verdict is RemovalVerdict.DISCARD for verdict in matches):
             return RemovalVerdict.DISCARD
-        return RemovalVerdict.SALVAGE
+        if None in matches:
+            return None
+        return RemovalVerdict.DIRTY
 
     def gone_owner_verdict(
         self, candidate: Candidate, idle: float, *, fresh: bool = False,
     ) -> str | RemovalVerdict | None:
-        """DISCARD, SALVAGE or CLEAN for an idle worktree of a gone owner; None when the rule does not apply.
+        """DISCARD, DIRTY or CLEAN for an idle worktree of a gone owner; None when the rule does not apply.
 
         Idle means nothing anywhere in the tree changed for the day, not only
         Git's files: someone may be finishing the work in an editor. A tree with
@@ -207,7 +212,7 @@ def status_at(ctx: CheckContext, candidate: Candidate, path: Path, merged: bool)
     The removal path runs it again at the quarantine path; a Git failure raises.
     """
     git_env = worktree_git_env(ctx.repo, candidate.admin, path)
-    return status_skip_reason(path, git_env, tracked_only=merged, generated=ctx.generated)
+    return status_skip_reason(path, git_env, merged=merged, generated=ctx.generated)
 
 
 def _status_reason(ctx: CheckContext, candidate: Candidate, merged: bool) -> str | None:
@@ -228,8 +233,10 @@ def _entry_reason(entry: WorktreeEntry | None) -> str | None:
 
 
 class RemovalVerdict(Enum):
-    SALVAGE = "salvage"
-    # The owner is purged: remove without copying anything out.
+    # Remove the tree although it holds uncommitted, untracked, ignored or submodule
+    # work; nothing is copied out. The opposite of the ``dirty`` skip reason, which keeps it.
+    DIRTY = "remove_with_work"
+    # The owner is purged.
     DISCARD = "discard"
     # A gone owner's tree with nothing uncommitted: the ordinary clean removal.
     CLEAN = "clean"
@@ -253,17 +260,17 @@ def _status_verdict(
         return "pr_state_unknown"
     if entry and (entry.branch or "").removeprefix("refs/heads/") in prs:
         return "open_pr"
-    return RemovalVerdict.SALVAGE
+    return RemovalVerdict.DIRTY
 
 
 def candidate_verdict(
     ctx: CheckContext, candidate: Candidate, threshold_seconds: float,
     *, merged: bool = False, short_threshold_seconds: float | None = None,
 ) -> str | RemovalVerdict | None:
-    """Return a skip reason, salvage verdict, or clean removal verdict.
+    """Return a skip reason or removal verdict.
 
-    Merged clean worktrees retain their immediate removal path, and tracked
-    edits require the long idle clock and salvage even for merged worktrees.
+    Merged clean worktrees retain their immediate removal path. Uncommitted
+    edits and files never added to Git require the long idle clock even there.
     The owner's running turn is checked on the merged path too: such a
     worktree is kept and the later idle pass reaps it once the owner is idle.
     """
@@ -305,7 +312,7 @@ def recheck_before_removal(
     trusted here: registration, locks, the idle clock, the worktree status,
     live processes and running turns are all read again, under the same
     ``merged`` rules as the first check, which exempt only the idle clock and
-    untracked files. The open-PR set is the exception: the caller re-reads it
+    ignored files. The open-PR set is the exception: the caller re-reads it
     just before taking the repo lock, so a slow ``gh`` call never holds that
     lock. ``expected_head`` (the merged PR's
     head, or the head recorded at merge time) must still contain the

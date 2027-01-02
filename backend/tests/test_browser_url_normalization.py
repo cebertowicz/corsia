@@ -34,7 +34,11 @@ def test_normalize_browser_url(address, expected):
 @pytest.mark.asyncio
 async def test_api_open_normalizes_before_navigation(monkeypatch):
     opened = []
-    monkeypatch.setattr(browser, "_owned_thread", lambda *_args: {"id": "user"})
+
+    async def owned(*_args):
+        return {"id": "user"}
+
+    monkeypatch.setattr(browser, "_owned_thread", owned)
     monkeypatch.setattr(browser, "emit_product_event", lambda *_args, **_kwargs: None)
 
     async def open_url(thread_id, url):

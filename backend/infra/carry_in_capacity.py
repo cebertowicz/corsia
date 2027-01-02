@@ -80,7 +80,7 @@ async def omlx_state(server_id: str, *, reads: int = 1) -> str:
     """
     import httpx
 
-    from llm.providers.omlx_public_probe import probe_registered_status
+    from llm.providers.omlx_public_probe import probe_registered_status, status_queue_counts
 
     address = await run_in_db(_status_address, server_id)
     if address is None:
@@ -92,9 +92,9 @@ async def omlx_state(server_id: str, *, reads: int = 1) -> str:
                 await asyncio.sleep(IDLE_GAP_SECONDS)
             probed = await probe_registered_status(client, server_id, *address)
             payload = (probed[2] if probed else None) or {}
-            counts = (payload.get("active_requests"), payload.get("waiting_requests"))
+            counts = status_queue_counts(payload)
             total = payload.get("total_requests")
-            if None in counts or (reads > 1 and not isinstance(total, int)):
+            if counts is None or (reads > 1 and not isinstance(total, int)):
                 return UNREADABLE
             if counts != (0, 0):
                 return BUSY

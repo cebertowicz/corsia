@@ -1,10 +1,11 @@
+import { backToChat } from '../support/documentBar';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 
 test.afterEach(async ({ request }) => {
@@ -20,7 +21,7 @@ for (const theme of ['light', 'dark'] as const) {
 		if (process.env.CORSIA_E2E_MOCK !== '1' || !process.env.CORSIA_E2E_STATE_DIR || !process.env.CORSIA_E2E_WORKSPACE) throw new Error('Requires isolated mock roots');
 		const mobile = info.project.name === 'chromium-mobile';
 		await setFocusMode(request, false);
-		const thread = await createSession(request, `Relative runtime ${theme} ${info.project.name}`);
+		const thread = await createThread(request, `Relative runtime ${theme} ${info.project.name}`);
 		const workspace = process.env.CORSIA_E2E_WORKSPACE;
 		const ref = theme === 'light' && !mobile ? example : `runtime-${theme}-${mobile ? 'phone' : 'desktop'}/${example}`;
 		const actual = path.join(workspace, ref);
@@ -109,7 +110,7 @@ for (const theme of ['light', 'dark'] as const) {
 		const opened = await revision();
 		expect(opened.artifact_id).toBeTruthy();
 		await page.screenshot({ path: path.join(out, `${theme}-${mobile ? '393' : '1440'}-opened.png`), animations: 'disabled' });
-		if (mobile) await page.getByRole('button', { name: 'Chat', exact: true }).tap();
+		if (mobile) await backToChat(page).tap();
 		await expect(target).toBeVisible();
 		const chatVisible = await target.isVisible();
 		fs.writeFileSync(path.join(out, `${theme}-${mobile ? '393' : '1440'}-receipt.json`), JSON.stringify({

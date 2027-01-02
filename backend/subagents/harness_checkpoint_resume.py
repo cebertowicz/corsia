@@ -14,6 +14,7 @@ from subagents.harness_checkpoint_measure import (
 from subagents.harness_checkpoint_context import (
     ExternalCheckpointContext,
     external_measurement,
+    newer_install_overtook,
     read_boundary_contexts,
     read_external_checkpoint_context,
 )
@@ -184,15 +185,10 @@ async def _capture_external_tool_boundary_warm_source(
     return await _capture_tool_boundary_warm_source(context, live, thread_id)
 
 
-async def maintain_external_tool_boundary(
-    live: Any,
-    thread_id: str,
-    harness: str,
-    *,
-    current_tool_call_id: str | None = None,
-    must_adopt: bool = False,
-    complete_input_tokens: int | None = None,
-) -> bool:
+async def _decide_external_tool_boundary(
+    live: Any, thread_id: str, harness: str, *, current_tool_call_id: str | None,
+    must_adopt: bool, complete_input_tokens: int | None,
+):
     """Run the common checkpoint decision after one settled external Step."""
     from core.checkpoint_resume import (
         CheckpointWaitScope,
@@ -242,13 +238,11 @@ async def maintain_external_tool_boundary(
     recovery_tokens = await recovery_input_tokens(
         checkpoint_context, identity, window, render_external_selection,
     )
-    continuation = await maintain_before_provider_call(ProviderBoundary(
+    return await maintain_before_provider_call(ProviderBoundary(
         thread_id=thread_id,
         turn=identity,
         context_window=window,
-        canonical_input_tokens=(
-            current.rendered.input_tokens if current is not None else None
-        ),
+        canonical_input_tokens=current.rendered.input_tokens if current is not None else None,
         provider_input_tokens=correlated,
         minimum_input_tokens=_minimum_external_input(current, checkpoint_context),
         adopted_checkpoint_id=checkpoint_context.registered_checkpoint_id,
@@ -259,10 +253,44 @@ async def maintain_external_tool_boundary(
         wait_scope=scope,
         eager_checkpoint_id=checkpoint_context.eager_checkpoint_id,
         recovery_input_tokens=recovery_tokens,
+        boundary_kind=f"{harness}:tool",
     ), must_adopt=must_adopt)
-    if continuation.payload is None:
-        return False
-    await _resume_external(live, thread_id, continuation.payload, harness)
+
+
+async def maintain_external_tool_boundary(
+    live: Any,
+    thread_id: str,
+    harness: str,
+    *,
+    current_tool_call_id: str | None = None,
+    must_adopt: bool = False,
+    complete_input_tokens: int | None = None,
+) -> bool:
+    """Decide one settled external Step's boundary and swap onto what it adopts.
+
+    A checkpoint installing mid-swap retires the session the swap was prepared on. The
+    old process still owns the Turn, so decide once more, onto that install. One repeat
+    is enough: with that session retired, no later install can refuse the second swap.
+    """
+    from subagents.cc_runtime_errors import CCPreparedDestinationStale
+
+    identity = live.corsia_turn
+    for final in (False, True):
+        continuation = await _decide_external_tool_boundary(
+            live, thread_id, harness, current_tool_call_id=current_tool_call_id,
+            must_adopt=must_adopt, complete_input_tokens=complete_input_tokens,
+        )
+        if continuation.payload is None:
+            return False
+        try:
+            await _resume_external(live, thread_id, continuation.payload, harness)
+            break
+        except CCPreparedDestinationStale:
+            # A released handle no longer owns the Turn, so it cannot decide again.
+            if final or live.corsia_turn != identity or not await newer_install_overtook(
+                thread_id, identity.turn_id, continuation.checkpoint_id,
+            ):
+                raise
     return True
 
 
@@ -367,5 +395,6 @@ async def maintain_external_initial_boundary(
         render_installed=render,
         wait_scope=scope,
         eager_checkpoint_id=context.eager_checkpoint_id,
+        boundary_kind=f"{harness}:initial",
     ))
     return continuation.payload

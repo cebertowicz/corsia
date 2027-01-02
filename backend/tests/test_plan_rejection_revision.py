@@ -25,7 +25,7 @@ from automation.continuation.sources.harvest import HarvestSource
 from infra.schema import SCHEMA_SQL
 from plans import closure, mutations, service
 from plans.boundary import PlanActor, mutate
-from plans.operator_node_state import retired_display
+from plans.operator_display_state import retired_display
 from tests.plan_review_helpers import submit_review_evidence
 from tests.plan_writer_authorizer import raw_plan_seed
 

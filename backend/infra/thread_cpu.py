@@ -13,13 +13,16 @@ class ThreadCpuUnavailable(RuntimeError):
     """Raised when this process cannot take a native-thread CPU snapshot."""
 
 
-_MACH_PORT_T = ctypes.c_uint32
-_MACH_MSG_TYPE_NUMBER_T = ctypes.c_uint32
-_KERN_RETURN_T = ctypes.c_int
+# The Mach ABI types and codes below are shared with this package's other Darwin
+# bindings (<mach/mach_init.h>, <mach/message.h>, <mach/kern_return.h>). A port
+# and a message count are both 32-bit unsigned on every supported Mac.
+MACH_PORT_T = ctypes.c_uint32
+MACH_MSG_TYPE_NUMBER_T = ctypes.c_uint32
+KERN_RETURN_T = ctypes.c_int
+KERN_SUCCESS = 0
 _VM_ADDRESS_T = ctypes.c_uint64
 _THREAD_BASIC_INFO = 3
 _THREAD_IDENTIFIER_INFO = 4
-_KERN_SUCCESS = 0
 
 
 class _TimeValue(ctypes.Structure):
@@ -53,24 +56,24 @@ def _seconds(value: _TimeValue) -> float:
 
 def _configure_darwin_libc(libc: Any) -> None:
     """Declare the subset of Mach ABI used here, including 64-bit addresses."""
-    thread_array = ctypes.POINTER(_MACH_PORT_T)
+    thread_array = ctypes.POINTER(MACH_PORT_T)
     libc.task_threads.argtypes = [
-        _MACH_PORT_T,
+        MACH_PORT_T,
         ctypes.POINTER(thread_array),
-        ctypes.POINTER(_MACH_MSG_TYPE_NUMBER_T),
+        ctypes.POINTER(MACH_MSG_TYPE_NUMBER_T),
     ]
-    libc.task_threads.restype = _KERN_RETURN_T
+    libc.task_threads.restype = KERN_RETURN_T
     libc.thread_info.argtypes = [
-        _MACH_PORT_T,
+        MACH_PORT_T,
         ctypes.c_int,
         ctypes.c_void_p,
-        ctypes.POINTER(_MACH_MSG_TYPE_NUMBER_T),
+        ctypes.POINTER(MACH_MSG_TYPE_NUMBER_T),
     ]
-    libc.thread_info.restype = _KERN_RETURN_T
-    libc.mach_port_deallocate.argtypes = [_MACH_PORT_T, _MACH_PORT_T]
-    libc.mach_port_deallocate.restype = _KERN_RETURN_T
-    libc.vm_deallocate.argtypes = [_MACH_PORT_T, _VM_ADDRESS_T, ctypes.c_size_t]
-    libc.vm_deallocate.restype = _KERN_RETURN_T
+    libc.thread_info.restype = KERN_RETURN_T
+    libc.mach_port_deallocate.argtypes = [MACH_PORT_T, MACH_PORT_T]
+    libc.mach_port_deallocate.restype = KERN_RETURN_T
+    libc.vm_deallocate.argtypes = [MACH_PORT_T, _VM_ADDRESS_T, ctypes.c_size_t]
+    libc.vm_deallocate.restype = KERN_RETURN_T
 
 
 def _darwin_libc_and_task() -> tuple[Any, int]:
@@ -80,17 +83,17 @@ def _darwin_libc_and_task() -> tuple[Any, int]:
     libc = ctypes.CDLL(library)
     _configure_darwin_libc(libc)
     try:
-        task = _MACH_PORT_T.in_dll(libc, "mach_task_self_").value
+        task = MACH_PORT_T.in_dll(libc, "mach_task_self_").value
     except ValueError as error:
         raise ThreadCpuUnavailable("mach_task_self_ is unavailable") from error
     return libc, task
 
 
 def _darwin_thread_cpu_seconds(libc: Any, task: int) -> dict[int, float]:
-    threads = ctypes.POINTER(_MACH_PORT_T)()
-    count = _MACH_MSG_TYPE_NUMBER_T()
+    threads = ctypes.POINTER(MACH_PORT_T)()
+    count = MACH_MSG_TYPE_NUMBER_T()
     result = libc.task_threads(task, ctypes.byref(threads), ctypes.byref(count))
-    if result != _KERN_SUCCESS:
+    if result != KERN_SUCCESS:
         raise ThreadCpuUnavailable(f"task_threads failed: {result}")
 
     values: dict[int, float] = {}
@@ -99,7 +102,7 @@ def _darwin_thread_cpu_seconds(libc: Any, task: int) -> dict[int, float]:
             port = threads[index]
             try:
                 identifier = _ThreadIdentifierInfo()
-                identifier_count = _MACH_MSG_TYPE_NUMBER_T(ctypes.sizeof(identifier) // 4)
+                identifier_count = MACH_MSG_TYPE_NUMBER_T(ctypes.sizeof(identifier) // 4)
                 if (
                     libc.thread_info(
                         port,
@@ -107,12 +110,12 @@ def _darwin_thread_cpu_seconds(libc: Any, task: int) -> dict[int, float]:
                         ctypes.byref(identifier),
                         ctypes.byref(identifier_count),
                     )
-                    != _KERN_SUCCESS
+                    != KERN_SUCCESS
                 ):
                     continue
 
                 basic = _ThreadBasicInfo()
-                basic_count = _MACH_MSG_TYPE_NUMBER_T(ctypes.sizeof(basic) // 4)
+                basic_count = MACH_MSG_TYPE_NUMBER_T(ctypes.sizeof(basic) // 4)
                 if (
                     libc.thread_info(
                         port,
@@ -120,7 +123,7 @@ def _darwin_thread_cpu_seconds(libc: Any, task: int) -> dict[int, float]:
                         ctypes.byref(basic),
                         ctypes.byref(basic_count),
                     )
-                    != _KERN_SUCCESS
+                    != KERN_SUCCESS
                 ):
                     continue
                 values[identifier.thread_id] = _seconds(basic.user_time) + _seconds(basic.system_time)
@@ -131,7 +134,7 @@ def _darwin_thread_cpu_seconds(libc: Any, task: int) -> dict[int, float]:
         libc.vm_deallocate(
             task,
             _VM_ADDRESS_T(address),
-            ctypes.sizeof(_MACH_PORT_T) * count.value,
+            ctypes.sizeof(MACH_PORT_T) * count.value,
         )
     return values
 

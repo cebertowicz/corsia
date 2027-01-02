@@ -10,7 +10,7 @@ from infra.database import TransactionOwnershipError, get_db, write_transaction
 from registry import attention, models, pinning, service
 from registry.file_identity import FileIdentity
 from registry.registration_writer import RegistrationOrigin
-from tests.registry_helpers import make_session, seed_artifact
+from tests.registry_helpers import make_thread, seed_artifact
 
 
 OPERATIONS = (
@@ -20,7 +20,7 @@ OPERATIONS = (
 
 
 def _seed(db):
-    owner = make_session(db, title="Original")
+    owner = make_thread(db, title="Original")
     seed_artifact(
         db, artifact_id="tx-artifact", integration="test", type="note",
         external_id="tx-item", parent_thread_id=owner,

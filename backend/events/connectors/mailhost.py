@@ -13,6 +13,7 @@ def _artifact_ref(event_type: str, facts: dict, raw: dict) -> dict | None:
 MANIFEST = register(replace(
     gmail.MANIFEST,
     connector="mailhost",
+    label="Email",
     namespace="mailhost",
     event_types={
         key: replace(value, artifact_integration="mailhost")

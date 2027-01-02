@@ -117,8 +117,8 @@ def test_adopted_copy_origin_is_projected_without_adoption_timestamp(monkeypatch
     }
 
 
-def test_non_system_descriptions_are_bounded_but_system_descriptions_are_not(monkeypatch):
-    long_description = "x" * 501
+def test_every_listed_description_arrives_whole(monkeypatch):
+    long_description = "x" * 700 + " Not for one-line answers."
     index = _index(monkeypatch, [
         _row("system", "system", "v1", long_description),
         _row("workspace", "workspace", "workspace", long_description),
@@ -126,8 +126,7 @@ def test_non_system_descriptions_are_bounded_but_system_descriptions_are_not(mon
 
     content = index.prompt_content or ""
     assert f"- system: {long_description}" in content
-    assert content.endswith(f"- workspace: {'x' * 500}")
-    assert f"- workspace: {long_description}" not in content
+    assert content.endswith(f"- workspace: {long_description}")
 
 
 def test_overflow_rows_sum_to_the_index_prompt_tokens(monkeypatch):
@@ -163,13 +162,13 @@ def _trial_record(row: SkillRow) -> dict:
     }
 
 
-def test_trial_uses_the_same_bounded_line_as_its_lesson_record(monkeypatch, lesson_db, lesson_workspace):
+def test_trial_uses_the_same_whole_line_as_its_lesson_record(monkeypatch, lesson_db, lesson_workspace):
     from core.lesson_delivery import start_trials
     from tests import test_lesson_index as lessons
 
     original = lessons._trial_text
     monkeypatch.setattr(lessons, "_trial_text", lambda *args, **kwargs: original(*args, **kwargs).replace(
-        "Use when reporting a check result on a pull request.", "x" * 501,
+        "Use when reporting a check result on a pull request.", "x" * 700,
     ))
     lessons._activate(lesson_db, lesson_workspace)
     [lesson] = lessons._task_offers(lesson_db, lesson_workspace)
@@ -178,8 +177,7 @@ def test_trial_uses_the_same_bounded_line_as_its_lesson_record(monkeypatch, less
     delivered_line = offer["guidance"]
 
     assert delivered_line == lesson["index_line"]
-    assert "x" * 500 in delivered_line
-    assert "x" * 501 not in delivered_line
+    assert "x" * 700 in delivered_line
 
 
 def test_trial_after_the_ordinary_limit_stays_full(monkeypatch):

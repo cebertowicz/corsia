@@ -146,7 +146,7 @@
 	.plan-state:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-2xs); }
 	.plan-state.needs_input, .plan-state.blocked_on_you { color: var(--amber-text); }
 	.plan-state.blocked_on_you { font-weight: 600; }
-	.plan-state.failed { color: var(--red); }
+	.plan-state.failed { color: var(--red-text); }
 	.plan-state.line { display: block; min-width: 0; margin-top: 1px; line-height: 1.2; font-weight: inherit; overflow: hidden; text-overflow: ellipsis; }
 	.update-dot {
 		width: 8px; height: 8px; border-radius: var(--radius-circle);

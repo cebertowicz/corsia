@@ -21,6 +21,9 @@ from subagents.cc_invocation import CONFINEMENT_UNTRUSTED
 ISOLATED_RESULT_LABEL = "from an untrusted agent; contains outside content"
 UNTRUSTED_TURN_ERROR = "Couldn't finish this untrusted agent's turn."
 UNTRUSTED_PROVIDER_LIMIT = "This untrusted agent hit a provider usage or quota limit."
+CODEX_NOT_READ_ONLY = (
+    "Couldn’t start this read-only agent on Codex: it couldn’t be limited to reading files. Choose another model."
+)
 
 
 @dataclass(frozen=True)
@@ -128,7 +131,8 @@ class ChildOutput:
 
     The one boundary for every such consumer, decided once from the thread row.
     Confined: the reply only with its provenance label, an error only as fixed
-    CORSIA text chosen by CORSIA's own classification. Unconfined: as written.
+    CORSIA text: CORSIA's own refusal to start it, matched whole, or a line chosen
+    by CORSIA's own classification. Unconfined: as written.
     """
 
     thread_id: str
@@ -152,7 +156,7 @@ class ChildOutput:
         return f"{ISOLATED_RESULT_LABEL}\n\n{text}" if self.confined else text
 
     def error(self, text: str) -> str:
-        if not self.confined:
+        if not self.confined or text == CODEX_NOT_READ_ONLY:
             return text
         from subagents.provider_usage_limits import is_provider_usage_or_quota_limit
 

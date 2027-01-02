@@ -5,19 +5,27 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, timezone
 
-from plans import admission, node_states, node_time, operator_stopped, service, user_steering, wait_causes
+from plans import admission, comment_task_facts, node_states, node_time, operator_stopped, service
+from plans import user_steering, wait_causes
 from plans.admission_projection import executor_of
-from plans import operator_node_facts as facts
+from plans import operator_node_facts as facts, operator_intent
 from plans.operator_display_state import (
-    NODE_LABEL_KEYS, PLAN_LABEL_KEYS, TERMINAL_DISPLAY, TONE_KEYS, _HUMAN_REVIEWS,
-    ask_deferred, display_from_facts, node_paused, plan_paused, retired_display,
-    review_deferred, row_asks_user,
+    _HUMAN_REVIEWS,
+    ask_deferred, display_from_facts, node_paused, plan_paused,
+    review_deferred, row_ask_listed, row_asks_user, shown_condition_from_facts,
 )
-#: Leaves whose primary condition opens their path by default. Paused work
-#: (a whole-plan pause or a node pause hold) is "Collapsed by default" in the
+#: Leaves whose shown condition makes them current work. Being current does
+#: not open a path by itself: the sheet opens a current leaf's path only while
+#: it reads Working or its timed wait ends soon, and ``attention_path`` opens a
+#: shown block, an ask owed to the person, or a stopped selected executor
+#: (a stall or provider reset: selected work that reads waiting, not a quiet
+#: wait). Paused work (a whole-plan pause or
+#: a node pause hold) is "Collapsed by default" in the
 #: PLANS-CANONICAL-STATE-MATRIX display matrix. A review raised before a pause
 #: stays current while a plan or item pause defers its ask (``ask_deferred``).
 CURRENT_CONDITIONS = frozenset({"running", "waiting", "blocked", "review"})
+#: Conditions that read Waiting unless something else works the row: a working child or a held page claim.
+_RESTING_CONDITIONS = frozenset({"ready", "waiting", "blocked", "paused"})
 ATTEMPT_HISTORY_LIMIT = 20
 _EMPTY_ATTEMPTS = {"attempt_count": 0, "friction_count": 0, "revision_round": 0}
 
@@ -109,25 +117,14 @@ def shown_condition(node: dict) -> str:
         condition, label=label,
         child_working=(label == "working" and condition != "running" and _child_plan_working(node["execution"])),
         quiet_block=is_quiet(node), unactionable_user_block=unactionable_user_hold(node),
+        # On a leaf, a working label over a resting condition with no working child comes only from a
+        # held page claim (display_from_facts). A parent's label may be branch_display's roll-up of
+        # its descendants (it then has branch_progress), so a parent never infers a claim.
+        page_claim_held=(
+            node.get("branch_progress") is None and label == "working"
+            and condition in _RESTING_CONDITIONS
+        ),
     )
-
-
-def shown_condition_from_facts(
-    condition: str, *, label: str, child_working: bool, quiet_block: bool,
-    unactionable_user_block: bool,
-) -> str:
-    """One shown-condition adapter for full nodes and narrow facts."""
-    if label == "working" and (condition == "running" or child_working):
-        return "running"
-    if label == "waiting":
-        if condition == "running":
-            # A provider-reset deadline is displayed as a wait while the
-            # selected Turn remains durable. Every roll-up follows the shown
-            # condition instead of treating it as ready work.
-            return "waiting"
-        if condition == "blocked" and (quiet_block or unactionable_user_block):
-            return "waiting"
-    return condition
 
 
 #: Conditions whose first cause is the specific thing a row names.
@@ -163,12 +160,14 @@ def _status_reason(
 
 def _display(
     node: dict, execution: dict, review: dict | None, *, asks_user: bool, stopped: str | None = None,
+    claimed: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, str]:
     return display_from_facts(
         str(node["state"]),
         str(execution["condition"]),
         None if review is None else str(review["kind"]),
         asks_user=asks_user,
+        later=bool(node.get("later")),
         child_working=_child_plan_working(execution),
         # A stopped selected executor makes an otherwise-running row wait.
         executor_stopped=stopped is not None,
@@ -176,6 +175,14 @@ def _display(
             cause.get("reason_key") == "worker_needs_input"
             for cause in execution["causes"]
         ),
+        page_claim_held=node["id"] in claimed,
+    )
+
+
+def _details(projected, node_plans, executor_by_node, *, lean: bool, scoped: bool, db):
+    """The rows' detail facts (``facts.detail``), or none for a ``lean`` read."""
+    return facts.NO_DETAIL if lean else facts.detail(
+        projected, node_plans, executor_by_node, limit=ATTEMPT_HISTORY_LIMIT, db=db, scoped=scoped,
     )
 
 
@@ -227,27 +234,25 @@ def project(
     list's facts (``execution``, ``display``, ``requires_user_action``). It
     skips the reads behind the rest: ``executor.label``, ``evidence`` and
     ``last_transition_at`` are None, a settled node's recorded reason is not in
-    ``status_reason``, and ``execution`` has no attempts and zero counts.
+    ``status_reason``; intent fields are empty; ``execution`` has no attempts and zero counts.
     """
     node_plans = [(node, item.plan) for item in projected for node in item.nodes]
+    intent_by_node = {} if lean else operator_intent.read([str(node["id"]) for node, _plan in node_plans], db=db)
     executor_by_node = {node["id"]: executor_of(node, plan) for node, plan in node_plans}
-    labels, history, attempt_counts, evidence, changed, settled_because = (
-        facts.NO_DETAIL if lean else facts.detail(
-            projected, node_plans, executor_by_node, limit=ATTEMPT_HISTORY_LIMIT, db=db,
-            scoped=detail_ids is not None,
-        )
-    )
+    labels, history, attempt_counts, evidence, changed, settled_because, later_because = _details(
+        projected, node_plans, executor_by_node, lean=lean, scoped=detail_ids is not None, db=db)
     if titles is None:
         titles = {node["id"]: node["title"] for node, _plan in node_plans}
     executions = admission.project_many(node_plans, db=db, memo=memo)
+    claimed, begun = comment_task_facts.read(node_plans, attempt_counts, lean=lean, db=db)
     stops = operator_stopped.nodes(node_plans, executor_by_node, executions, db=db)
     commitment_costs, node_costs, initiatives = node_time.operator_costs(facts.project_costs(
         node_plans, db=db, now=now or datetime.now(timezone.utc), wanted=costs,
         detail_ids=detail_ids, stable=stable,
     ), named=stable and costs)
     states: dict[str, dict] = {}
-
     for item in projected:
+        parents = node_states.parent_ids(item.nodes)
         for node in item.nodes:
             execution = executions[node["id"]]
             executor_id = executor_by_node[node["id"]]
@@ -257,26 +262,28 @@ def project(
             commitment_id = str(node["commitment_id"])
             is_commitment_root = node["id"] == commitment_id
             sequenced_after = after(execution, titles)
-            stopped = operator_stopped.at(
-                stops.get(executor_id), node, item.plan, execution,
-            )
+            stopped = operator_stopped.at(stops.get(executor_id), node, item.plan, execution)
             asks_user = row_asks_user(node, review, execution)
-            deferred_ask = asks_user and ask_deferred(plan_paused=plan_paused(execution), node_paused=node_paused(execution))
+            paused_ask = asks_user and ask_deferred(plan_paused=plan_paused(execution), node_paused=node_paused(execution))
             states[node["id"]] = {
+                **intent_by_node.get(node["id"], operator_intent.EMPTY),
                 "executor": _executor(executor_id, node, labels),
                 "execution": execution,
-                "display": _display(node, execution, review, asks_user=asks_user, stopped=stopped),
+                "display": _display(node, execution, review, asks_user=asks_user, stopped=stopped, claimed=claimed),
                 "status_reason": settled_because.get(node["id"]) or _status_reason(
-                    execution, sequenced_after, stopped, deferred_ask=deferred_ask) or _sent_back(node),
+                    execution, sequenced_after, stopped, deferred_ask=paused_ask) or _sent_back(node),
+                "begun": node["id"] in begun,  # for ``queued_reason``; not a field of the row
                 "evidence": evidence.get(node["id"]),
-                # The commitment total is true only at its one root; every
-                # other node in the tree would otherwise repeat the whole
-                # commitment's figure on its own row.
+                "later_reason": later_because.get(node["id"]),
+                # The commitment total is true only at its one root; every other node in the tree
+                # would otherwise repeat the whole commitment's figure on its own row.
                 "commitment_cost": commitment_costs.get(commitment_id) if is_commitment_root else None,
                 "node_cost": node_costs[str(item.plan["id"])][node["id"]],
                 "initiative": initiatives.get(node["id"]),
                 "last_transition_at": None if lean else changed[node["id"]],
-                "requires_user_action": asks_user and not deferred_ask,
+                "requires_user_action": asks_user and not (paused_ask or ask_deferred(later=bool(node.get("later")))),
+                "ask_open": row_ask_listed(node, review, execution, parent=node["id"] in parents),
+                "executor_stopped": stopped is not None,
             }
     return states
 
@@ -332,13 +339,14 @@ def leaf_bucket_from_facts(
     unactionable_user_block: bool = False,
     plan_paused: bool = False,
     node_paused: bool = False,
+    later: bool = False,
 ) -> str:
     """Reduce compact lifecycle facts into the canonical distribution bucket."""
     if state in service._ACCEPTED_STATES:
         return "done"
     if state == "failed":
         return state
-    if review_deferred(condition, review_kind, plan_paused=plan_paused, node_paused=node_paused):
+    if review_deferred(condition, review_kind, plan_paused=plan_paused, node_paused=node_paused, later=later):
         return "paused"
     if condition == "review":
         return "review_human" if review_kind in _HUMAN_REVIEWS else "review_parent_agent"
@@ -353,7 +361,7 @@ def leaf_bucket_from_facts(
     return "pending_ready"
 
 
-def leaf_bucket(node: dict) -> str:
+def leaf_bucket(node: dict, *, later: bool = False) -> str:
     """Name the one bucket a leaf counts in, by its canonical lifecycle/condition."""
     review, label = node["review"] or {}, str(node["display"]["label_key"])
     return leaf_bucket_from_facts(
@@ -366,6 +374,7 @@ def leaf_bucket(node: dict) -> str:
         unactionable_user_block=unactionable_user_hold(node),
         plan_paused=plan_paused(node["execution"]),
         node_paused=node_paused(node["execution"]),
+        later=later,
     )
 
 

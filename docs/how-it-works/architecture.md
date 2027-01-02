@@ -1,18 +1,18 @@
 # Architecture
 
-CORSIA has a backend process that manages application state, a browser UI it serves, and a set of agent loops it starts and supervises. This page covers the processes, where state lives, what happens at startup, and what can go wrong.
+CORSIA has a backend process that manages application state, a browser UI it serves, and the agent turns it runs and supervises. This page covers the processes, where state lives, what happens at startup, and what can go wrong.
 
 ## What it is
 
 - **One backend.** A FastAPI application serves REST routes, one WebSocket (`/ws`) for live chat, a browser-pane stream, and the built UI. It manages the application's database writes.
 - **One UI.** A SvelteKit app built as a static site into the `dist` folder of `frontend/`. The backend serves those files and, when `index.html` exists, falls back to it for non-file paths, so the UI is client-routed. Without a build it returns a JSON status; a missing index returns 404. An unmatched GET under `/api/` returns a JSON 404, not the UI page (`backend/main.py`).
 - **A desktop shell, optional.** `desktop/src-tauri` is a Tauri shell that starts or attaches to a local service, shows startup progress, then opens the local UI. `desktop/launchd` holds the service definition for the packaged app. The backend also has its own entry point (`backend/main.py`), so the UI works from a browser without the shell.
-- **Agent loops.** Each turn runs in one of three harnesses: CORSIA's native loop, Claude Code, or Codex. See [Models and harnesses](models-and-harnesses.md).
+- **Agent turns.** CORSIA runs each turn with its own instructions, tools and plans, and reaches the model through one of three harnesses: its own, Claude Code or Codex. Claude Code and Codex run with their own skills and project instruction files switched off. See [Models and harnesses](models-and-harnesses.md).
 
 ```mermaid
 flowchart TB
     UI[Browser or<br/>desktop shell] -->|REST, /ws| BE[Backend<br/>FastAPI]
-    BE -->|runs| AG[Agent loops:<br/>native, Claude Code,<br/>Codex]
+    BE -->|runs| AG[Agent turns, through<br/>CORSIA's harness,<br/>Claude Code or Codex]
     AG -->|tools| BE
     AG --> LLM[Model<br/>providers]
     BE --> DB[(State root:<br/>corsia.db,<br/>analytics.duckdb)]
@@ -41,7 +41,8 @@ flowchart TB
 The schema version is stored in the database (`PRAGMA user_version`) and compared with the code's version (`backend/infra/schema.py`) at every start.
 
 - An empty database with version zero or the current version gets the current schema. An empty database marked with another version is refused.
-- An older database is migrated forward in place by registered steps (`backend/infra/database_migrations.py`).
+- An older database is migrated forward in place by registered steps (`backend/infra/database_migrations.py`), starting from version 166, which v0.4.1 wrote.
+- A database older than that is refused before anything is locked, backed up or written, and the message names the release that still upgrades it (`backend/infra/migration_plan.py`).
 - A database with no registered path to the current version, or written by a newer build, is refused with a named error rather than guessed at.
 
 ### Startup order
@@ -53,7 +54,7 @@ Startup runs in two stages, in the application's lifespan hook (`backend/app_lif
 
 Before startup work runs, CORSIA adopts its running managed oMLX server and starts any needed upgrade. Local requests wait for the bundled build and previously loaded models; cloud work can continue independently. A failed upgrade releases waiting local requests with an error (`backend/llm/providers/omlx_upgrade.py`).
 
-Model prices come from LiteLLM's bundled map. Once the app is up, the backend fetches LiteLLM's current map once in the background (5 s limit) and keeps the bundled one if that fails. Setting `LITELLM_LOCAL_MODEL_COST_MAP=true` skips the fetch (`backend/main.py`, `backend/llm/live_cost_map.py`).
+The price of a call comes from CORSIA's maintained list first (`backend/llm/list_prices.py`). A call on your own Anthropic or OpenAI key to a model the list doesn't have is priced from LiteLLM's model map, which also supplies the price shown beside a model in the provider's settings. The map is bundled with the app. Once the app is up, the backend fetches LiteLLM's current map once in the background (5 s limit) and keeps the bundled one if that fails. Setting `LITELLM_LOCAL_MODEL_COST_MAP=true` skips the fetch (`backend/main.py`, `backend/llm/live_cost_map.py`).
 
 ### Network exposure
 

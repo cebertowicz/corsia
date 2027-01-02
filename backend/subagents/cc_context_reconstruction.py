@@ -14,7 +14,6 @@ from subagents.cc_context_types import (
 )
 from subagents.cc_transcript_projection import cc_snapshot_history
 from subagents.cc_transcript_store import (
-    _transcript_path_for_cwd,
     install_cc_prepared_transcript,
     prepare_cc_transcript_from_corsia,
     reconstruct_cc_transcript_from_corsia,

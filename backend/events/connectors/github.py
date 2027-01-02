@@ -26,6 +26,7 @@ from events.identity import (
 )
 from events.connectors.github_artifacts import pr_artifact_in_result
 from events.connectors.github_label_events import IDENTITY, change_event
+from events.connectors.github_labels import LABELS
 from events.connectors.github_ownership import declaration_facts
 from events.connectors.github_pr_facts import HEAD_FACTS, PAYLOAD_FACTS, pull_facts
 from events.connectors.github_observe_rules import GITHUB_OBSERVE_RULES
@@ -100,9 +101,9 @@ def pr_end_state(payload: Mapping[str, Any]) -> PrEnd | None:
     says so.
 
     Replaces the copies this rule kept in ``events.github_mapper`` and
-    ``events.router`` (#2381 review, EAS2). The one-time REST reconciliation in
-    ``registry/pr_history_reconciliation.py`` reads GitHub's REST shape
-    (``state``/``merged_at``), not this webhook shape, and stays separate.
+    ``events.router`` (#2381 review, EAS2). A REST read of the pull request has
+    GitHub's other shape (``state``/``merged_at``); its rule is
+    ``registry.pr_lifecycle.pr_end_from_read``.
     """
     if payload.get("action") != "closed":
         return None
@@ -150,7 +151,7 @@ def _extract_facts(raw: dict[str, Any], resolved: Mapping[str, Any] | None = Non
     if pr and not is_reply:
         facts.update({
             "pr_number": pr.get("number"), "action": raw.get("action"),
-            "merged": pr.get("merged"),
+            "merged": pr.get("merged"), "at": pr.get("closed_at") if pr_end_state(raw) == "closed" else None,
             "branch": (pr.get("base") or {}).get("ref"),
             "sha": (pr.get("head") or {}).get("sha"), **pull_facts(pr),
         })
@@ -308,7 +309,7 @@ MANIFEST = register(ConnectorManifest(
             artifact_type=PR_TYPE, artifact_integration=GITHUB_INTEGRATION,
             event_class="informational", routed_event=GITHUB_ROUTED_EVENTS["pr.merged"]),
         "pr.closed": EventTypeDecl(
-            "pr.closed", ("repo", "pr_number", "action"), _PR_FILTERABLE,
+            "pr.closed", ("repo", "pr_number", "action", "at"), _PR_FILTERABLE,  # ``at``: a reopened one can close again
             artifact_type=PR_TYPE, artifact_integration=GITHUB_INTEGRATION,
             event_class="informational", routed_event=GITHUB_ROUTED_EVENTS["pr.closed"]),
         "check.completed": EventTypeDecl(
@@ -323,6 +324,7 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     artifact_extractors={PR_TYPE: pr_artifact_in_result},
+    **LABELS,
     app_identities=frozenset({"https://api.githubcopilot.com", "ghcr.io/github/github-mcp-server"}),
     shipped_observe_rules=GITHUB_OBSERVE_RULES,
     shipped_workflows={"github-pr-screen": ShippedWorkflowDecl(

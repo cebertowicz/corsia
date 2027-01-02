@@ -22,20 +22,33 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from automation.schedules import MAX_CADENCE_SECONDS, Schedule, _parse, _row, next_slot
+from automation.continuation.cadence import CONTINUATION_SWEEP_INTERVAL
+from automation.schedules import Schedule, _parse, _row, first_cadence_run, next_slot
+from core.skill_workflow_validation import text_value
 from host_access.credential_sanitizer import sanitize_credential_text
 from infra.database import write_transaction
 
 SCRIPT_KIND = "script"
-MIN_CADENCE_SECONDS = 300
+# Script runs are claimed by the continuation sweep, so a cadence shorter than its
+# interval can't be kept; any longer floor would refuse a cadence the sweep can keep.
+MIN_CADENCE_SECONDS = CONTINUATION_SWEEP_INTERVAL
+# Hang guard for a script whose author set no timeout. Basis: a requirement, not a speed
+# reading -- a hung run must free its run slot -- and an expiry is reported, never silent:
+# the owner gets a timeout signal naming the seconds.
 DEFAULT_TIMEOUT_SECONDS = 60
+# The most an author may set. A run holds one of the instance's shared run slots
+# (script_runner.SCRIPT_RUN_CAP) until it ends, so this also bounds how long hung runs
+# can keep every other agent's scripts waiting. No reading yet: run durations are not
+# recorded (running_since is cleared, only last_run_at kept).
 MAX_TIMEOUT_SECONDS = 300
 MAX_PER_AGENT = 10
 MAX_PER_INSTANCE = 100
 MAX_SERIES = 20
+# No reading yet: needs the sizes of registered script trees.
 MAX_SCRIPT_BYTES = 1_000_000
 # The runs counter keeps counting; a script row is never exhausted.
 UNBOUNDED_RUNS = 2**31 - 1
+# No reading yet: needs the lengths of last_error values agents act on.
 MAX_ERROR_CHARS = 500
 
 #: Run outcomes written to ``last_status``, worst first.
@@ -154,6 +167,7 @@ def create_script(
     db,
     workflow: str | None = None,
     authentication: dict[str, Any] | None = None,
+    settle_name: str | None = None,
 ) -> Schedule:
     """Register one script schedule, due at once, under the per-agent and instance caps.
 
@@ -161,22 +175,31 @@ def create_script(
     run, so the sweep never claims it, it never runs without an event and never reports
     no data.
     """
-    if cadence_seconds is not None and (isinstance(cadence_seconds, bool) or not (
-        MIN_CADENCE_SECONDS <= cadence_seconds <= MAX_CADENCE_SECONDS
-    )):
-        raise ValueError(
-            f"cadence_seconds must be between {MIN_CADENCE_SECONDS} and "
-            f"{MAX_CADENCE_SECONDS}"
-        )
+    if cadence_seconds is not None:
+        if isinstance(cadence_seconds, bool) or cadence_seconds < MIN_CADENCE_SECONDS:
+            raise ValueError(f"cadence_seconds must be at least {MIN_CADENCE_SECONDS}")
+        first_cadence_run(_parse(now), cadence_seconds)  # the slot after the first run must fit the calendar
     if isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= MAX_TIMEOUT_SECONDS:
         raise ValueError(f"timeout_seconds must be between 1 and {MAX_TIMEOUT_SECONDS}")
     payload_data: dict[str, Any] = {"series": [vars(s) for s in series], "workflow": workflow}
     if authentication is not None:
         payload_data["authentication"] = authentication
+    settle = None
+    if settle_name is not None:
+        settle = text_value(settle_name)
+        if settle is None:
+            raise ValueError("settle_name must be a non-empty string")
+        payload_data["settle_name"] = settle
     payload = json.dumps(payload_data, sort_keys=True)
     state = "paused" if authentication and authentication["state"] == "pending" else "active"
     schedule_id = uuid.uuid4().hex
     with write_transaction(db, scope="automation_script_create") as connection:
+        if settle is not None:
+            from automation.public import coordinator_scope
+            from infra.conductor import get_scope_coordinator
+
+            if get_scope_coordinator(coordinator_scope(scope_id), db=connection) != thread_id:
+                raise ValueError("Ask the scope coordinator to register the script with this settle name.")
         _require_capacity(connection, thread_id)
         connection.execute(
             """INSERT INTO automation_schedules
@@ -192,10 +215,26 @@ def create_script(
                 str(script_path), script_sha256, timeout_seconds,
             ),
         )
+        if settle is not None and state == "active":
+            take_settle_name(connection, schedule_id=schedule_id, scope_id=scope_id, settle_name=settle)
         row = connection.execute(
             "SELECT * FROM automation_schedules WHERE id=?", (schedule_id,),
         ).fetchone()
         return _row(row)
+
+
+def take_settle_name(connection, *, schedule_id: str, scope_id: str, settle_name: str) -> None:
+    """Move a settle name to one schedule as it becomes active.
+
+    A schedule waiting for the person's approval keeps the name in its payload
+    but takes it only when approved, so the schedule already answering for the
+    name keeps answering until then, and keeps it if the person declines.
+    """
+    connection.execute(
+        "UPDATE automation_schedules SET payload_json = json_remove(payload_json, '$.settle_name') "
+        "WHERE kind = 'script' AND state IN ('active', 'paused') AND scope_id = ? AND id != ? "
+        "AND json_extract(payload_json, '$.settle_name') = ?", (scope_id, schedule_id, settle_name),
+    )
 
 
 def _require_capacity(connection, thread_id: str) -> None:

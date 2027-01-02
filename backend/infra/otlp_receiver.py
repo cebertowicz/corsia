@@ -10,22 +10,20 @@ memory (``infra.otlp_state``).
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from typing import Any
 
 from loguru import logger
 from starlette.responses import Response
 
-from events.intake import MeasureStamps, admit_event, emitted_event_id
 from host_access.credential_sanitizer import sanitize_credential_text
-import infra.otlp_admission as admission
+import infra.otlp_batch as batch
 import infra.otlp_decode as decode
 from infra.database import get_db
-from infra.db_async import run_in_db, run_off_db, run_read
+from infra.db_async import run_off_db, run_read
 from infra.drain import is_draining
 from infra.measure_keys import KEY_SHAPE, KeyOwner, resolve
-from infra.otlp_state import CAPS, RECORDS_PER_REQUEST, REFUSALS
+from infra.otlp_state import CAPS, REFUSALS
 from infra.product_events import emit_product_event
 
 WIRE_LIMIT = 1024 * 1024
@@ -43,15 +41,6 @@ class _Refused(Exception):
 
 def _resolve_key(token: str) -> KeyOwner | None:
     return resolve(get_db(), token)
-
-
-def _lookup(agent: str, wire: list[decode.WireRecord]) -> admission.Lookup:
-    return admission.read_lookup(get_db(), agent, wire)
-
-
-def _parse(body: bytes, content_type: str) -> tuple[Any, int]:
-    request = decode.parse(body, content_type)
-    return request, decode.count_records(request)
 
 
 class OtlpReceiver:
@@ -114,26 +103,19 @@ class OtlpReceiver:
         try:
             if headers.get("content-encoding", "").lower() == "gzip":
                 body = await run_off_db(decode.inflate, body, INFLATED_LIMIT)
-            request, count = await run_off_db(_parse, body, content_type)
+            taken = await batch.take(agent, await batch.admit(agent, body, content_type))
         except decode.TooLarge:
             raise _Refused(413, "too_large", "the inflated body is over 4 MiB", agent) from None
         except decode.MalformedRequest as exc:
             raise _Refused(400, "malformed", str(exc), agent) from None
-        if count > RECORDS_PER_REQUEST:
-            raise _Refused(413, "too_large", f"more than {RECORDS_PER_REQUEST} records in one request; send smaller batches", agent)
-        if count and (wait := CAPS.charge_records(agent, count)) is not None:
-            raise _Refused(429, "rate_limited", "too many records this minute", agent, str(wait))
-        wire = await run_off_db(decode.records, request)
-        lookup = await run_read(_lookup, agent, wire)
-        workflows = await run_off_db(admission.workflow_stamps, agent, wire)
-        items = await run_off_db(admission.prepare, agent, wire, lookup, workflows)
-        refused = await run_in_db(admission.write_batch, agent, lookup.project_id, lookup.uses, items)
-        for position, item in enumerate(items):
-            if item.route and (text := await _route(owner, lookup.project_id, item)) is not None:
-                refused[position] = text
+        except batch.TooManyRecords as exc:
+            raise _Refused(413, "too_large", str(exc), agent) from None
+        except batch.OverCap as exc:
+            raise _Refused(429, "rate_limited", str(exc), agent, str(exc.wait)) from None
+        refused = taken.refused
         await run_off_db(
             emit_product_event, "otlp_intake", "request_accepted", thread_id=agent,
-            properties={"records": count, "rejected": len(refused)},
+            properties={"records": taken.records, "rejected": len(refused)},
         )
         texts = [refused[position] for position in sorted(refused)][:_FIRST_REFUSALS]
         message = sanitize_credential_text("; ".join(texts))
@@ -164,22 +146,3 @@ async def _read_body(receive: Any, length: int, agent: str) -> bytes:
     if size != length:
         raise _Refused(400, "malformed", "the body is shorter than its Content-Length", agent)
     return b"".join(chunks)
-
-
-async def _route(owner: KeyOwner, project_id: str | None, item: admission.Item) -> str | None:
-    """Hand a ``route`` or ``both`` record to event intake as an emitter's event; the refusal text, or None."""
-    assert item.name is not None and item.attributes is not None
-    identity = hashlib.sha256(
-        json.dumps([owner.agent_thread_id, item.name, item.ts, item.run_id, item.subject, item.attributes],
-                   sort_keys=True, default=str).encode()
-    ).hexdigest()
-    stamps = MeasureStamps(
-        source=admission.SOURCE, provenance=admission.PROVENANCE, run_id=item.run_id,
-        workflow_ref=item.workflow_ref, workflow_version=item.workflow_version, project_id=project_id,
-        ts=item.ts, subject_key=item.subject,
-    )
-    result = await admit_event(
-        event_type=item.name, facts=item.attributes, origin="emitter", producer=owner.agent_thread_id,
-        event_id=emitted_event_id(item.name, identity), stamps=stamps,
-    )
-    return None if result.refusal is None else f"{item.name}: {result.refusal.text}; the record was dropped."

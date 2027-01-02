@@ -53,12 +53,15 @@ def _github_state(external_id: str) -> str:
          "--jq", "{state,merged_at}"],
         check=True, capture_output=True, text=True, timeout=15,
     )
+    from registry.pr_lifecycle import pr_end_from_read
+
     payload = json.loads(result.stdout)
     if payload.get("state") == "open":
         return "open"
-    if payload.get("state") != "closed":
+    end = pr_end_from_read(payload)
+    if end is None:
         raise ValueError(f"Unrecognized GitHub PR state for {external_id!r}")
-    return "merged" if payload.get("merged_at") else "closed"
+    return end
 
 
 def reconcile(
@@ -127,7 +130,7 @@ def main() -> None:
 
         db = get_db()
     else:
-        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        db = sqlite3.connect(Path(DB_PATH).resolve().as_uri() + "?mode=ro", uri=True)
     try:
         counts = reconcile(
             db, apply=args.apply,
@@ -139,4 +142,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from infra.log_locals import drop_traceback_locals
+
+    drop_traceback_locals()
     main()

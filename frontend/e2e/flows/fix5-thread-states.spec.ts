@@ -1,9 +1,10 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { agentComment, reviewerSession, suggest } from '../support/liveConcurrency';
+import { agentComment, reviewerThread, suggest } from '../support/liveConcurrency';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { setDebugVersionOverlay } from '../support/heldComments';
 import { expectDiscussionReachableByScroll, expectFieldAndSendUsable } from '../support/discussionVisible';
+import { openComments } from '../support/commentDrawer';
 
 const quote = 'target line for a reply';
 const text = Array.from({ length: 45 }, (_, i) => i === 25 ? quote : `document line ${i}`).join('\n\n');
@@ -14,7 +15,7 @@ for (const state of ['resolved', 'suggestion'] as const) test(`long reply keeps 
 	await page.setViewportSize({ width: 900, height: 420 });
 	await setDebugVersionOverlay(request, false);
 	const doc = await seedLiveDocument(request, `fix5-${state}`, text);
-	const reviewer = await reviewerSession(request, `fix5-${state}`);
+	const reviewer = await reviewerThread(request, `fix5-${state}`);
 	const body = 'Existing thread. ' + 'Long original text. '.repeat(30);
 	if (state === 'suggestion') await suggest(request, doc, reviewer.id, quote, 'replacement wording', body);
 	else await agentComment(request, doc, reviewer.id, quote, body);
@@ -35,6 +36,8 @@ for (const state of ['resolved', 'suggestion'] as const) test(`long reply keeps 
 	await expect(card.getByText('first reply 0')).toBeVisible();
 	if (state === 'resolved') {
 		await card.getByRole('button', { name: 'Resolve', exact: true }).click();
+		// "Resolved · N" sits at the top of the comments drawer.
+		await openComments(page);
 		await page.getByRole('button', { name: /^Resolved ·/ }).click();
 		// Catch the opening while it is still animating: the field must never be clipped mid-transition.
 		await page.evaluate(() => {

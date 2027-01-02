@@ -2,6 +2,7 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { captureConsoleErrors, loginByUrl, openSettings, openSettingsSection, saveEvidenceScreenshot, TEST_SESSION_TOKEN } from '../support/corsia';
+import { waitForMainSlideToSettle } from '../support/sidebar';
 
 test.describe('@flow:settings @surface:settings settings panel opens', () => {
 	test('System settings has no retired Core Agent controls or legacy summary requests', async ({ page }, testInfo) => {
@@ -22,6 +23,26 @@ test.describe('@flow:settings @surface:settings settings panel opens', () => {
 		await expect(page.getByText('Recent summaries', { exact: true })).toHaveCount(0);
 		await saveEvidenceScreenshot(page, testInfo, 'system-without-legacy-summaries');
 		expect(summaryRequests).toEqual([]);
+	});
+
+	test('a press on the arrow at the end of a settings row opens it', async ({ page }) => {
+		await page.setViewportSize({ width: 393, height: 852 }); // The phone list, where every section is such a row.
+		await loginByUrl(page);
+		await openSettings(page);
+		const list = page.locator('.settings-view .mobile-root');
+		// Opening Settings closes the sidebar and slides the list back; the places read below hold only once it has landed.
+		await expect(page.locator('aside.sidebar'), 'the sidebar closed').not.toHaveClass(/\bopen\b/);
+		await waitForMainSlideToSettle(page);
+		// The press area lies under the name, so hovering a name that is cut off still shows it whole.
+		const hovered = await list.locator('[data-settings-row="System"] .name').evaluate((name) => {
+			const box = name.getBoundingClientRect();
+			return document.elementFromPoint(box.x + 4, box.y + box.height / 2)?.closest('[title]')?.getAttribute('title');
+		});
+		expect(hovered).toBe('System');
+		const arrow = await list.locator('[data-settings-row="System"] .chev').boundingBox();
+		await page.mouse.click(arrow!.x + arrow!.width / 2, arrow!.y + arrow!.height / 2);
+		await expect(list).toBeHidden();
+		await expect(page.getByRole('combobox', { name: 'Reviewer model', exact: true })).toBeVisible();
 	});
 
 	test('opens to providers, navigates through sections, raises zero console errors', async ({ page }, testInfo) => {

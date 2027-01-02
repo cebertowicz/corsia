@@ -10,6 +10,8 @@ from typing import Any, Callable
 from urllib.parse import quote
 from urllib.request import urlopen
 
+from infra.https_context import client_context
+
 
 class LibraryItemError(RuntimeError):
     """Base error for a requested library item."""
@@ -30,6 +32,17 @@ class LibraryItemUnavailableError(LibraryItemError):
 LIBRARY_REPOSITORY = "cebertowicz/corsia-library"
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 COMMIT = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def corsia_authored(item: dict[str, Any]) -> bool:
+    """Whether CORSIA itself wrote this item, as the library's maintainers record it.
+
+    Only these items stay available after the person says no to what other CORSIA
+    users have shared; the library repository alone also holds outside contributions.
+    """
+    source = item.get("source")
+    return (item.get("author") == "corsia" and isinstance(source, dict)
+            and source.get("repository") == LIBRARY_REPOSITORY)
 
 
 def source_ref(item: dict[str, Any]) -> str:
@@ -116,7 +129,7 @@ def _raw_url(repository: str, commit: str, base: str, relative: str) -> str:
 
 
 def _fetch_raw(url: str) -> bytes:
-    with urlopen(url, timeout=10) as response:  # nosec B310 - fixed raw-GitHub origin and validated segments
+    with urlopen(url, timeout=10, context=client_context()) as response:  # nosec B310 - fixed raw-GitHub origin
         return response.read()
 
 

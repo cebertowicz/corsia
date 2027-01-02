@@ -1,5 +1,5 @@
 {
- "as_of": "2026-11-14T14:41:32.759525+00:00",
+ "as_of": "2026-12-25T13:01:17.299266+00:00",
  "attention": {
   "awaiting_count": 0
  },
@@ -7,19 +7,19 @@
  "plans": [
   {
    "current_node_ids": [
-    "6cc6b31a6ebc4e9fb4bd8e2eaa603203",
-    "8cd429527c53453f82ee5981082b5ca9",
-    "b6bb19d637764ba18db079b78eeefebf",
-    "ea3445f607204ddd8b293e6cd019b9c9"
+    "88d46ea7efb5434e9cc3c2edcd33044f",
+    "c816942d04374630bd4fb30180c269a6",
+    "cf72edcbe1844d33b085b24ca8dc6ffe",
+    "90904527ac9840e7b2f597efcc3d497d"
    ],
    "display": {
     "label_key": "working",
     "tone_key": "active",
     "wait": {
-     "artifact_id": "6471d990-a73",
+     "artifact_id": "3095acad-f35",
      "label": "the linked item",
      "more": 0,
-     "until": "2026-11-15T14:41:32.728902+00:00"
+     "until": "2026-12-26T13:01:16.953750+00:00"
     }
    },
    "folds": [],
@@ -28,11 +28,12 @@
     {
      "acceptance_criteria": "Delivered",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": {
       "done": 0,
-      "total": 2
+      "total": 3
      },
      "child": null,
      "commitment_cost": {
@@ -42,10 +43,10 @@
        "failed": 0,
        "total": 2
       },
-      "commitment_id": "b6b73777f1f246ffa92de3ee5b249ed9",
+      "commitment_id": "4cff98040ed5498294e93a8068c14c09",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-11-14T14:41:32.702098+00:00"
+        "2026-12-25T13:01:16.295723+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -54,6 +55,7 @@
        "known": 0,
        "unknown_rows": 0
       },
+      "priceable_recording_failures": 0,
       "tokens": {
        "known": 0,
        "unknown_rows": 0
@@ -64,7 +66,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "b6b73777f1f246ffa92de3ee5b249ed9",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": true,
      "depth": 0,
@@ -92,10 +94,17 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "b6b73777f1f246ffa92de3ee5b249ed9",
+     "id": "4cff98040ed5498294e93a8068c14c09",
      "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
      "kind": "phase",
-     "last_transition_at": "2026-11-14T14:41:32.732973+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.960132+00:00",
+     "later": false,
+     "later_reason": null,
      "node_cost": {
       "own": {
        "execution": {
@@ -114,6 +123,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -141,6 +151,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -148,7 +159,7 @@
        "usage_recording_failures": 0,
        "waiting": {
         "open_starts": [
-         "2026-11-14T14:41:32.729108+00:00"
+         "2026-12-25T13:01:16.954016+00:00"
         ],
         "settled_seconds": 0
        }
@@ -156,7 +167,7 @@
      },
      "parent_id": null,
      "requirements_revision": 1,
-     "requires_user_action": false,
+     "requires_user_action": true,
      "review": null,
      "revision": 1,
      "scheduled_until": null,
@@ -164,22 +175,26 @@
      "status_reason": null,
      "title": "Delivery",
      "unmet_dependencies": [],
-     "updated_at": "2026-11-14T14:41:32.702098+00:00",
+     "updated_at": "2026-12-25T13:01:16.295723+00:00",
      "user_actions": [
+      "reorder",
       "mark_done",
       "close_node"
      ],
-     "waiting_on": []
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
     },
     {
      "acceptance_criteria": "Running is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
      "child": null,
      "commitment_cost": null,
-     "commitment_id": "b6b73777f1f246ffa92de3ee5b249ed9",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": false,
      "depth": 1,
@@ -198,12 +213,12 @@
          "label": "Plan owner",
          "thread_id": "owner"
         },
-        "id": "b8b38ff420f946dfbb78297455c73599",
+        "id": "5067fcd3de6d4ee4bf52121907946afc",
         "ordinal": 1,
         "release_reason": null,
         "released_at": null,
         "requirements_revision": 1,
-        "selected_at": "2026-11-14T14:41:32.733509+00:00"
+        "selected_at": "2026-12-25T13:01:16.961425+00:00"
        }
       ],
       "causes": [],
@@ -213,7 +228,7 @@
       "primary_reason": null,
       "revision_round": 0,
       "selection": {
-       "attempt_id": "b8b38ff420f946dfbb78297455c73599",
+       "attempt_id": "5067fcd3de6d4ee4bf52121907946afc",
        "attempt_ordinal": 1,
        "executor_thread_id": "owner",
        "in_flight_dispatch_count": 0,
@@ -227,10 +242,17 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "6cc6b31a6ebc4e9fb4bd8e2eaa603203",
+     "id": "88d46ea7efb5434e9cc3c2edcd33044f",
      "initiative": null,
+     "intent": "Finish the task",
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-11-14T14:41:32.732973+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.960132+00:00",
+     "later": false,
+     "later_reason": null,
      "node_cost": {
       "own": {
        "execution": {
@@ -249,6 +271,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -276,6 +299,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -287,7 +311,7 @@
        }
       }
      },
-     "parent_id": "b6b73777f1f246ffa92de3ee5b249ed9",
+     "parent_id": "4cff98040ed5498294e93a8068c14c09",
      "requirements_revision": 1,
      "requires_user_action": false,
      "review": null,
@@ -297,23 +321,27 @@
      "status_reason": null,
      "title": "Running",
      "unmet_dependencies": [],
-     "updated_at": "2026-11-14T14:41:32.732863+00:00",
+     "updated_at": "2026-12-25T13:01:16.959977+00:00",
      "user_actions": [
+      "reorder",
       "mark_done",
       "pause_node",
       "close_node"
      ],
-     "waiting_on": []
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
     },
     {
      "acceptance_criteria": "Waiting is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
      "child": null,
      "commitment_cost": null,
-     "commitment_id": "b6b73777f1f246ffa92de3ee5b249ed9",
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
      "completion": null,
      "container": false,
      "depth": 1,
@@ -332,35 +360,35 @@
          "label": "Plan owner",
          "thread_id": "owner"
         },
-        "id": "d5aa4a1ac46d4abdbaca9bdbc695006c",
+        "id": "a45f6f133a00469babedfe0e2eec9175",
         "ordinal": 1,
         "release_reason": "watch_armed",
-        "released_at": "2026-11-14T14:41:32.729707+00:00",
+        "released_at": "2026-12-25T13:01:16.954794+00:00",
         "requirements_revision": 1,
-        "selected_at": "2026-11-14T14:41:32.727210+00:00"
+        "selected_at": "2026-12-25T13:01:16.620702+00:00"
        }
       ],
       "causes": [
        {
-        "artifact_id": "6471d990-a73",
+        "artifact_id": "3095acad-f35",
         "artifact_title": null,
         "blocked_reason": null,
         "blocked_wait": false,
-        "created_at": "2026-11-14T14:41:32.729108+00:00",
-        "ends_at": "2026-11-15T14:41:32.728902+00:00",
+        "created_at": "2026-12-25T13:01:16.954016+00:00",
+        "ends_at": "2026-12-26T13:01:16.953750+00:00",
         "kind": "waiting",
         "owner_id": null,
         "owner_kind": "external",
-        "reason": "Waiting for ci.complete until 2026-11-15T14:41:32.728902+00:00",
+        "reason": "Waiting for ci.complete until 2026-12-26T13:01:16.953750+00:00",
         "reason_key": "deadline",
         "scheduled_reason": null,
-        "watch_id": "c423cd4c-8de"
+        "watch_id": "2515f928-9c5"
        }
       ],
       "condition": "waiting",
       "conflict": null,
       "friction_count": 0,
-      "primary_reason": "Waiting for ci.complete until 2026-11-15T14:41:32.728902+00:00",
+      "primary_reason": "Waiting for ci.complete until 2026-12-26T13:01:16.953750+00:00",
       "revision_round": 0,
       "selection": null
      },
@@ -370,10 +398,17 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "8cd429527c53453f82ee5981082b5ca9",
+     "id": "c816942d04374630bd4fb30180c269a6",
      "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-11-14T14:41:32.729757+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.954858+00:00",
+     "later": false,
+     "later_reason": null,
      "node_cost": {
       "own": {
        "execution": {
@@ -392,6 +427,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -399,7 +435,7 @@
        "usage_recording_failures": 0,
        "waiting": {
         "open_starts": [
-         "2026-11-14T14:41:32.729108+00:00"
+         "2026-12-25T13:01:16.954016+00:00"
         ],
         "settled_seconds": 0
        }
@@ -421,6 +457,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -428,39 +465,172 @@
        "usage_recording_failures": 0,
        "waiting": {
         "open_starts": [
-         "2026-11-14T14:41:32.729108+00:00"
+         "2026-12-25T13:01:16.954016+00:00"
         ],
         "settled_seconds": 0
        }
       }
      },
-     "parent_id": "b6b73777f1f246ffa92de3ee5b249ed9",
+     "parent_id": "4cff98040ed5498294e93a8068c14c09",
      "requirements_revision": 1,
      "requires_user_action": false,
      "review": null,
      "revision": 2,
      "scheduled_until": null,
      "state": "active",
-     "status_reason": "Waiting for ci.complete until 2026-11-15T14:41:32.728902+00:00",
+     "status_reason": "Waiting for ci.complete until 2026-12-26T13:01:16.953750+00:00",
      "title": "Waiting",
      "unmet_dependencies": [],
-     "updated_at": "2026-11-14T14:41:32.726535+00:00",
+     "updated_at": "2026-12-25T13:01:16.614833+00:00",
      "user_actions": [
+      "reorder",
       "mark_done",
       "pause_node",
       "close_node"
      ],
      "wait": {
-      "artifact_id": "6471d990-a73",
+      "artifact_id": "3095acad-f35",
       "label": "the linked item",
       "more": 0,
-      "until": "2026-11-15T14:41:32.728902+00:00"
+      "until": "2026-12-26T13:01:16.953750+00:00"
      },
-     "waiting_on": []
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
+    },
+    {
+     "acceptance_criteria": "Person action is proven",
+     "artifacts": [],
+     "ask_open": true,
+     "assignee": "user",
+     "attention_path": [
+      "4cff98040ed5498294e93a8068c14c09",
+      "92645fdfa4634eacad2a323eb76e8a18"
+     ],
+     "branch_progress": null,
+     "child": null,
+     "commitment_cost": null,
+     "commitment_id": "4cff98040ed5498294e93a8068c14c09",
+     "completion": null,
+     "container": false,
+     "depth": 1,
+     "description": null,
+     "discussion_artifact_id": null,
+     "display": {
+      "label_key": "needs_you",
+      "tone_key": "human-review"
+     },
+     "evidence": null,
+     "execution": {
+      "attempt_count": 0,
+      "attempts": [],
+      "causes": [],
+      "condition": "ready",
+      "conflict": null,
+      "friction_count": 0,
+      "primary_reason": null,
+      "revision_round": 0,
+      "selection": null
+     },
+     "executor": {
+      "label": "Plan owner",
+      "thread_id": "owner"
+     },
+     "folded": false,
+     "held_by": null,
+     "id": "92645fdfa4634eacad2a323eb76e8a18",
+     "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
+     "kind": "task",
+     "last_transition_at": "2026-12-25T13:01:16.568914+00:00",
+     "later": false,
+     "later_reason": null,
+     "node_cost": {
+      "own": {
+       "execution": {
+        "open_starts": [],
+        "settled_seconds": 0,
+        "turns": {
+         "cancelled": 0,
+         "completed": 0,
+         "error": 0,
+         "running": 0,
+         "waiting_retry": 0
+        },
+        "unknown_turns": 0
+       },
+       "model_cost_usd": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "priceable_recording_failures": 0,
+       "tokens": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "usage_recording_failures": 0,
+       "waiting": {
+        "open_starts": [],
+        "settled_seconds": 0
+       }
+      },
+      "rolled": {
+       "execution": {
+        "open_starts": [],
+        "settled_seconds": 0,
+        "turns": {
+         "cancelled": 0,
+         "completed": 0,
+         "error": 0,
+         "running": 0,
+         "waiting_retry": 0
+        },
+        "unknown_turns": 0
+       },
+       "model_cost_usd": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "priceable_recording_failures": 0,
+       "tokens": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "usage_recording_failures": 0,
+       "waiting": {
+        "open_starts": [],
+        "settled_seconds": 0
+       }
+      }
+     },
+     "parent_id": "4cff98040ed5498294e93a8068c14c09",
+     "requirements_revision": 1,
+     "requires_user_action": true,
+     "review": null,
+     "revision": 1,
+     "scheduled_until": null,
+     "state": "pending",
+     "status_reason": null,
+     "title": "Person action",
+     "unmet_dependencies": [],
+     "updated_at": "2026-12-25T13:01:16.568360+00:00",
+     "user_actions": [
+      "reorder",
+      "mark_done",
+      "close_node"
+     ],
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
     },
     {
      "acceptance_criteria": "Review is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
@@ -472,10 +642,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "b6bb19d637764ba18db079b78eeefebf",
+      "commitment_id": "cf72edcbe1844d33b085b24ca8dc6ffe",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-11-14T14:41:32.715113+00:00"
+        "2026-12-25T13:01:16.576786+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -484,6 +654,7 @@
        "known": 0,
        "unknown_rows": 0
       },
+      "priceable_recording_failures": 0,
       "tokens": {
        "known": 0,
        "unknown_rows": 0
@@ -494,7 +665,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "b6bb19d637764ba18db079b78eeefebf",
+     "commitment_id": "cf72edcbe1844d33b085b24ca8dc6ffe",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -526,10 +697,17 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "b6bb19d637764ba18db079b78eeefebf",
+     "id": "cf72edcbe1844d33b085b24ca8dc6ffe",
      "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-11-14T14:41:32.734367+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.963282+00:00",
+     "later": false,
+     "later_reason": null,
      "node_cost": {
       "own": {
        "execution": {
@@ -548,6 +726,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -575,6 +754,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -604,27 +784,32 @@
      "status_reason": null,
      "title": "Review",
      "unmet_dependencies": [],
-     "updated_at": "2026-11-14T14:41:32.734311+00:00",
+     "updated_at": "2026-12-25T13:01:16.963211+00:00",
      "user_actions": [
+      "reorder",
       "mark_done",
       "pause_node",
       "close_node"
      ],
-     "waiting_on": []
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
     },
     {
      "acceptance_criteria": "Delegated is proven",
      "artifacts": [],
+     "ask_open": false,
      "assignee": null,
      "attention_path": [],
      "branch_progress": null,
      "child": {
       "available": true,
-      "plan_id": "eeee2c176eb743acb5da244575bd6865",
+      "plan_id": "d2653c6dc962438d9948bd477eefc7bd",
       "progress": {
        "done": 0,
        "liveness": "idle",
        "open": 1,
+       "open_above": 1,
        "total": 1
       },
       "thread_id": "worker"
@@ -636,10 +821,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "ea3445f607204ddd8b293e6cd019b9c9",
+      "commitment_id": "90904527ac9840e7b2f597efcc3d497d",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-11-14T14:41:32.717859+00:00"
+        "2026-12-25T13:01:16.581900+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -648,6 +833,7 @@
        "known": 0,
        "unknown_rows": 0
       },
+      "priceable_recording_failures": 0,
       "tokens": {
        "known": 0,
        "unknown_rows": 0
@@ -658,7 +844,7 @@
        "status": "partial"
       }
      },
-     "commitment_id": "ea3445f607204ddd8b293e6cd019b9c9",
+     "commitment_id": "90904527ac9840e7b2f597efcc3d497d",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -676,7 +862,7 @@
        {
         "child_active": false,
         "child_thread_id": "worker",
-        "created_at": "2026-11-14T14:41:32.743537+00:00",
+        "created_at": "2026-12-25T13:01:16.987184+00:00",
         "kind": "waiting",
         "owner_id": "worker",
         "owner_kind": "thread",
@@ -697,10 +883,17 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "ea3445f607204ddd8b293e6cd019b9c9",
+     "id": "90904527ac9840e7b2f597efcc3d497d",
      "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-11-14T14:41:32.743537+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.987184+00:00",
+     "later": false,
+     "later_reason": null,
      "node_cost": {
       "own": {
        "execution": {
@@ -719,6 +912,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -746,6 +940,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -767,21 +962,24 @@
      "status_reason": "Waiting for the delegated child to take up its open steps",
      "title": "Delegated",
      "unmet_dependencies": [],
-     "updated_at": "2026-11-14T14:41:32.742932+00:00",
+     "updated_at": "2026-12-25T13:01:16.985440+00:00",
      "user_actions": [
+      "reorder",
       "mark_done",
       "pause_node",
       "close_node"
      ],
-     "waiting_on": []
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
     },
     {
-     "acceptance_criteria": "Enter your password",
+     "acceptance_criteria": "Set aside is proven",
      "artifacts": [],
-     "assignee": "user",
+     "ask_open": false,
+     "assignee": null,
      "attention_path": [],
      "branch_progress": null,
-     "browser_thread_id": "owner",
      "child": null,
      "commitment_cost": {
       "attempts": {
@@ -790,10 +988,10 @@
        "failed": 0,
        "total": 0
       },
-      "commitment_id": "4dc293c3beb847109fde43c0cc6fa07e",
+      "commitment_id": "40a2ff1ede134eb1a80851dfc3a9ea0a",
       "elapsed_seconds": {
        "open_starts": [
-        "2026-11-14T14:41:32.723248+00:00"
+        "2026-12-25T13:01:16.586798+00:00"
        ],
        "settled_seconds": 0,
        "status": "in_progress"
@@ -802,6 +1000,7 @@
        "known": 0,
        "unknown_rows": 0
       },
+      "priceable_recording_failures": 0,
       "tokens": {
        "known": 0,
        "unknown_rows": 0
@@ -812,7 +1011,171 @@
        "status": "partial"
       }
      },
-     "commitment_id": "4dc293c3beb847109fde43c0cc6fa07e",
+     "commitment_id": "40a2ff1ede134eb1a80851dfc3a9ea0a",
+     "completion": null,
+     "container": false,
+     "depth": 0,
+     "description": null,
+     "discussion_artifact_id": null,
+     "display": {
+      "label_key": "waiting",
+      "tone_key": "waiting"
+     },
+     "evidence": null,
+     "execution": {
+      "attempt_count": 0,
+      "attempts": [],
+      "causes": [],
+      "condition": "ready",
+      "conflict": {
+       "condition": "executor_selected",
+       "selected_node_id": "88d46ea7efb5434e9cc3c2edcd33044f",
+       "selected_node_state": "active",
+       "selected_node_title": "Running"
+      },
+      "friction_count": 0,
+      "primary_reason": null,
+      "revision_round": 0,
+      "selection": null
+     },
+     "executor": {
+      "label": "Plan owner",
+      "thread_id": "owner"
+     },
+     "folded": false,
+     "held_by": null,
+     "id": "40a2ff1ede134eb1a80851dfc3a9ea0a",
+     "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
+     "kind": "task",
+     "last_transition_at": "2026-12-25T13:01:16.614319+00:00",
+     "later": true,
+     "later_reason": "After launch",
+     "node_cost": {
+      "own": {
+       "execution": {
+        "open_starts": [],
+        "settled_seconds": 0,
+        "turns": {
+         "cancelled": 0,
+         "completed": 0,
+         "error": 0,
+         "running": 0,
+         "waiting_retry": 0
+        },
+        "unknown_turns": 0
+       },
+       "model_cost_usd": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "priceable_recording_failures": 0,
+       "tokens": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "usage_recording_failures": 0,
+       "waiting": {
+        "open_starts": [],
+        "settled_seconds": 0
+       }
+      },
+      "rolled": {
+       "execution": {
+        "open_starts": [],
+        "settled_seconds": 0,
+        "turns": {
+         "cancelled": 0,
+         "completed": 0,
+         "error": 0,
+         "running": 0,
+         "waiting_retry": 0
+        },
+        "unknown_turns": 0
+       },
+       "model_cost_usd": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "priceable_recording_failures": 0,
+       "tokens": {
+        "known": 0,
+        "unknown_rows": 0
+       },
+       "usage_recording_failures": 0,
+       "waiting": {
+        "open_starts": [],
+        "settled_seconds": 0
+       }
+      }
+     },
+     "parent_id": null,
+     "requirements_revision": 1,
+     "requires_user_action": false,
+     "review": null,
+     "revision": 2,
+     "scheduled_until": null,
+     "state": "pending",
+     "status_reason": "Not started",
+     "title": "Set aside",
+     "unmet_dependencies": [],
+     "updated_at": "2026-12-25T13:01:16.614229+00:00",
+     "user_actions": [
+      "reorder",
+      "mark_done",
+      "pause_node",
+      "close_node"
+     ],
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
+    },
+    {
+     "acceptance_criteria": "Enter your password",
+     "artifacts": [],
+     "ask_open": true,
+     "assignee": "user",
+     "attention_path": [
+      "4f35bd0e5b24437f96e484a174c694d2"
+     ],
+     "branch_progress": null,
+     "browser_thread_id": "owner",
+     "child": null,
+     "commitment_cost": {
+      "attempts": {
+       "correction": 0,
+       "delegated": 0,
+       "failed": 0,
+       "total": 0
+      },
+      "commitment_id": "4f35bd0e5b24437f96e484a174c694d2",
+      "elapsed_seconds": {
+       "open_starts": [
+        "2026-12-25T13:01:16.606742+00:00"
+       ],
+       "settled_seconds": 0,
+       "status": "in_progress"
+      },
+      "model_cost_usd": {
+       "known": 0,
+       "unknown_rows": 0
+      },
+      "priceable_recording_failures": 0,
+      "tokens": {
+       "known": 0,
+       "unknown_rows": 0
+      },
+      "usage_recording_failures": 0,
+      "user_effort": {
+       "known_plan_actions": 0,
+       "status": "partial"
+      }
+     },
+     "commitment_id": "4f35bd0e5b24437f96e484a174c694d2",
      "completion": null,
      "container": false,
      "depth": 0,
@@ -840,10 +1203,17 @@
      },
      "folded": false,
      "held_by": null,
-     "id": "4dc293c3beb847109fde43c0cc6fa07e",
+     "id": "4f35bd0e5b24437f96e484a174c694d2",
      "initiative": null,
+     "intent": null,
+     "intent_is_person_comment": false,
+     "intent_owner_name": null,
+     "intent_parent_title": null,
+     "intent_run_title": null,
      "kind": "task",
-     "last_transition_at": "2026-11-14T14:41:32.723362+00:00",
+     "last_transition_at": "2026-12-25T13:01:16.606889+00:00",
+     "later": false,
+     "later_reason": null,
      "node_cost": {
       "own": {
        "execution": {
@@ -862,6 +1232,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -889,6 +1260,7 @@
         "known": 0,
         "unknown_rows": 0
        },
+       "priceable_recording_failures": 0,
        "tokens": {
         "known": 0,
         "unknown_rows": 0
@@ -910,13 +1282,15 @@
      "status_reason": null,
      "title": "Enter your password",
      "unmet_dependencies": [],
-     "updated_at": "2026-11-14T14:41:32.723248+00:00",
+     "updated_at": "2026-12-25T13:01:16.606742+00:00",
      "user_actions": [
+      "reorder",
       "mark_done",
-      "pause_node",
       "close_node"
      ],
-     "waiting_on": []
+     "waiting_on": [],
+     "workflow_run": false,
+     "workflow_step": null
     }
    ],
    "oversize": null,
@@ -926,13 +1300,13 @@
     "thread_id": "owner"
    },
    "plan": {
-    "id": "ac7c816773814fd9828d1350949d5328",
+    "id": "1429ada9b4b44e289c1291f9e83c8779",
     "owner_id": "owner",
     "owner_kind": "thread",
-    "parent_plan_id": "e5b846e898cb40969241a808caa50c6c",
-    "revision": 13,
+    "parent_plan_id": "d21bd81f84a14985b5a5a7a8077c0ed5",
+    "revision": 16,
     "state": "active",
-    "updated_at": "2026-11-14T14:41:32.742932+00:00"
+    "updated_at": "2026-12-25T13:01:16.985440+00:00"
    },
    "progress": {
     "distribution": {
@@ -941,17 +1315,18 @@
      "done": 0,
      "failed": 0,
      "paused": 0,
-     "pending_ready": 1,
+     "pending_ready": 3,
      "review_human": 0,
      "review_parent_agent": 1,
      "waiting": 2
     },
     "done": 0,
     "liveness": "needs-review",
-    "open": 5,
-    "total": 5
+    "open": 7,
+    "open_above": 6,
+    "total": 7
    },
-   "root_count": 4
+   "root_count": 5
   }
  ],
  "revision_token": "fixture",

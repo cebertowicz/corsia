@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import uuid
 
 import pytest
 from auth_fixtures import OWNER_TOKEN, OWNER_USER
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-
-pytestmark = pytest.mark.integration
 
 _TOKEN = OWNER_TOKEN
 
@@ -48,7 +47,7 @@ def test_comment_thread_roundtrip(integration_client, artifact_id):
     payload = r3.json()
     threads = payload["comments"]
     assert set(payload["feedback"]) == {
-        "open_count", "document_held_count", "image_held_count", "owner_label", "undelivered_batches",
+        "open_count", "document_held_count", "image_held_count", "owner_label", "goes_to", "undelivered_batches",
     }
     assert len(threads) == 1
     assert threads[0]["body"] == "Tighten this."
@@ -182,6 +181,11 @@ def test_user_still_resolves_reopens_and_moves_agent_comment(integration_client,
     assert integration_client.patch(url, json={"resolved": False, "delivery_policy": "document-held"}).json()["comment"]["resolved"] == 0
     moved = integration_client.patch(url, json={"from_off": 2, "to_off": 6, "anchor_text": "Spec"})
     assert moved.status_code == 200 and moved.json()["comment"]["from_off"] == 2
+    refused = integration_client.patch(url, json={"from_off": 2, "to_off": 6, "anchor_text": "gone", "resolved": True})
+    assert refused.status_code == 409 and refused.json()["detail"].startswith("Nothing in this call was saved")
+    threads = integration_client.get(f"/api/artifacts/{artifact_id}/comments?token={_TOKEN}").json()["comments"]
+    kept = next(thread for thread in threads if thread["id"] == cid)
+    assert (kept["anchor_text"], kept["resolved"]) == ("Spec", 0)
 
 
 def test_user_reopen_records_feedback_but_resolve_ack_and_edit_stay_silent(
@@ -240,6 +244,8 @@ def test_cross_artifact_client_id_returns_409(integration_client, artifact_id, s
     assert r2.status_code == 409, (
         f"Expected 409 for cross-artifact id replay, got {r2.status_code}: {r2.text}"
     )
+    # A draft sent again on its own reads this kind to go once more under a new id.
+    assert r2.json()["kind"] == "client_id_clash"
     body_text = r2.text
     assert artifact_id not in body_text, "Response must not leak artifact A's id"
     assert "Comment on artifact A" not in body_text, "Response must not leak artifact A's body"
@@ -318,7 +324,70 @@ def test_list_reanchors_external_file_changes_and_orphans(integration_client, ar
     ).json()["comments"]
     row = next(comment for comment in orphaned if comment["id"] == created["id"])
     assert row["orphaned"] is True
+    assert row["anchor_text"] == quote
     assert (row["from_off"], row["to_off"]) == (shifted, shifted + len(quote))
+
+
+@pytest.mark.parametrize("new_text", ["# Spec\n\n", "# Spec\n\nA separate section.\n"])
+def test_external_deletion_keeps_comment_gone_with_quote_and_body(integration_client, artifact_id, doc_file, new_text):
+    quote = "router decides"
+    original = doc_file.read_text()
+    start = original.index(quote)
+    created = integration_client.post(
+        f"/api/artifacts/{artifact_id}/comments", params={"token": _TOKEN},
+        json={"delivery_policy": "immediate", "body": "Keep this.", "anchor_text": quote,
+              "from_off": start, "to_off": start + len(quote)},
+    ).json()["comment"]
+    doc_file.write_text(new_text)
+    rows = integration_client.get(
+        f"/api/artifacts/{artifact_id}/comments", params={"token": _TOKEN},
+    ).json()["comments"]
+    row = next(comment for comment in rows if comment["id"] == created["id"])
+    assert row["orphaned"] is True
+    assert (row["anchor_text"], row["body"]) == (quote, "Keep this.")
+
+
+def test_large_closed_document_reanchors_on_list(integration_client, artifact_id, doc_file):
+    quote = 'target marker'
+    content = ''.join(f'line {i:05d} ' + 'x' * 29 + '\n' for i in range(5000)) + quote + '\n'
+    doc_file.write_text(content)
+    start = content.index(quote)
+    response = integration_client.post(
+        f'/api/artifacts/{artifact_id}/comments', params={'token': _TOKEN},
+        json={'delivery_policy': 'immediate', 'body': 'Keep this.', 'anchor_text': quote,
+              'from_off': start, 'to_off': start + len(quote)},
+    )
+    assert response.status_code == 200
+    doc_file.write_text('new heading\n' + content)
+    started = time.perf_counter()
+    listed = integration_client.get(f'/api/artifacts/{artifact_id}/comments', params={'token': _TOKEN})
+    elapsed = time.perf_counter() - started
+    assert listed.status_code == 200
+    comment = listed.json()['comments'][0]
+    assert not comment['orphaned']
+    assert comment['from_off'] == start + len('new heading\n')
+    assert comment['anchor_text'] == quote
+    print(f'closed-list bytes={len(content.encode())} elapsed={elapsed:.3f}s')
+
+
+def test_external_edit_that_dev_cannot_place_keeps_suggestion_quote(integration_client, artifact_id, doc_file):
+    quote = "router decides"
+    original = doc_file.read_text()
+    start = original.index(quote)
+    response = integration_client.post(
+        f"/api/artifacts/{artifact_id}/comments", params={"token": _TOKEN},
+        json={"delivery_policy": "immediate", "body": "Consider this.", "anchor_text": quote,
+              "replacement": "router selects", "from_off": start, "to_off": start + len(quote)},
+    )
+    assert response.status_code == 200, response.text
+    created = response.json()["comment"]
+    doc_file.write_text(original.replace(quote, "route chooses"))
+    rows = integration_client.get(
+        f"/api/artifacts/{artifact_id}/comments", params={"token": _TOKEN},
+    ).json()["comments"]
+    row = next(comment for comment in rows if comment["id"] == created["id"])
+    assert row["orphaned"] is True
+    assert row["anchor_text"] == quote
 
 
 def test_comment_create_can_join_outer_transaction(artifact_id):

@@ -69,10 +69,11 @@ async def test_cc_idle_resume_selects_current_input(main_db, invalidate):
     from infra.conductor import set_scope_coordinator
     from infra.input_render import prepare_claimed_batch
     from subagents import cc_runtime
+    from subagents import cc_runtime_state
 
     provider_id = "provider-session-1"
     working_dir = _register_live_provider(main_db, provider_id)
-    live = cc_runtime._Live(
+    live = cc_runtime_state._Live(
         session=SimpleNamespace(
             working_dir=working_dir, thread_id=provider_id,
             resume_session_id=provider_id, reconstructed_transcript_path=None,

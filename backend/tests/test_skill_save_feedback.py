@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 _VALID = "---\nname: demo\ndescription: Use when testing saves.\n---\n# Demo\n\nBody text.\n"
 _INVALID = "---\nname: demo\ndescription: Use when testing: invalid YAML.\n---\n# Demo\n"
@@ -44,7 +44,7 @@ def skill_save_scope(isolated_db, tmp_path, monkeypatch):
     from infra.database import get_db
 
     db = get_db()
-    thread_id = make_session(db, title="Skill saver", prefix="skill-save")
+    thread_id = make_thread(db, title="Skill saver", prefix="skill-save")
     db.close()
     skill = workspace / ".threads" / thread_id / "skills" / "demo" / "SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -146,7 +146,6 @@ def test_placement_refusal_records_validation_errors(tmp_path, monkeypatch):
     captured: list[tuple[str, str, str | None]] = []
     monkeypatch.setattr(config, "WORKSPACE", tmp_path)
     monkeypatch.setattr(guidance_git, "workspace_repository", lambda *_args, **_kwargs: (tmp_path, None))
-    monkeypatch.setattr(guidance_git, "find_commit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         guidance_git,
         "save_with_history",
@@ -206,7 +205,7 @@ def test_broken_resolved_thread_skill_is_noticed_then_disappears_when_fixed(isol
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     db = get_db()
-    thread_id = make_session(db, title="Skill delivery", prefix="skill-delivery")
+    thread_id = make_thread(db, title="Skill delivery", prefix="skill-delivery")
     db.close()
     skill = workspace / ".threads" / thread_id / "skills" / "broken" / "SKILL.md"
     skill.parent.mkdir(parents=True)

@@ -7,6 +7,7 @@ import logging
 import uuid
 
 from infra.db_async import run_in_db
+from infra.shutdown_claims import cut_off
 from infra.turn_errors import insert_turn_error
 from infra.queries import insert_message
 from llm.error_cause import cause_fields
@@ -109,6 +110,23 @@ def _record_shutdown_marker(child_id: str, turn_id: str | None) -> str | None:
         return None
 
 
+async def end_open_tool_calls() -> None:
+    """Retire each live with a tool call open, unless a Stop has it; ``shutdown_all`` retires the rest.
+
+    The process ends with its call: left running, the CLI answers from the failure and completes the Turn.
+    """
+    lives = [(child_id, live) for child_id in _LIVE.ids() if (live := _LIVE.get(child_id)) is not None
+             and live.admitted_tool_tasks and not live.checkpoint_wait_scope.stop_requested]
+    for _child_id, live in lives:
+        if live.corsia_turn is not None:
+            cut_off(live.corsia_turn.turn_id)
+    results = await asyncio.gather(
+        *(shutdown_one_live(child_id, live) for child_id, live in lives), return_exceptions=True)
+    for (child_id, _live), result in zip(lives, results, strict=True):
+        if isinstance(result, BaseException):
+            log.error("cc_runtime: %s kept its open tool calls at shutdown", child_id, exc_info=result)
+
+
 async def shutdown_one_live(child_id: str, live: _Live) -> None:
     """Quiesce and finalize one exact Claude Code live or retain its guard."""
     identity = live.corsia_turn
@@ -128,6 +146,11 @@ async def shutdown_one_live(child_id: str, live: _Live) -> None:
         raise cancellation
     if not terminated or not quiesced:
         log.error("cc_runtime: shutdown retained %s without quiescence proof", child_id)
+        return
+    if live.corsia_turn != identity:
+        # A feed bound this Turn after the session began closing, so its frame is refused unwritten.
+        # Only that feed can say so: the Turn is its to end, and just the handle is retired here.
+        finalize(child_id, _default_broadcast, expected_live=live, emit_closed=False)
         return
     was_active = live.turn_active
     replaying_natural_exit = live.pending_process_exit is not None

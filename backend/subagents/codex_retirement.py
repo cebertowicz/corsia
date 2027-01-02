@@ -35,7 +35,7 @@ async def retire_if_current(
                 )
             if not keep_resume_handle:
                 # No process to refuse, only the durable provider thread to drop.
-                await codex_runtime._retire_locked(thread_id, db=db, broadcast=broadcast)
+                await codex_runtime._retire_locked(thread_id, held_lock=lock, db=db, broadcast=broadcast)
             return True
         if expected_owner is None or current_owner != expected_owner:
             log.warning(
@@ -45,6 +45,7 @@ async def retire_if_current(
             return False
         retired = await codex_runtime._retire_locked(
             thread_id,
+            held_lock=lock,
             db=db,
             broadcast=broadcast,
         )

@@ -15,7 +15,7 @@ from infra.database import get_db, write_transaction
 from infra.github_pr_identity import GITHUB_INTEGRATION, PR_TYPE
 from infra.platform_paths import WorkspaceSelection
 from registry import models, node_retirement, retirement_predicate
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 _WS = "workspace://ws-1"
 
@@ -60,7 +60,7 @@ def _row(db, thread_id: str, artifact_id: str) -> sqlite3.Row:
 def test_a_user_comment_shows_a_shared_document_its_ownership_change_settled(db):
     from doceditor import feedback_comments
 
-    thread_id = make_session(db, prefix="owner")
+    thread_id = make_thread(db, prefix="owner")
     shared = _document(db, thread_id, "projects/alpha/shared/documents/REFERENCE.md")
     node_retirement.retire_ownership_row(
         db, artifact_id=shared["id"], thread_id=thread_id, trigger="test",

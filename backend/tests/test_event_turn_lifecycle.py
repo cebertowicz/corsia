@@ -154,27 +154,6 @@ async def test_automatic_input_delivers_without_obsolete_write_receipt(
     assert thread_id not in state._active_turn_tasks
 
 
-def test_record_browser_turn_activity_uses_thread_state():
-    from infra import state
-    from ws.turn_helpers import record_browser_turn_activity
-
-    thread_id = "browser-activity-thread"
-    activity_key = f"web:owner-1:{thread_id}"
-    record_browser_turn_activity(thread_id, "owner-1", "omlx@srv/model")
-
-    try:
-        model_state = state._active_thread_models[thread_id]
-        assert model_state == {
-            "model_id": "omlx@srv/model",
-            "last_active": state._browser_thread_last_activity[activity_key],
-            "ws_connected": True,
-        }
-    finally:
-        state._active_thread_models.pop(thread_id, None)
-        state._browser_thread_last_activity.pop(activity_key, None)
-
-
-
 @pytest.mark.asyncio
 async def test_event_success_uses_d3_lifecycle_once(
     isolated_db,
@@ -247,8 +226,6 @@ async def test_event_success_uses_d3_lifecycle_once(
         assert result.turn_task is not None
         cancelled = await result.turn_task
     finally:
-        state._active_thread_models.pop(thread_id, None)
-        state._browser_thread_last_activity.pop(f"web:owner-1:{thread_id}", None)
         if seen_identity:
             turn_buffers.clear(thread_id, seen_identity[0])
 
@@ -275,8 +252,6 @@ async def test_event_success_uses_d3_lifecycle_once(
     assert provider_call["user_content"] == provider_input
     assert provider_call["media"] is None
     assert provider_call["reasoning_effort"] is None
-    assert thread_id not in state._active_thread_models
-    assert f"web:owner-1:{thread_id}" not in state._browser_thread_last_activity
     assert seen_identity
     assert all(identity == seen_identity[0] for identity in seen_identity)
     assert turn_buffers.snapshot(thread_id, seen_identity[0]) is None
@@ -284,7 +259,7 @@ async def test_event_success_uses_d3_lifecycle_once(
         "turn_activity",
         "step_text",
         "turn_complete",
-        "session_updated",
+        "thread_updated",
     ]
     # The native all-ingress admission frame names the running Turn's visible
     # root (the thread itself for a chat row): the same lineage contract the
@@ -581,6 +556,7 @@ async def test_preadmitted_setup_cancellation_terminalizes_and_admits_successor(
 ):
     from infra import send_dispatch
     from infra.send_service import send_thread_input
+    from infra.send_types import StoppedBeforeWrite
 
     thread_id = "event-setup-cancelled"
     thread_row = _seed_event_thread_row(thread_id)
@@ -619,7 +595,7 @@ async def test_preadmitted_setup_cancellation_terminalizes_and_admits_successor(
     await asyncio.wait_for(setup_started.wait(), timeout=2)
     assert len(turn_tasks) == 1
     turn_tasks[0].cancel()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(StoppedBeforeWrite):  # the Turn's task was cancelled, not its sender's
         await send_task
     assert _turn_status(thread_id) == "cancelled"
 
@@ -644,6 +620,7 @@ async def test_preadmitted_bind_cancellation_releases_runtime(
     from core import turn_core
     from infra import send_dispatch, state
     from infra.send_service import send_thread_input
+    from infra.send_types import StoppedBeforeWrite
 
     thread_id = "event-bind-cancelled"
     thread_row = _seed_event_thread_row(thread_id)
@@ -681,7 +658,7 @@ async def test_preadmitted_bind_cancellation_releases_runtime(
 
     await asyncio.wait_for(bound.wait(), timeout=2)
     turn_tasks[0].cancel()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(StoppedBeforeWrite):
         await send_task
     assert thread_id not in state._active_turns
     assert thread_id not in state._active_turn_tasks

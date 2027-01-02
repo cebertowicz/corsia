@@ -20,7 +20,7 @@ beforeEach(() => {
 	threads.set([]);
 });
 
-describe('session_updated model truth', () => {
+describe('thread_updated model truth', () => {
 	it('ignores an older model event that arrives after newer server truth', () => {
 		threads.set([{
 			id: 'thread-visible',
@@ -31,13 +31,13 @@ describe('session_updated model truth', () => {
 		activeModelId.set('model-before');
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-visible',
 			model: 'model-newest',
 			updated_at: '2026-07-17T10:00:02.000000',
 		}, resetHeartbeat);
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-visible',
 			model: 'model-stale',
 			updated_at: '2026-07-17T10:00:01.000000',
@@ -55,7 +55,7 @@ describe('session_updated model truth', () => {
 		activeModelId.set('model-before');
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-hidden',
 			model: 'model-after',
 			updated_at: '2026-07-17T10:00:01.000000',
@@ -73,7 +73,7 @@ describe('session_updated model truth', () => {
 		}]));
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-loaded',
 			model: 'model-from-stale-event',
 			updated_at: '2026-07-17T10:00:01.000000',
@@ -84,7 +84,7 @@ describe('session_updated model truth', () => {
 
 	it('keeps a newer model event when an older server-list request resolves late', () => {
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-loaded-late',
 			model: 'model-from-newer-event',
 			updated_at: '2026-07-17T10:00:02.000000',
@@ -121,7 +121,7 @@ describe('session_updated model truth', () => {
 		setContextUsage('thread-visible', { total_used: 90 } as never);
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-visible',
 			model: 'model-after',
 			updated_at: '2026-07-17T10:00:01.000000',
@@ -136,7 +136,7 @@ describe('session_updated model truth', () => {
 		setContextUsage('thread-visible', { total_used: 90 } as never);
 
 		handleMessage({
-			type: 'session_updated',
+			type: 'thread_updated',
 			thread_id: 'thread-visible',
 			model: 'model-current',
 			updated_at: '2026-07-17T10:00:01.000000',

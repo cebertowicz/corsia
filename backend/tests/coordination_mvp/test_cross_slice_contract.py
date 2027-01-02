@@ -24,8 +24,8 @@ def test_x1_gmail_first_touch_rule_bind_register(isolated_db):
     from events.envelope import normalize
     from events.resolve import resolve_targets
     from connections import binder
-    from tests.event_routing_helpers import mk_session
-    dest, repair = mk_session("proj-a"), mk_session("conductor")
+    from tests.event_routing_helpers import mk_thread
+    dest, repair = mk_thread("proj-a"), mk_thread("conductor")
     binder.create_rule(connector="gmail", fact="from", value="user_1@example.com",
                        destination_thread_id=dest)
     env = normalize("gmail", F.scenario("gmail_first_touch").raw_payload)
@@ -39,8 +39,8 @@ def test_x2_gmail_repeat_resolves_by_ownership(isolated_db):
     from events.envelope import normalize
     from events.resolve import resolve_targets
     from registry import artifact_record as AR
-    from tests.event_routing_helpers import mk_session
-    owner = mk_session("owner")
+    from tests.event_routing_helpers import mk_thread
+    owner = mk_thread("owner")
     AR.register_or_resolve(
         {"integration": "gmail", "type": "email-thread", "external_id": "thr-1"},
         owner_intent=owner)
@@ -55,8 +55,8 @@ def test_x3_github_check_resolves_via_artifact(isolated_db):
     from events.envelope import normalize
     from events.resolve import resolve_targets
     from registry import artifact_record as AR
-    from tests.event_routing_helpers import mk_session
-    owner = mk_session("worker")
+    from tests.event_routing_helpers import mk_thread
+    owner = mk_thread("worker")
     AR.register_or_resolve(
         {"integration": "github", "type": "pull-request", "external_id": "o/r#7"},
         owner_intent=owner)
@@ -70,8 +70,8 @@ def test_x4_document_comment_resolves_via_artifact(isolated_db):
     from events.envelope import normalize
     from events.resolve import resolve_targets
     from registry import artifact_record as AR
-    from tests.event_routing_helpers import mk_session
-    owner = mk_session("doc-owner")
+    from tests.event_routing_helpers import mk_thread
+    owner = mk_thread("doc-owner")
     AR.register_or_resolve(
         {"integration": "local", "type": "document", "external_id": "doc-9"},
         owner_intent=owner)
@@ -84,8 +84,8 @@ def test_x5_equal_precedence_conflict_raises_repair(isolated_db):
     from events.envelope import normalize
     from events.resolve import resolve_targets
     from connections import binder
-    from tests.event_routing_helpers import mk_session
-    a, b, repair = mk_session("a"), mk_session("b"), mk_session("conductor")
+    from tests.event_routing_helpers import mk_thread
+    a, b, repair = mk_thread("a"), mk_thread("b"), mk_thread("conductor")
     binder.create_rule(connector="gmail", fact="from", value="boss@example.com",
                        destination_thread_id=a, precedence=50)
     binder.create_rule(connector="gmail", fact="label", value="labelB",
@@ -107,11 +107,11 @@ def test_x7_closeout_fans_out_without_archiving(isolated_db):
     from registry import attention
     from registry import artifact_record as AR
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     scn = F.scenario("raised_artifact_closeout")
     aid = scn.raw_payload["artifact_id"]
     owner, parent, conductor = scn.raw_payload["subscribed_levels"]
-    mk_session(owner); mk_session(parent); mk_session(conductor)
+    mk_thread(owner); mk_thread(parent); mk_thread(conductor)
     identity = {"integration": "local", "type": "user-raise", "external_id": aid}
     models.register_artifact(integration="local", type="user-raise",
                              external_id=aid, parent_thread_id=owner)
@@ -129,10 +129,10 @@ def test_x7_closeout_fans_out_without_archiving(isolated_db):
 def test_x8_review_profile_fresh_blocks_approve(isolated_db):
     from parent_review.profiles import run_review_profile
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     scn = F.scenario("review_profile_fresh_run")
     aid = scn.raw_payload["artifact_id"]
-    owner = mk_session("owner")
+    owner = mk_thread("owner")
     models.register_artifact(integration="local", type="user-raise",
                              external_id=aid, parent_thread_id=owner)
     # Low-confidence ask missing evidence/confidence -> blocking profile failure.
@@ -148,10 +148,10 @@ def test_x8_review_profile_fresh_blocks_approve(isolated_db):
 def test_x9_deadline_defer_expiry_routes_once(isolated_db):
     from automation.watches import arm_watch, expire_watch
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     scn = F.scenario("defer_until_deadline_expiry")
     aid = scn.raw_payload["artifact_id"]
-    owner = mk_session("owner")
+    owner = mk_thread("owner")
     models.register_artifact(integration="local", type="user-raise",
                              external_id=aid, parent_thread_id=owner)
     watch = arm_watch(aid, scn.raw_payload["condition"])

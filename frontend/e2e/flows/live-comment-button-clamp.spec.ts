@@ -3,6 +3,7 @@ import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import { createComment, openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { routeDocumentSaves } from '../support/docSaveCue';
+import { enterDocumentEdit } from '../support/documentReading';
 import type { Page } from '@playwright/test';
 
 /** Whether the Comment button's box overlaps any rectangle the selected text is drawn in. */
@@ -21,14 +22,18 @@ for (const width of [1440, 393]) {
 		await page.setViewportSize({ width, height: width > 500 ? 960 : 852 });
 		const stamp = `clamp-${Date.now().toString(36)}`;
 		const words = Array.from({ length: 60 }, (_, index) => `word${index}`).join(' ');
-		const body = `# Clamp ${stamp}\n\n${words}\n`;
+		// Fixed and short: a heading that wraps at 393 px would have only one of its two lines selected below (#3023).
+		const title = 'Clamp heading';
+		const body = `# ${title}\n\n${words}\n`;
 		const seeded = await seedLiveDocument(request, stamp, body);
 		// An existing comment opens the comments pane beside the document.
 		await createComment(request, seeded, 'word50', `Existing ${stamp}`);
-		await openLiveDocument(page, seeded, `# Clamp ${stamp}`);
+		await openLiveDocument(page, seeded, `# ${title}`);
 		const commentsPill = page.getByRole('button', { name: /^1 comment\b/ });
 		// The pill mounts after the comment thread loads; start the held save only once it is there, or the cue can end first.
 		await expect(commentsPill).toBeVisible();
+		// This journey types and saves; a touch project opens the document in Reading, so choose Edit first (a no-op with a mouse).
+		await enterDocumentEdit(page);
 		const editor = page.locator('.cm-content');
 		await editor.click();
 		await page.keyboard.press('End');
@@ -55,15 +60,35 @@ for (const width of [1440, 393]) {
 		// The button follows the selection's end; wait for the visual line to be fully selected.
 		await expect.poll(() => page.evaluate(() => document.getSelection()?.toString().length ?? 0)).toBeGreaterThan(30);
 		const column = (await page.locator('.doc-main').boundingBox())!;
-		await expect.poll(async () => (await button.boundingBox())!.x, { message: 'the button follows the end of the selected line' }).toBeGreaterThan(column.x + column.width * 0.5);
-		const box = (await button.boundingBox())!;
-		expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x);
-		expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width);
+		// #3261: a mouse keeps the floating button beside the selection; a touch screen offers
+		// Comment only in a bar fixed at the bottom of the visible screen.
+		const touch = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+		let box = (await button.boundingBox())!;
+		if (touch) {
+			const bar = page.locator('.touch-comment-bar.offered');
+			await expect(bar).toBeVisible();
+			await expect(page.locator('.sel-comment')).toHaveCount(1);
+			await expect.poll(async () => { const drawn = (await button.boundingBox())!; return drawn.height >= 44 && drawn.width >= 44; }, { message: 'the button is a 44 px target' }).toBe(true);
+			// The bar's button settles after the bar appears; read its box after those waits, not before them.
+			box = (await button.boundingBox())!;
+			const geometry = await bar.evaluate((element) => {
+				const rect = element.getBoundingClientRect(), viewport = window.visualViewport!;
+				return { bottom: rect.bottom, visibleBottom: viewport.offsetTop + viewport.height };
+			});
+			expect(Math.abs(geometry.bottom - geometry.visibleBottom), 'the bar sits at the bottom of the visible screen').toBeLessThanOrEqual(1);
+			expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x);
+			expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width);
+		} else {
+			await expect.poll(async () => (await button.boundingBox())!.x, { message: 'the button follows the end of the selected line' }).toBeGreaterThan(column.x + column.width * 0.5);
+			box = (await button.boundingBox())!;
+			expect(box.x, 'button starts inside the column').toBeGreaterThanOrEqual(column.x);
+			expect(box.x + box.width, 'button ends inside the column').toBeLessThanOrEqual(column.x + column.width);
+		}
 		const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.sel-comment') !== null, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
 		expect(hit, 'the button is the element under its own centre').toBe(true);
 		expect(await coversSelection(page), 'the button covers none of the selected text').toBe(false);
 		// A heading's larger line is selected whole: the button still sits clear of it.
-		const heading = page.locator('.cm-line').filter({ hasText: `Clamp ${stamp}` });
+		const heading = page.locator('.cm-line').filter({ hasText: title });
 		await heading.click();
 		await page.keyboard.press('Home');
 		await page.keyboard.press('Shift+End');

@@ -12,8 +12,9 @@ import logging
 
 import plans.node_states as node_states
 import plans.notifications as notifications
-import plans.plan_wake as plan_wake
 import plans.plan_write as plan_write
+import plans.review_settle as review_settle
+import plans.review_settle_script as review_settle_script
 import plans.service as service
 from plans.delegation_epoch import attached_since, open_leaves, open_row_sql, return_rows
 from plans.harvest_review_event import HARVEST_EVENT, latest_review_event_sql
@@ -186,7 +187,7 @@ def waiting_on_answer(connection, plan_id: str) -> bool:
     Not the worker's to move, and not finished either, so it holds the return
     (matrix G10, G22): the parent judges the work once the answer has landed.
     """
-    from plans import delegation_needs, service
+    from plans import delegation_needs
 
     if delegation_needs.open_for(service._plan_row(connection, plan_id), db=connection):
         return True
@@ -195,7 +196,7 @@ def waiting_on_answer(connection, plan_id: str) -> bool:
            WHERE w.plan_id=? AND w.archived_at IS NULL AND w.assignee='user'
              AND w.state IN ('pending','active','review_requested')
              AND {open_row_sql(connection, 'w')}
-             AND NOT {node_states.has_child_in_work_sql('w')}
+             AND NOT {node_states.parent_sql('w')}
            LIMIT 1""",
         (plan_id,),
     ).fetchone() is not None
@@ -291,13 +292,14 @@ def record_round_return(
 
 
 def _harvest(node, attachment, payload, child_event, db, reply: str = "") -> bool:
-    """Harvest one return as a unit: event, review transition, slot and wake.
+    """Harvest one return as a unit: event, review transition, slot, a reviewer's verdict settle or settle-script start, and wake.
 
     The result-bearing wake is the one way the parent learns the return, so
     a return the parent cannot take now (no model, or nothing left to act on)
     is not harvested at all: the savepoint is rolled back and the node is
     left, whole, for a later sweep. Nothing records an epoch as completed
-    without the wake that reports it.
+    without the wake that reports it - or, for a step whose settle is a script,
+    without the run whose report will.
     """
     db.execute("SAVEPOINT harvest_one")
     service._event(
@@ -315,10 +317,9 @@ def _harvest(node, attachment, payload, child_event, db, reply: str = "") -> boo
         verification_result=None, verified_by=None,
     )
     _hand_on_parent_slot(node, db)
-    accepted = plan_wake.notify_returned(
-        db, node_id=node["id"], child_plan_id=payload["child_plan_id"],
-        worker_thread_id=payload["spawned_thread_id"], reply=reply,
-    )
+    accepted = review_settle.settle_at_harvest(db, node, payload["spawned_thread_id"])
+    if accepted == review_settle.NOT_SETTLED:
+        accepted = review_settle_script.start_or_tell_author(db, node, payload, reply)
     if accepted is None:
         db.execute("ROLLBACK TO harvest_one")
     db.execute("RELEASE harvest_one")
@@ -342,13 +343,14 @@ def harvest_ready_children(
     drives: list[str],
     changed_plan_ids: list[str],
     worker_thread_id: str | None = None,
+    plan_ids: list[str] | None = None,
 ) -> list[str]:
     """Move freshly terminal child epochs and collect their post-commit effects.
 
-    The periodic recovery sweep omits ``worker_thread_id`` and considers every
-    live attachment. The hot Turn-end path supplies the worker that just ended,
-    so its indexed direct attachment is the only candidate. Both routes use the
-    same readiness and harvest implementation.
+    The periodic recovery sweep names nothing and considers every live attachment.
+    The hot Turn-end path supplies the worker that just ended, so its indexed direct
+    attachment is the only candidate. A resume supplies the plans it brought back
+    (``plan_ids``). Every route uses the same readiness and harvest implementation.
 
     This function only writes and collects. Its caller owns the outer commit,
     then delivers ``changed_plan_ids`` and starts ``drives`` after that commit.
@@ -360,7 +362,7 @@ def harvest_ready_children(
     """
     reader, _ = claim_connection(db, "plan_service")
     ready = []
-    for node in _harvest_candidates(reader, worker_thread_id):
+    for node in _harvest_candidates(reader, worker_thread_id, plan_ids=plan_ids):
         try:
             is_ready = _ready_return(node, reader) is not None
         except Exception:

@@ -44,4 +44,7 @@ def snapshot_or_failure(
             thread_id,
             error,
         )
-        return FailedInputBatch(thread_id, message_ids, visible_error)
+        from infra.failed_child_admission import record_failed_child
+
+        notice = record_failed_child(connection, thread_id, visible_error, message_ids=message_ids)
+        return FailedInputBatch(thread_id, message_ids, visible_error, notice)

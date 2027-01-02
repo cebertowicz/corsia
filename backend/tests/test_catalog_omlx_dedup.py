@@ -54,8 +54,8 @@ def test_aliased_models_become_one_row_keyed_on_canonical(monkeypatch, fresh_db)
     conn.close()
     assert len(rows) == 2
     pmids = [r["provider_model_id"] for r in rows]
-    assert "Model-ABC-MLX-8bit" in pmids
-    assert "Model-XYZ-MLX-8bit" in pmids
+    assert "srv-test/Model-ABC-MLX-8bit" in pmids
+    assert "srv-test/Model-XYZ-MLX-8bit" in pmids
     assert "MODEL ABC ALIAS" not in pmids
     assert "MODEL XYZ ALIAS" not in pmids
 
@@ -101,7 +101,7 @@ def test_alias_promoted_to_display_name(monkeypatch, fresh_db):
         "SELECT provider_model_id, display_name FROM models WHERE provider = 'omlx'"
     ).fetchone()
     conn.close()
-    assert row["provider_model_id"] == "Model-ABC-MLX-8bit"
+    assert row["provider_model_id"] == "srv-test/Model-ABC-MLX-8bit"
     assert row["display_name"] == "MODEL ABC ALIAS"
 
 
@@ -129,7 +129,7 @@ def test_canonical_id_unchanged_when_alias_unset(monkeypatch, fresh_db):
         "SELECT provider_model_id, display_name FROM models WHERE provider = 'omlx'"
     ).fetchone()
     conn.close()
-    assert row["provider_model_id"] == "Model-XYZ-MLX-8bit"
+    assert row["provider_model_id"] == "srv-test/Model-XYZ-MLX-8bit"
     assert row["display_name"] == "Model-XYZ-MLX-8bit"
 
 
@@ -183,7 +183,7 @@ def test_stale_alias_rows_are_hard_deleted(monkeypatch, fresh_db):
     ).fetchall()
     conn.close()
     pmids = [r["provider_model_id"] for r in rows]
-    assert pmids == ["Model-ABC-MLX-8bit"]
+    assert pmids == ["srv-test/Model-ABC-MLX-8bit"]
 
 
 def test_non_discovered_stale_rows_soft_marked_not_deleted(monkeypatch, fresh_db):
@@ -312,8 +312,7 @@ def test_stale_context_window_reconciled_from_v1_models(monkeypatch, fresh_db):
     conn = sqlite3.connect(str(fresh_db))
     conn.row_factory = sqlite3.Row
     row = conn.execute(
-        "SELECT context_window FROM models "
-        "WHERE provider_model_id = 'Model-27B-oQ8-mtp'"
+        "SELECT context_window FROM models WHERE id = 'vmlx-stale'"
     ).fetchone()
     conn.close()
     assert row["context_window"] == 262144
@@ -355,8 +354,7 @@ def test_v1_models_runtime_window_resolves_by_alias(monkeypatch, fresh_db):
     conn = sqlite3.connect(str(fresh_db))
     conn.row_factory = sqlite3.Row
     row = conn.execute(
-        "SELECT context_window FROM models "
-        "WHERE provider_model_id = 'Model-27B-oQ8-mtp'"
+        "SELECT context_window FROM models WHERE id = 'vmlx-alias-win'"
     ).fetchone()
     conn.close()
     assert row["context_window"] == 262144
@@ -409,8 +407,7 @@ def test_config_base_does_not_shadow_runtime_window(monkeypatch, fresh_db):
     conn = sqlite3.connect(str(fresh_db))
     conn.row_factory = sqlite3.Row
     row = conn.execute(
-        "SELECT context_window FROM models "
-        "WHERE provider_model_id = 'Model-27B-oQ8-mtp'"
+        "SELECT context_window FROM models WHERE id = 'vmlx-shadow'"
     ).fetchone()
     conn.close()
     assert row["context_window"] == 262144

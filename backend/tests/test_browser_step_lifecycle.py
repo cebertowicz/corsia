@@ -1,4 +1,5 @@
 """The decided transition table and complete session/answer journeys with real plan writes."""
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -6,6 +7,7 @@ import pytest
 
 from host_access import browser_cdp, browser_control, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
+from host_access.browser_field_values import hide_field_values
 from host_access.browser_session_state import BrowserRuntime, BrowserSessionError, BrowserSessionRecord
 from host_access.browser_sessions import BrowserSessionOwner
 from host_access.browser_steps import PasswordStep, PersonStep
@@ -15,7 +17,7 @@ from tests.plan_close_next_helpers import HUMAN, close_params, plan_update, row
 
 def _probe(visit="visit-one", visible=False, target=PAGE):
     return PasswordProbe(visit, "accounts.example.test", frozenset({42}) if visible else frozenset(), target,
-                         present_nodes=frozenset({42}) if visible else frozenset())
+                         present_nodes=frozenset({42}) if visible else frozenset(), shown_nodes=frozenset({42}) if visible else frozenset())
 
 
 def _person():
@@ -36,9 +38,9 @@ def _event(name="probe", visible=False, **kwargs):
 
 @pytest.mark.parametrize("state,event,expected", [
     (_state(_person()), lifecycle.Event("session_ended", session="session-one"),
-     {"rules": ("R1",), "end": "unsettled", "clear_answers": True}),
+     {"rules": ("R1",), "end": "interrupted", "clear_answers": True}),
     (_state(_person()), lifecycle.Event("probe", _probe("visit-two"), session="session-two"),
-     {"rules": ("R2",), "end": "unsettled", "clear_answers": True}),
+     {"rules": ("R2",), "end": "interrupted", "clear_answers": True}),
     (_state(_person(), row_state="accepted"), _event(),
      {"rules": ("R3",), "end": "done", "answer": lifecycle.Answer(1), "forget_done": "visit-one"}),
     (_state(_person(), row_state="closed"), _event(),
@@ -69,13 +71,30 @@ def _event(name="probe", visible=False, **kwargs):
      {"rules": (), "forget_done": None}),
     (_state(_password(), row_state="accepted"), _event(),
      {"rules": ("R3",), "end": "done", "forget_done": "visit-one", "answer": lifecycle.Answer(1, finished=True)}),
-    # A password step that ends on its own visit leaves the visit restricted; one whose visit changed doesn't.
+    # However a password step ends, the visit it was on stays restricted.
     (_state(_password(), row_state="closed"), _event(),
      {"rules": ("R4",), "end": "declined", "answer": lifecycle.Answer(1, True, finished=True)}),
     (_state(_password()), lifecycle.Event("probe", _probe("visit-two"), session="session-one"),
-     {"rules": ("R5",), "end": "settle", "answer": lifecycle.Answer(1)}),
+     {"rules": ("R5",), "end": "settle", "answer": lifecycle.Answer(1, finished=True)}),
+    (_state(), _event("list_tabs", visible=True),
+     {"rules": ("R9",), "open_kind": None, "refusal": "password_no_step", "forget_done": None}),
+    (_state(_password()), _event("list_tabs", visible=True), {"rules": ("R7",), "refusal": "password"}),
+    # After a decline, only the agent's own open of a different address leaves; it opens and ends nothing.
+    (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("navigate", visible=True),
+     {"rules": ("R8",), "refusal": None, "end": None, "open_kind": None, "answer": None}),
+    (_state(answers={("password", "visit-one"): lifecycle.Answer(1, True, finished=True)}), _event("list_tabs", visible=True),
+     {"rules": ("R8",), "refusal": "password_declined"}),
+    # An approved saved login the agent may fill here: a tab list names the fill, and still opens nothing.
+    (_state(), _event("list_tabs", visible=True, ready_login=("https://accounts.example.test", "alex")),
+     {"rules": ("R9",), "open_kind": None, "refusal": "password_saved_login",
+      "ready_login": ("https://accounts.example.test", "alex")}),
+    (_state(_password()), _event("list_tabs", visible=True, ready_login=("https://accounts.example.test", "alex")),
+     {"rules": ("R7",), "refusal": "password", "ready_login": None}),
 ], ids=[f"R{i}" for i in range(1, 15)] + ["R14-declare-opens-person", "R14-declare-declined", "no-result-keeps-done",
-                                          "forget-on-done-path", "R4-password-finishes-visit", "R5-password-new-visit"])
+                                          "forget-on-done-path", "R4-password-finishes-visit", "R5-password-finishes-visit",
+                                          "R9-tab-list-opens-nothing", "R7-tab-list-keeps-open-step",
+                                          "R8-own-open-leaves", "R8-tab-list-refused",
+                                          "R9-tab-list-names-the-fill", "R7-tab-list-keeps-open-step-with-login"])
 def test_decide_rule_table_is_pure(state, event, expected):
     before = repr(state)
     decision = lifecycle.decide(state, event)
@@ -138,12 +157,13 @@ async def test_session_end_never_settles_and_agent_close_is_refused(plan, monkey
         assert THREAD not in owner._sessions
         page.show("visit-two")
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",), session="session-two")
-    # Never done: the row closes unfinished, with why, so the agent waiting on it hears it.
-    assert row(db, original["id"])["state"] == "closed"
-    reason = db.execute(
-        "SELECT payload_json FROM plan_node_events WHERE node_id=? AND new_state='closed'", (original["id"],),
-    ).fetchone()["payload_json"]
-    assert lifecycle.SESSION_ENDED_REASON in reason
+    # The person still has the step, and the agent hears that its browser restarted.
+    assert row(db, original["id"])["state"] == "pending"
+    wake = db.execute(
+        "SELECT content FROM messages WHERE thread_id=? AND content LIKE ?",
+        (THREAD, "%browser.person_step_interrupted%"),
+    ).fetchone()
+    assert "The shared browser closed or restarted, without you closing it" in wake["content"]
     assert THREAD not in lifecycle._steps
     assert not any(event.endswith("_settled") for event in plan["events"])
     assert not browser_control.password_page(THREAD)
@@ -297,6 +317,31 @@ async def test_a_step_settled_by_its_field_hiding_leaves_the_visit_restricted(pl
         assert not access.filled_field_visit
 
 
+@pytest.mark.asyncio
+async def test_a_step_settled_by_the_page_moving_on_restricts_only_the_page_it_was_on(plan):
+    """The person signs in and the page moves on (R5): the new page is the agent's as before, and the page the step
+    was on stays restricted whenever it is shown again."""
+    page = Page()
+    page.show("visit-one", frozenset({42}))
+    with pytest.raises(BrowserSessionError, match="asks for a password"):
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+
+    async def swapped_input(_target):
+        return 77
+
+    page.show("visit-two")
+    for command in (("snapshot",), ("get", "value", "@e9"), ("screenshot", "shot.png"), ("eval", "1")):
+        access = await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
+        assert not access.filled_field_visit and access.note is None, command
+    assert THREAD not in lifecycle._steps
+    page.show("visit-one")
+    assert (await browser_control.check_page_access(THREAD, page.agent_probe, ("snapshot",))).filled_field_visit
+    for command in (("get", "value", "@e9"), ("screenshot", "shot.png"), ("eval", "1")):
+        with pytest.raises(BrowserSessionError):
+            await browser_control.check_page_access(THREAD, page.agent_probe, command, resolve=swapped_input)
+    assert len(_steps(plan["db"])) == 1
+
+
 @pytest.mark.parametrize("snapshot, expected", [
     # Real agent-browser 0.31.2 lines: a text-type field and a toggled field show the value, a password field bullets.
     ("- textbox [ref=e1]: plain one\n- textbox [ref=e2]: Typed1", "- textbox [ref=e1]: [value hidden]\n- textbox [ref=e2]: [value hidden]"),
@@ -310,17 +355,19 @@ async def test_a_step_settled_by_its_field_hiding_leaves_the_visit_restricted(pl
     ("- heading \"Sign in\" [level=1]\n- StaticText \"Welcome\"", "- heading \"Sign in\" [level=1]\n- StaticText \"Welcome\""),
 ])
 def test_hide_field_values_hides_every_value_and_the_text_beneath_it(snapshot, expected):
-    assert browser_control.hide_field_values(snapshot) == expected
+    listed = re.findall(r'- (\S+)(?: "([^"]*)")? \[(?:[^\]]*, )?ref=(e\d+)\]', snapshot)
+    refs = {ref: {"role": role, "name": name} for role, name, ref in listed}
+    assert hide_field_values(snapshot, refs, interactive=False) == expected
 
 
-_SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Typed1\\n- button \\"Go\\" [ref=e3]"}}'
+_SNAPSHOT_JSON = '{"success": true, "data": {"snapshot": "- textbox [ref=e2]: Typed1\\n- button \\"Go\\" [ref=e3]", "refs": {"e2": {"role": "textbox", "name": ""}, "e3": {"role": "button", "name": "Go"}}}}'
 
 
 def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
     from host_access.browser_cli import CommandResult, render_model_result
-    from host_access.browser_session_commands import hidden_snapshot
+    from host_access.browser_field_values import hidden_snapshot
 
-    hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"))
+    hidden = hidden_snapshot(CommandResult(0, _SNAPSHOT_JSON, "warning on stderr: Typed1"), interactive=False)
     assert render_model_result(hidden, redactions={}) == "- textbox [ref=e2]: [value hidden]\n- button \"Go\" [ref=e3]"
     # Anything but one JSON object carrying data.snapshot could carry the value, so none of it is returned.
     for result in (
@@ -331,7 +378,7 @@ def test_a_snapshot_with_a_filled_field_showing_keeps_only_hidden_values():
         CommandResult(0, _SNAPSHOT_JSON, "", timed_out=True),
         CommandResult(0, _SNAPSHOT_JSON, "", completion="interrupted"),
     ):
-        assert hidden_snapshot(result) is None
+        assert hidden_snapshot(result, interactive=False) is None
 
 
 @pytest.mark.asyncio
@@ -343,6 +390,22 @@ async def test_a_new_field_after_done_asks_the_person_again(plan):
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
     first, second = _steps(plan["db"])
     assert second["state"] == "pending" and lifecycle._steps[THREAD].occurrence == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [("tab",), ("tab", "list")])
+async def test_listing_tabs_on_a_password_page_is_refused_and_opens_no_step(plan, command):
+    page = Page()
+    page.show("visit-one", frozenset({42}))
+    with pytest.raises(BrowserSessionError) as refused:
+        await browser_control.require_page_access(THREAD, page.agent_probe, command)
+    assert str(refused.value) == browser_control.PASSWORD_PAGE_NO_STEP
+    assert _steps(plan["db"]) == [] and THREAD not in lifecycle._steps and plan["events"] == []
+    # The page stays read-guarded, and any other command still hands it to the person as before.
+    assert browser_control._guarded_visits[THREAD]["visit-one"].seen_nodes == frozenset({42})
+    with pytest.raises(BrowserSessionError, match="in their Needs you list"):
+        await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
+    assert len(_steps(plan["db"])) == 1
 
 
 @pytest.mark.asyncio
@@ -483,3 +546,21 @@ async def test_row_read_failure_preserves_the_live_step_and_retry_recovers(plan,
     with pytest.raises(BrowserSessionError, match="person's to complete"):
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
     assert lifecycle._steps[THREAD] is step
+
+
+@pytest.mark.asyncio
+async def test_input_in_the_same_pass_as_a_stop_still_stops_the_reprobe_loop():
+    """_stop_reprobe cancels the loop; input landing in that same loop pass must not keep it probing (#3364)."""
+    import asyncio
+    step = SimpleNamespace(input_seen=asyncio.Event(), last_input=None)
+    task = asyncio.create_task(lifecycle._reprobe_loop(THREAD, step))
+    await asyncio.sleep(0.01)  # Inside the wait for input.
+    step.input_seen.set()
+    task.cancel()
+    try:
+        async with asyncio.timeout(1):
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        stopped = task.done()
+        task.cancel()
+    assert stopped and task.cancelled()

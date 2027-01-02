@@ -18,7 +18,9 @@ async def test_legacy_http_save_cannot_report_an_edit_the_lane_overwrites(owners
     scope = ownership_scope
     manager, entry, _ = await opened(scope, tmp_path, monkeypatch)
     user = {"id": scope["db"].execute("SELECT user_id FROM threads WHERE id=?", (scope["owner"],)).fetchone()[0], "name": "tester"}
-    monkeypatch.setattr(files, "authenticate", lambda value: user)
+    async def _auth_stub(value):
+        return user
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub)
     app = FastAPI()
     app.include_router(files.router)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -51,7 +53,9 @@ async def test_legacy_http_save_cannot_report_an_edit_the_lane_overwrites(owners
 def old_client(scope, monkeypatch):
     from api import files
     user_id = scope["db"].execute("SELECT user_id FROM threads WHERE id=?", (scope["owner"],)).fetchone()[0]
-    monkeypatch.setattr(files, "authenticate", lambda value: {"id": user_id, "name": "tester"})
+    async def _auth_stub2(value):
+        return {"id": user_id, "name": "tester"}
+    monkeypatch.setattr(files, "authenticate_async", _auth_stub2)
     app = FastAPI()
     app.include_router(files.router)
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

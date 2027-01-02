@@ -18,7 +18,7 @@ from vendor_account_fixtures import point_default_home
 class StockClaudeRuntime:
     """Keep fixture state, transport cleanup and durable assertions in one place."""
 
-    def __init__(self, scenario, root, monkeypatch):
+    def __init__(self, scenario, root, monkeypatch, *, first_request_tool=True):
         self.scenario, self.root, self.monkeypatch = scenario, root, monkeypatch
         self.binary = shutil.which("claude")
         assert self.binary, "stock Claude CLI is required for this explicitly selected integration test"
@@ -26,10 +26,17 @@ class StockClaudeRuntime:
                               transport_model="claude-sonnet-4-6", expected_reported_model="claude-sonnet-4-6")
         self.frames, self.executed, self.sessions, self.raw_results = [], [], [], []
         self.complete = asyncio.Event()
+        self.result_seen = asyncio.Event()
+        self.launches = []
+        # A text-only first reply is the warm-capture case, and warm capture needs
+        # the launch's MCP config to be a file on disk.
+        self.file_mcp_config = not first_request_tool
         self.release_checkpoint = None
+        self.server = None
         self.fixture = ClaudePeer(self.execute,
             input_tokens=40000 if scenario in {"cutover", "required_failure"} else 100,
-            calls=2 if scenario == "slow_concurrent" else 1)
+            calls=2 if scenario == "slow_concurrent" else 1,
+            first_request_tool=first_request_tool)
 
     def broadcast(self, _thread, frame):
         self.frames.append(frame)
@@ -60,12 +67,19 @@ class StockClaudeRuntime:
             "args": [str(Path(__file__).resolve().parents[1] / "subagents/corsia_mcp_server.py")],
             "env": {"CORSIA_CC_TOOL_URL": f"http://127.0.0.1:{port}/tool",
                     "CORSIA_CC_TOOL_TOKEN": "synthetic-local-only"}}}})
+        if self.file_mcp_config:
+            config = self.root / "fixture-mcp.json"
+            config.write_text(mcp, encoding="utf-8")
+            mcp = str(config)
+        self.mcp_config = mcp
         original_cmd, original_start = CCStreamSession.build_cmd, CCStreamSession.start
         original_dispatch = CCStreamSession._dispatch_raw_event
 
         def command(session):
             session.mcp_config = mcp
-            return guarded_command(original_cmd(session), port)
+            argv = guarded_command(original_cmd(session), port)
+            self.launches.append(argv)
+            return argv
 
         async def start(session):
             self.sessions.append(session)
@@ -74,6 +88,7 @@ class StockClaudeRuntime:
         async def dispatch(session, raw):
             if isinstance(raw, dict) and raw.get("type") == "result":
                 self.raw_results.append(raw)
+                self.result_seen.set()
             await original_dispatch(session, raw)
 
         self.monkeypatch.setattr(CCStreamSession, "build_cmd", command)
@@ -89,6 +104,13 @@ class StockClaudeRuntime:
                                   self.broadcast, finalize_callback=finalize)
 
     async def open(self):
+        await self.prepare()
+        await self._arrange_checkpoint()
+        await self.session.start()
+        await self.session.feed("Use the fixture tool.")
+        await asyncio.wait_for(self.fixture.tool_entered.wait(), 15)
+
+    async def prepare(self, *, seed=_seed, checkpoint_generation_id="floor"):
         from types import SimpleNamespace
         from core.turn_core import TurnIdentity
         from infra.database import get_db
@@ -118,15 +140,12 @@ class StockClaudeRuntime:
         try:
             # The stock CLI runs in the signed-in Default's own home, the isolated config root.
             point_default_home("claude-code", self.env["CLAUDE_CONFIG_DIR"], db=db)
-            _seed(db, self.target.catalog_id)
-            register_cc_session("held-thread", self.session.session_id, checkpoint_generation_id="floor", db=db)
+            seed(db, self.target.catalog_id)
+            register_cc_session("held-thread", self.session.session_id,
+                                checkpoint_generation_id=checkpoint_generation_id, db=db)
             db.commit()
         finally:
             db.close()
-        await self._arrange_checkpoint()
-        await self.session.start()
-        await self.session.feed("Use the fixture tool.")
-        await asyncio.wait_for(self.fixture.tool_entered.wait(), 15)
 
     async def _arrange_checkpoint(self):
         if self.scenario == "required_failure":
@@ -152,7 +171,8 @@ class StockClaudeRuntime:
             self.release_checkpoint.set()
         for session in self.sessions:
             await session.terminate()
-        self.server.close()
-        await self.server.wait_closed()
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
         await self.fixture.close()
         _LIVE.pop("held-thread", None)

@@ -3,8 +3,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/test';
-import { createSession, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sendChatMessage, TEST_TOKEN } from '../support/corsia';
 import { readMockCallCount, seedMockResponses } from '../support/mock';
+import { openDetails } from '../support/documentBar';
+import { enterDocumentEdit } from '../support/documentReading';
 
 const authQuery = `?${['to', 'ken'].join('')}=${encodeURIComponent(TEST_TOKEN)}`;
 const skill = (body: string) => `---\nname: demo\ndescription: A test skill.\n---\n\n# Demo\n\n${body}\n`;
@@ -15,7 +17,7 @@ test('@flow:version-history-real steps through Git versions and restores one', a
 	const width = phone ? 393 : 1440;
 	await page.setViewportSize({ width, height: phone ? 852 : 900 });
 	const title = `history-real-${width}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await (await request.get(`/api/files/tree${authQuery}`)).json();
 	const root = tree.roots.find((entry: { kind: string }) => entry.kind === 'workspace').path as string;
 	execFileSync('git', ['init', '-q', root]);
@@ -59,13 +61,14 @@ test('@flow:version-history-real steps through Git versions and restores one', a
 	};
 	await openDocument(page);
 	if (!phone) await page.getByRole('button', { name: 'Toggle panel' }).click();
-	// History is fetched only once it is opened, never on document ready.
-	await expect(page.getByRole('button', { name: 'History', exact: true })).toBeVisible();
+	// History is fetched only once it is opened, never on document ready (nor when Details, which holds it, opens).
+	const details = await openDetails(page);
+	await expect(details.getByRole('button', { name: 'History', exact: true })).toBeVisible();
 	expect(historyReads).toHaveLength(0);
 	const out = process.env.VH_OUT;
 	if (out) fs.mkdirSync(out, { recursive: true });
 	await page.route('**/api/files/history?*', async (route) => route.abort('internetdisconnected'), { times: 1 });
-	await page.getByRole('button', { name: 'History', exact: true }).click();
+	await details.getByRole('button', { name: 'History', exact: true }).click();
 	await expect(page.getByText('Couldn’t load history. Check the connection and try again.')).toBeVisible();
 	if (out) await page.screenshot({ path: path.join(out, `history-load-failure-${width}.png`), animations: 'disabled' });
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
@@ -85,7 +88,7 @@ test('@flow:version-history-real steps through Git versions and restores one', a
 	// An edit made outside CORSIA after History opened: the restore is refused, and the document and list reload first.
 	fs.writeFileSync(file, skill('Outside edit after opening history.'));
 	await page.getByRole('button', { name: 'Restore', exact: true }).click();
-	await expect(page.getByText('Couldn’t restore this version because the document has newer changes. Check the current document, then try again.')).toBeVisible();
+	await expect(page.getByText('Couldn’t restore this version because this document has newer changes. Check the current document, then try again.')).toBeVisible();
 	await expect(page.locator('.cm-content')).toContainText('Outside edit after opening history.');
 	await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
 	if (out) await page.screenshot({ path: path.join(out, `history-changed-since-${width}.png`), animations: 'disabled' });
@@ -109,21 +112,25 @@ test('@flow:version-history-real steps through Git versions and restores one', a
 	// The refusal recorded nothing; the restore keeps the outside edit it replaces, then itself.
 	await expect.poll(count).toBe(before + 2);
 	if (out) await page.screenshot({ path: path.join(out, `history-restoring-${width}.png`), animations: 'disabled' });
+	// The second window shares the phone's touch context, so it opened in Reading; choose Edit before typing (a no-op with a mouse).
+	await enterDocumentEdit(other);
 	await other.locator('.cm-content').click();
 	await other.keyboard.press('ControlOrMeta+End');
 	await other.keyboard.type(' Typed while restoring.');
-	await expect.poll(count, { timeout: 15_000 }).toBe(before + 3);
+	// The restore already changed the document, so this window's save is refused and its text stays on screen.
+	await expect(other.locator('.save-error[role="alert"]')).toContainText('Couldn’t save because this document changed after you started editing. Open Details to choose which text to keep.');
+	await expect(other.locator('.cm-content')).toContainText('Typed while restoring.');
+	if (out) await other.screenshot({ path: path.join(out, `editor-changed-since-${width}.png`), animations: 'disabled' });
 	release();
 	await expect(page.getByRole('button', { name: 'Restoring…', exact: true })).toHaveCount(0, { timeout: 30_000 });
-	// Typing just after a restore may show within the restore's version, so look for it in either of the newest two.
 	await expect(rows.first()).toContainText('Current');
 	await expect(drawer.locator('.vrow', { hasText: 'Restored' })).toHaveCount(1);
 	await expect(rows.nth(1)).toBeVisible();
 	if (out) await page.screenshot({ path: path.join(out, `history-restored-${width}.png`), animations: 'disabled' });
-	// Both writes are versions: the restore, then the typing that landed after it.
-	const log = execFileSync('git', ['-C', root, 'log', '--format=%B%x00', '-n', '2', '--', path.relative(root, file)], { encoding: 'utf8' }).split('\0');
-	expect(log[1]).toContain('Restored');
+	// The restore is the newest version; the refused typing wrote nothing.
+	const log = execFileSync('git', ['-C', root, 'log', '--format=%B%x00', '-n', '1', '--', path.relative(root, file)], { encoding: 'utf8' }).split('\0');
+	expect(log[0]).toContain('Restored');
 	await page.waitForTimeout(2500);
-	expect(count()).toBe(before + 3);
-	expect(fs.readFileSync(file, 'utf8')).toContain('Typed while restoring.');
+	expect(count()).toBe(before + 2);
+	expect(fs.readFileSync(file, 'utf8')).not.toContain('Typed while restoring.');
 });

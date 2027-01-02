@@ -1,11 +1,11 @@
-"""Session runtime endpoints for active-turn and context snapshots."""
+"""Thread runtime endpoints for active-turn and context snapshots."""
 
 from __future__ import annotations
 
 import time
 
 from fastapi import APIRouter, HTTPException
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from core.context_preview import build_next_turn_context_preview
 from infra.execution_class import execution_class
 from infra.context_preview_timing import ContextPreviewTiming
@@ -96,16 +96,20 @@ def _load_next_turn_context_snapshot_provider(
 
 @router.get("/threads/{thread_id}/active-turn-state")
 async def active_turn_state(thread_id: str, token: str = ""):
-    """Return a snapshot of the in-flight turn buffer for this session.
+    """Return a snapshot of the in-flight turn buffer for this thread.
 
-    WS ``subscribe_session`` is the primary rehydration path; this is fallback.
+    WS ``subscribe_thread`` is the primary rehydration path; this is fallback.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
+    from infra.project_fence import HistoryFence
+    from infra.thread_confinement import Reader
+
     db = get_db()
     try:
         thread_row = get_thread_for_user(thread_id, user["id"], db=db)
+        fence = HistoryFence.for_list(Reader.from_user(user), db=db)
     finally:
         db.close()
     if not thread_row:
@@ -121,16 +125,12 @@ async def active_turn_state(thread_id: str, token: str = ""):
         state_turn_buffers.snapshot(thread_id, identity)
         if identity is not None else None
     )
-    snapshot = (
-        {
-            key: internal[key]
-            for key in (
-                "thread_id", "reasoning", "content", "active_tools",
-                "started_at", "seq",
-            )
-        }
-        if internal is not None else None
-    )
+    snapshot = None
+    if internal is not None:
+        shown = fence.without_words({**dict(thread_row), **internal}, "reasoning", "content", "active_tools")
+        snapshot = {key: shown[key] for key in (
+            "thread_id", "reasoning", "content", "active_tools", "started_at", "seq",
+        )}
     return {"active": snapshot is not None, "state": snapshot}
 
 
@@ -141,7 +141,7 @@ async def next_turn_context_snapshot(
     model: str | None = None,
 ):
     """Return the selected-harness CTX projection for the next dispatch."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     timing = ContextPreviewTiming(thread_id)

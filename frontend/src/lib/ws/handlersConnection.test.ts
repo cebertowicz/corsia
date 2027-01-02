@@ -288,7 +288,7 @@ describe('auth turn restoration', () => {
 		expect(get(pendingDeltasByThread).has('omitted')).toBe(true);
 
 		handleMessage({
-			type: 'session_snapshot',
+			type: 'thread_snapshot',
 			thread_id: 'omitted',
 			turn_id: null,
 			turn_order: null,

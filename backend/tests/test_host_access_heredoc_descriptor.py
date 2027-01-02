@@ -270,15 +270,121 @@ def test_literal_credential_in_shell_text_is_still_classified() -> None:
     )
 
 
-def test_body_with_unbalanced_shell_quoting_still_fails_closed() -> None:
-    from host_access.redaction import CommandRedactionError, redact_shell_command
+@pytest.mark.parametrize(
+    ("command", "body"),
+    [
+        ("python3 - <<'PY'\n# don't\nprint(1)\nPY", "# don't\nprint(1)"),
+        (
+            "cat > f.md <<'EOF'\nit's \"x\" `y` `\nEOF",
+            "it's \"x\" `y` `",
+        ),
+    ],
+)
+def test_body_with_unbalanced_shell_quoting_is_data(command: str, body: str) -> None:
+    from host_access.redaction import redact_shell_command, validate_action_descriptor
     from tools.shell_guard import check_command_safety
 
-    command = "python3 - <<'PY'\n# don't\nprint(1)\nPY"
+    result = redact_shell_command(command)
+    descriptor = result.descriptor()
 
-    with pytest.raises(CommandRedactionError, match="unparseable"):
-        redact_shell_command(command)
-    assert check_command_safety(command) is not None
+    assert descriptor["heredocs"][0]["body"] == body
+    assert result.literal_credentials == 0
+    assert check_command_safety(command) is None
+    validate_action_descriptor("bash", _bash_descriptor(descriptor))
+
+
+@pytest.mark.parametrize(
+    ("line", "hidden"),
+    [
+        ("token=fake-hd-91", "fake-hd-91"),
+        ("curl -H 'Authorization: Bearer fake-hd-92' x", "fake-hd-92"),  # gitleaks:allow
+        ("git clone https://alice:fake-hd-93@example.test/r.git", "fake-hd-93"),
+        ("it's token=fake-hd-94", "fake-hd-94"),
+        ("password=abc123" + "def456", "abc123" + "def456"),
+    ],
+)
+def test_credential_in_a_body_that_does_not_tokenize_is_still_refused(
+    line: str, hidden: str
+) -> None:
+    from host_access.redaction import redact_shell_command
+    from host_access.refusal_messages import LITERAL_CREDENTIAL_REFUSAL
+    from tools.shell_guard import check_command_safety
+
+    command = f"cat > f.md <<'EOF'\nit's prose\n{line}\nEOF"
+    result = redact_shell_command(command)
+
+    assert result.literal_credentials >= 1
+    assert hidden not in json.dumps(result.descriptor())
+    assert check_command_safety(command) == f"Error: {LITERAL_CREDENTIAL_REFUSAL}"
+
+
+_HEADER_ENDINGS = ["authorization:", "authorization=", "Authorization: Bearer", "authorization: basic"]
+
+
+@pytest.mark.parametrize("header", _HEADER_ENDINGS)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'EOF'\nit's prose\n{}\nfake-hd-95\nEOF",
+        "cat <<'EOF'\nit's prose\n{}\n\nfake-hd-95 more\nEOF",
+        "cat <<'EOF' {}\nfake-hd-95\nit's prose\nEOF",
+        "cat <<A <<B\nit's prose\n{}\nA\nfake-hd-95\nB",
+    ],
+    ids=["next line", "after a blank line", "body after the shell's last word", "next body"],
+)
+def test_value_on_the_line_after_a_header_word_is_hidden_and_refused(command: str, header: str) -> None:
+    from host_access.redaction import CommandRedactionError, redact_shell_command, validate_shell_command_descriptor
+    from host_access.refusal_messages import LITERAL_CREDENTIAL_REFUSAL
+    from tools.shell_guard import check_command_safety
+
+    command = command.format(header)
+    descriptor = redact_shell_command(command).descriptor()
+
+    assert "fake-hd-95" not in json.dumps(descriptor)
+    assert check_command_safety(command) == f"Error: {LITERAL_CREDENTIAL_REFUSAL}"
+    with pytest.raises(CommandRedactionError):
+        validate_shell_command_descriptor(descriptor)
+
+
+@pytest.mark.parametrize("header", ["authorization:", "authorization="])
+def test_value_in_the_next_body_stays_hidden_when_a_quote_spans_both_bodies(header: str) -> None:
+    """The quote lets the command split as shell, so its bodies reach the verbatim view."""
+    from host_access.heredoc_redaction import redacted_bodies
+    from host_access.redaction import _redact_shell_tokens, redact_shell_command
+
+    first, second = f'say "\n{header}', 'fake-hd-96 "'
+    descriptor = redact_shell_command(f"cat <<A <<B\n{first}\nA\n{second}\nB").descriptor()
+
+    assert "fake-hd-96" not in json.dumps(descriptor)
+    assert redacted_bodies([first, second], _redact_shell_tokens).redactions == 1
+
+
+@pytest.mark.parametrize("header", _HEADER_ENDINGS)
+@pytest.mark.parametrize(
+    "command",
+    ["cat <<'EOF'\nit's prose\n{}\nEOF", "cat <<'EOF'\nit's prose\nEOF\necho {}"],
+    ids=["body ends there", "command ends there after a body"],
+)
+def test_header_word_with_nothing_after_it_is_accepted_around_a_body(command: str, header: str) -> None:
+    from host_access.redaction import redact_shell_command, validate_shell_command_descriptor
+    from tools.shell_guard import check_command_safety
+
+    command = command.format(header)
+    result = redact_shell_command(command)
+
+    assert result.redactions == 0
+    assert check_command_safety(command) is None
+    validate_shell_command_descriptor(result.descriptor())
+
+
+def test_a_whole_header_after_its_option_awaits_no_value_on_the_next_line() -> None:
+    from host_access.redaction import redact_shell_command, validate_shell_command_descriptor
+    from tools.shell_guard import check_command_safety
+
+    command = "cat <<'EOF'\nit's prose\ncurl -H authorization:\nnext words\nEOF"
+
+    assert check_command_safety(command) is None
+    validate_shell_command_descriptor(redact_shell_command(command).descriptor())
 
 
 @pytest.mark.parametrize("delimiter", ["'EOF'", "EOF"])
@@ -341,8 +447,9 @@ def _heredoc_command(**heredoc: object) -> dict[str, object]:
             **_heredoc_command(body='curl -u "alice:[REDACTED]" x'),
             "redactions": 1,
         },
+        _heredoc_command(body="# don't"),
     ],
-    ids=["without-heredocs", "quoted", "unquoted", "redacted-body"],
+    ids=["without-heredocs", "quoted", "unquoted", "redacted-body", "unbalanced-quote-body"],
 )
 def test_validator_accepts_canonical_command_descriptors(command) -> None:
     from host_access.redaction import validate_action_descriptor
@@ -369,7 +476,6 @@ def test_validator_accepts_canonical_command_descriptors(command) -> None:
             body='curl -H "Authorization: Bearer fake-hd-40" https://example.test'
         ),
         _heredoc_command(body='curl -u "alice:[REDACTED]" x'),
-        _heredoc_command(body="# don't"),
     ],
     ids=[
         "empty-list",
@@ -386,7 +492,6 @@ def test_validator_accepts_canonical_command_descriptors(command) -> None:
         "body-holds-tab-terminator",
         "raw-credential-in-body",
         "uncounted-marker",
-        "unparseable-body",
     ],
 )
 def test_validator_rejects_invalid_heredocs(command) -> None:

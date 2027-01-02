@@ -11,8 +11,6 @@ from tools.grep import GrepTool
 from tools.promote import PromoteArtifactTool
 from auth_fixtures import OWNER_TOKEN
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 
 
@@ -34,7 +32,7 @@ def _mk_project(client) -> tuple[str, str]:
     return response.json()["project"]["id"], name.lower().replace(" ", "-")
 
 
-def _mk_session(client, *, project_id: str | None = None) -> str:
+def _mk_thread(client, *, project_id: str | None = None) -> str:
     from infra.database import get_db
 
     body = {"title": f"promote-{uuid.uuid4().hex[:6]}"}
@@ -113,7 +111,7 @@ async def test_promote_moves_registers_and_makes_discoverable(
     from registry import service
 
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     db = get_db()
     plan = plan_service.ensure_plan("thread", thread_id, db=db)
     node = plan_service.add_node(
@@ -181,7 +179,7 @@ async def test_promote_moves_registers_and_makes_discoverable(
     ).fetchone()
     assert json.loads(event["metadata"])["producer"] == "promote_artifact"
 
-    other = _mk_session(integration_client, project_id=project_id)
+    other = _mk_thread(integration_client, project_id=project_id)
     hits = await GrepTool(workspace=integration_workspace).execute(
         pattern="PROMOTABLE",
         output_mode="files",
@@ -195,7 +193,7 @@ async def test_promote_requires_update_trigger_for_agent_created_shared_file(
     integration_workspace,
 ):
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -224,7 +222,7 @@ async def test_promote_with_harness_working_dir_tool_workspace(
     working directory (the project directory), and durable-write governance
     must still resolve scope from the canonical workspace root."""
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -251,7 +249,7 @@ async def test_promote_rejects_outside_exact_working_tray(
     integration_workspace,
 ):
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     _approve_category(integration_workspace, slug)
     source = _scope_root(integration_workspace, slug) / "context" / "note.md"
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -273,7 +271,7 @@ async def test_promote_requires_approved_category_and_description(
     integration_workspace,
 ):
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     source = _working_file(
         integration_workspace,
         slug,
@@ -310,7 +308,7 @@ async def test_promote_rolls_back_when_registration_fails(
     from registry import service
 
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -343,7 +341,7 @@ async def test_promote_claim_preserves_source_recreated_during_publication(
     from registry import durable_writes, models, service
 
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -382,7 +380,7 @@ async def test_failed_promote_preserves_claim_and_newer_source(
     from registry import durable_writes, service
 
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -422,7 +420,7 @@ async def test_promote_preserves_source_mode(
     integration_workspace,
 ):
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -450,7 +448,7 @@ async def test_promote_preserves_registered_source_identity(
     from registry import service
 
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,
@@ -479,7 +477,7 @@ async def test_promote_exact_collision_fails_without_overwrite_escape(
     integration_workspace,
 ):
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     tool = PromoteArtifactTool(workspace=integration_workspace)
     first = _working_file(
@@ -509,7 +507,7 @@ async def test_workspace_scoped_thread_can_promote(
     integration_client,
     integration_workspace,
 ):
-    thread_id = _mk_session(integration_client)
+    thread_id = _mk_thread(integration_client)
     category = _approve_category(integration_workspace, None, "reference")
     source = _working_file(
         integration_workspace,
@@ -535,7 +533,7 @@ async def test_promote_preserves_binary_bytes(
     integration_workspace,
 ):
     project_id, slug = _mk_project(integration_client)
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     category = _approve_category(integration_workspace, slug)
     source = _working_file(
         integration_workspace,

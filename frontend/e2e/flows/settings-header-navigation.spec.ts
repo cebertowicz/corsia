@@ -15,11 +15,11 @@ test('@surface:navigation project and conductor settings use their own header ge
 	const project = projects.projects.find((candidate: { name: string }) => candidate.name === name);
 	expect(project).toBeTruthy();
 
-	const sessionResponse = await request.post(`/api/threads?token=${tok}`, {
+	const threadResponse = await request.post(`/api/threads?token=${tok}`, {
 		data: { title: 'Designated conductor', project_id: project.id, model: 'mock/test-model' },
 	});
-	expect(sessionResponse.ok()).toBe(true);
-	const { thread_id: conductorId } = await sessionResponse.json();
+	expect(threadResponse.ok()).toBe(true);
+	const { thread_id: conductorId } = await threadResponse.json();
 	expect((await request.put(`/api/conductor?token=${sessionTok}&scope=${project.id}`, {
 		data: { thread_id: conductorId },
 	})).ok()).toBe(true);
@@ -42,7 +42,7 @@ test('@surface:navigation project and conductor settings use their own header ge
 		await expect(page.locator('.shell-header').getByRole('button', { name: 'Designated conductor settings' })).toBeVisible();
 		await page.locator('.shell-header').getByRole('button', { name: 'Designated conductor settings' }).click();
 		await expect(page.locator('.shell-header')).toContainText('Designated conductor settings');
-		await expect(page.getByText('Thread skills', { exact: true })).toBeVisible();
+		await expect(page.getByText('Chat skills', { exact: true })).toBeVisible();
 		await saveEvidenceScreenshot(page, testInfo, `conductor-settings-${width}`);
 		await page.locator('.shell-header .h-back').click();
 	}

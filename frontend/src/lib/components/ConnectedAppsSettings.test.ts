@@ -92,8 +92,28 @@ describe('ConnectedAppsSettings', () => {
 		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['q4', 'home'], outside_projects: true } };
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Q4 launch, Home renovation, 1 more'));
+		await vi.waitFor(() => expect(host.textContent).toContain('Q4 launch, Home renovation, 1 more'));
 		expect(host.textContent).not.toContain('Select individually');
+	});
+
+	it('keeps archived reach names and counts unresolved projects without exposing IDs', async () => {
+		const catalog = [{ id: 'old', name: 'Archive', status: 'archived', accent_color: null }];
+		const selected = { ...awaiting, state: 'working', reach: { mode: 'selected', project_ids: ['old', 'missing-id'], outside_projects: false } };
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: [selected] } })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.textContent).toContain('Archive, 1 more'));
+		expect(host.textContent).not.toContain('missing-id');
+	});
+
+	it.each([['app', false], ['app', true], ['account', false], ['account', true]] as const)('counts unnamed projects in %s reach (known: %s)', async (kind, known) => {
+		const reach = { mode: 'selected', project_ids: known ? ['finance', 'missing-id'] : ['missing-id'], outside_projects: false };
+		const app = { ...awaiting, state: 'working', reach };
+		const account = { ...googleAccount, reach };
+		const catalog = known ? [{ id: 'finance', name: 'Finance', status: 'active', accent_color: null }] : [];
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => ({ ok: true, json: async () => String(input).includes('/api/projects') ? { projects: catalog } : { servers: kind === 'app' ? [app] : [], accounts: kind === 'account' ? [account] : [] } })));
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.querySelector('.sub')?.textContent).toContain(known ? 'Finance, 1 more' : '1 more'));
+		expect(host.querySelector('.sub')?.textContent).not.toContain('Choose access');
 	});
 
 	it('shows an empty-reach row as waiting for a place, with no Approve until one is saved', async () => {
@@ -103,7 +123,7 @@ describe('ConnectedAppsSettings', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Waiting for your approval'));
 		expect(host.querySelector('[data-settings-row] .sub.attention')?.textContent).toBe('Waiting for your approval');
 		const labels = [...host.querySelectorAll('.settings-row .actions button')].map((button) => button.textContent?.trim());
-		expect(labels).toEqual(['Choose where it works…', 'Decline']);
+		expect(labels).toEqual(['Choose access…', 'Decline']);
 	});
 
 	it('shows the folder label as plain text under the status', async () => {
@@ -152,7 +172,7 @@ describe('ConnectedAppsSettings', () => {
 		vi.stubGlobal('fetch', fetch);
 		component = mount(ConnectedAppsSettings, { target: host });
 		await vi.waitFor(() => expect(host.textContent).toContain('Request expired'));
-		expect(host.textContent).not.toContain('Choose where it works…');
+		expect(host.textContent).not.toContain('Choose access…');
 		expect(host.textContent).not.toContain('Reconnect');
 		(host.querySelector('.item button.open') as HTMLButtonElement).click();
 		flushSync();
@@ -168,7 +188,7 @@ describe('ConnectedAppsSettings', () => {
 		await vi.waitFor(() => expect(host.textContent).toContain('Waiting for your approval'));
 		const labels = [...host.querySelectorAll('.settings-row .actions button')].map((button) => button.textContent?.trim());
 		expect(labels).toEqual(['Approve', 'Decline']);
-		expect(host.textContent).not.toContain('Choose where it works…');
+		expect(host.textContent).not.toContain('Choose access…');
 	});
 
 	it('shows a failed action on its own row only', async () => {
@@ -192,8 +212,8 @@ describe('ConnectedAppsSettings', () => {
 			: String(input).includes('/api/projects') ? { projects: catalog } : { servers: [folderApp] } }));
 		vi.stubGlobal('fetch', fetch);
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain('Choose where it works…'));
-		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose where it works…')) as HTMLButtonElement).click();
+		await vi.waitFor(() => expect(host.textContent).toContain('Choose access…'));
+		([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose access…')) as HTMLButtonElement).click();
 		flushSync();
 		const approve = () => [...document.body.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Approve') as HTMLButtonElement;
 		expect(approve().disabled).toBe(true);
@@ -251,8 +271,8 @@ describe('ConnectedAppsSettings', () => {
 			const fetch = serve(placeless, 'needs_sign_in');
 			vi.stubGlobal('fetch', fetch);
 			component = mount(ConnectedAppsSettings, { target: host });
-			await vi.waitFor(() => expect(host.textContent).toContain('Choose where it works…'));
-			([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose where it works…')) as HTMLButtonElement).click();
+			await vi.waitFor(() => expect(host.textContent).toContain('Choose access…'));
+			([...host.querySelectorAll('button')].find((button) => button.textContent?.includes('Choose access…')) as HTMLButtonElement).click();
 			flushSync();
 			([...document.body.querySelectorAll('input[type="checkbox"]')].find((input) => (input.parentElement?.textContent ?? '').includes('Q4 launch')) as HTMLInputElement).click();
 			flushSync();
@@ -291,14 +311,14 @@ describe('ConnectedAppsSettings', () => {
 		expect(tone('Slack')).toContain('failed');
 		expect(tone('GitHub')).toContain('attention');
 		expect(tone('Notes')).not.toMatch(/failed|attention/);
-		expect(host.querySelector('[data-settings-row="Slack"] .sub')?.textContent).toBe("Couldn't connect: app didn't start · All projects");
+		expect(host.querySelector('[data-settings-row="Slack"] .sub')?.textContent).toBe("Couldn’t connect: app didn't start · All projects");
 	});
 
 	it('shows the runtime-download failure and keeps Reconnect as its recovery', async () => {
 		const failed = { ...awaiting, id: 'files', name: 'Files', state: 'failed', failure_class: 'runtime_download_failed' };
 		vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ servers: [failed] }) })));
 		component = mount(ConnectedAppsSettings, { target: host });
-		await vi.waitFor(() => expect(host.textContent).toContain("Couldn't connect: download failed"));
+		await vi.waitFor(() => expect(host.textContent).toContain("Couldn’t connect: download failed"));
 		(host.querySelector('[data-settings-row="Files"] button.open') as HTMLButtonElement).click();
 		flushSync();
 		expect(host.textContent).toContain("CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then press Reconnect. If it keeps happening, your network may be blocking the download.");
@@ -315,7 +335,7 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.querySelectorAll('[data-settings-row="GitHub"] .actions .btn.primary')).toHaveLength(1);
 		expect(host.querySelectorAll('.item .btn.secondary, .item .btn.danger')).toHaveLength(0);
 		expect(host.querySelector('[data-settings-row="Notes"] button.open')?.getAttribute('aria-expanded')).toBe('true');
-		expect([...host.querySelectorAll('.item .details .actions .btn.ghost')].map((b) => b.textContent?.trim())).toEqual(['Where it works…', 'Reconnect', 'Remove']);
+		expect([...host.querySelectorAll('.item .details .actions .btn.ghost')].map((b) => b.textContent?.trim())).toEqual(['Access…', 'Reconnect', 'Remove']);
 	});
 
 	it('keeps the Connect an app action with its introductory copy', async () => {
@@ -325,6 +345,36 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.querySelector('h2')).toBeNull();
 		expect(host.querySelector('.heading .btn')?.textContent?.trim()).toBe('Connect an app');
 		expect(host.querySelector('p')?.textContent).toContain('Connect the apps you already use');
+	});
+
+	it('keeps one row per app through a failed connect, a return to the window and a retry', async () => {
+		const reach = { mode: 'all', project_ids: [], outside_projects: true };
+		let servers: Record<string, unknown>[] = [];
+		let tries = 0;
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (init?.method === 'DELETE') servers = [];
+			if (init?.method !== 'POST') return { ok: true, json: async () => ({ servers }) };
+			tries += 1;
+			const app = { id: `try-${tries}`, name: 'Tracker', revision: 1, reach, ...(tries === 1 ? { state: 'failed', failure_class: 'timed_out' } : { state: 'working', tool_count: 2 }) };
+			servers = [app];
+			return { ok: true, json: async () => app };
+		}));
+		const press = (label: string) => { ([...document.body.querySelectorAll('button')].filter((button) => button.textContent?.trim() === label).at(-1) as HTMLButtonElement).click(); flushSync(); };
+		const type = (label: string, value: string) => { const field = document.body.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement; field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); flushSync(); };
+		const trackers = () => [...host.querySelectorAll('[data-settings-row="Tracker"] .sub')].map((line) => line.textContent);
+		component = mount(ConnectedAppsSettings, { target: host });
+		await vi.waitFor(() => expect(host.textContent).toContain('No connected apps.'));
+		press('Connect an app');
+		press('Continue');
+		type('Name', 'Tracker');
+		type('What it runs', 'npx -y @example/app');
+		press('Continue');
+		press('Connect');
+		await vi.waitFor(() => expect(trackers()).toEqual([expect.stringContaining('Couldn’t connect')]));
+		window.dispatchEvent(new Event('focus'));
+		await settle();
+		press('Retry');
+		await vi.waitFor(() => expect(trackers()).toEqual([expect.stringContaining('Connected · 2 actions')]));
 	});
 
 	it('renders Google accounts before hosted apps with their own state, reach and capabilities', async () => {
@@ -451,7 +501,7 @@ describe('ConnectedAppsSettings', () => {
 	it('says so when the desktop app cannot open the browser, instead of loading the sign-in in the app', async () => {
 		openUrl.mockRejectedValueOnce(new Error('no opener'));
 		await signInFromDesktop();
-		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="google-work"]')?.textContent).toContain("Couldn't open your browser. Try again."));
+		await vi.waitFor(() => expect(host.querySelector('[data-connected-account-id="google-work"]')?.textContent).toContain("Couldn’t open your browser. Try again."));
 	});
 
 	it('renders Microsoft admin approval, cancellation, refresh and provider failure with the correct next actions', async () => {
@@ -492,7 +542,7 @@ describe('ConnectedAppsSettings', () => {
 		expect(host.textContent).toContain('Microsoft had a problem with sign-in. Press Retry.');
 		const retry = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Retry');
 		expect(retry?.className).toContain('primary');
-		expect(host.textContent).toContain('Where it works…');
+		expect(host.textContent).toContain('Access…');
 		expect(host.textContent).toContain('Remove');
 		open(registration.id);
 		const registrationRow = host.querySelector(`[data-connected-account-id="${registration.id}"]`) as HTMLElement;
@@ -501,7 +551,7 @@ describe('ConnectedAppsSettings', () => {
 		const signIn = [...registrationRow.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === 'Sign in');
 		expect(signIn?.className).toContain('ghost');
 		expect(signIn?.className).not.toContain('primary');
-		expect(registrationRow.textContent).toContain('Where it works…');
+		expect(registrationRow.textContent).toContain('Access…');
 		expect(registrationRow.textContent).toContain('Remove');
 		expect(registrationRow.textContent).not.toContain('Copy message for IT');
 		expect(registrationRow.querySelector('a')).toBeNull();
@@ -737,7 +787,7 @@ describe('ConnectedAppsSettings', () => {
 		(host.querySelector('[data-connected-account-id="google-work"] button') as HTMLButtonElement).click();
 		flushSync();
 		expect(host.textContent).toContain('Actions are unavailable while offline.');
-		for (const label of ['Where it works…', 'Sign out', 'Remove']) expect([...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === label)?.disabled).toBe(true);
+		for (const label of ['Access…', 'Sign out', 'Remove']) expect([...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === label)?.disabled).toBe(true);
 		expect(host.textContent).not.toContain('network failed');
 	});
 
@@ -840,7 +890,7 @@ describe('WhereItWorks', () => {
 		const messages = { ...googleAccount, id: 'messages-row', provider: 'messages' as const, provider_display_name: 'Messages', address: 'This computer', capabilities: ['messages' as const], kind: 'account' as const };
 		component = mount(WhereItWorks, { target: host, props: { app: messages, onClose: vi.fn(), onSaved: vi.fn() } });
 		await settle();
-		expect(document.body.textContent).toContain('Where Messages — This computer works');
+		expect(document.body.textContent).toContain('Access for Messages — This computer');
 		expect(document.body.textContent).not.toContain('Google');
 	});
 
@@ -978,9 +1028,9 @@ describe('ConnectedAppsSettings chat link to an app row', () => {
 		expect(host.querySelector('[data-connected-app-id="github"] [data-chat-link-focus] .btn')).toBe(document.activeElement);
 	});
 
-	it('focuses Choose where it works… when the app needs a place first', async () => {
+	it('focuses Choose access… when the app needs a place first', async () => {
 		await linkTo('github', [{ ...github, reach: place }]);
-		await vi.waitFor(() => expect(focused()).toBe('Choose where it works…'));
+		await vi.waitFor(() => expect(focused()).toBe('Choose access…'));
 		expect(host.querySelector('[data-chat-link-focus]')).not.toBeNull();
 	});
 
@@ -994,7 +1044,7 @@ describe('ConnectedAppsSettings chat link to an app row', () => {
 
 	it('still opens a linked account and focuses its action', async () => {
 		await linkTo('google-work', [github], [googleAccount]);
-		await vi.waitFor(() => expect(focused()).toBe('Where it works…'));
+		await vi.waitFor(() => expect(focused()).toBe('Access…'));
 		expect(document.activeElement?.closest('[data-connected-account-id]')?.getAttribute('data-connected-account-id')).toBe('google-work');
 	});
 });

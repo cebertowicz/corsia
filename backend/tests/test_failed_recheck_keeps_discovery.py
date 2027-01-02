@@ -97,12 +97,15 @@ async def test_a_recheck_that_cannot_finish_keeps_the_models_and_the_last_verdic
         assert last_check["error"] == f"claude-code usage read failed: {outcome}"
 
 
-async def test_a_usage_read_that_fails_alone_keeps_the_models(limited_added_account, monkeypatch):
+async def test_a_usage_read_that_fails_alone_leaves_the_account_unverified_not_modelless(
+        limited_added_account, monkeypatch):
+    """A usage error frame is a reply with no verdict: the login is not ready, and no model is dropped."""
     claude = limited_added_account
     await _recheck(claude, monkeypatch, _listed_with(_err("corsia-usage", "usage unavailable")))
 
-    reason, _projection, last_check = _read(claude)
-    assert reason is None
+    reason, projection, last_check = _read(claude)
+    assert reason == "account_login_unverified"
+    assert projection["resets_at"] == RESET
     assert last_check and last_check["outcome"] == "unknown"
 
 

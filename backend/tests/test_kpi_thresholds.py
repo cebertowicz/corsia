@@ -13,7 +13,7 @@ from infra.conductor import set_project_conductor
 from infra.database import get_db
 from infra.measure_registry import WorkflowOwner
 from jobs.kpi_moves import normal_range
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.test_agent_kpi_api import definition, fact
 from tests.test_measurement_api import _seed_thread
 
@@ -38,7 +38,7 @@ def seeded(isolated_db, monkeypatch, tmp_path):
     fact(db, "demo.esc", 14, {"workflow_version": "v2"})
     db.commit()
     db.close()
-    conductor = mk_session("conductor")
+    conductor = mk_thread("conductor")
     assert set_project_conductor("p", conductor)
     return tmp_path, conductor
 
@@ -205,14 +205,14 @@ def test_an_agent_report_to_a_missing_owner_is_dead_lettered(isolated_db):
 
 
 def test_a_move_that_is_not_the_reports_agent_is_refused(isolated_db):
-    mk_session("someone")
+    mk_thread("someone")
     with pytest.raises(MalformedMovementReport, match="own agent's moves"):
         deliver_movement_report_sync(_report("agent:someone"))
     assert _wakes("someone") == 0
 
 
 def test_an_agent_report_wakes_the_named_thread_and_repeats_are_noops(isolated_db):
-    mk_session("ghost")
+    mk_thread("ghost")
     first = deliver_movement_report_sync(_report("agent:ghost"))
     again = deliver_movement_report_sync(_report("agent:ghost"))
     assert [d.thread_id for d in first] == ["ghost"] and _wakes("ghost") == 1
@@ -225,3 +225,23 @@ def test_an_agent_report_wakes_the_named_thread_and_repeats_are_noops(isolated_d
 ])
 def test_normal_range_runs_from_the_review_line_to_the_best_bound(better, unit, expected):
     assert normal_range({"review": 0.85, "better": better, "unit": unit}) == expected
+
+
+@pytest.mark.parametrize("history,listed", [
+    ({"escapes": [("wake", 0), ("wake", 1)]}, False),                               # later removed
+    ({"escapes": [("wake", 0), ("off", 0)]}, False),                                # later switched off
+    ({"escapes": [("off", 0), ("digest", 0)]}, True),                               # later switched on
+    ({"gone": [("wake", 0), ("wake", 1)], "escapes": [("wake", 0)]}, True),         # one removed, one live
+])
+def test_owners_judges_each_kpi_by_its_newest_version(isolated_db, history, listed):
+    db = get_db()
+    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    _seed_thread(db, "owner", project_id="p", agent=True)
+    for name, versions in history.items():
+        for version, (alert, removed) in enumerate(versions, 1):
+            db.execute("""INSERT INTO measure_definitions(owner_thread_id,kind,name,version,spec_json,file_path,
+                file_sha256,synced_at,removed) VALUES ('owner','kpi',?,?,?,'measures.yaml','hash','2026-01-01',?)""",
+                       (name, version, json.dumps({**KPI, "alert": alert}), removed))
+    db.commit()
+    assert job._owners(db) == ([("owner", "steve", "p")] if listed else [])
+    db.close()

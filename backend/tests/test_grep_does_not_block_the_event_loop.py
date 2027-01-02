@@ -72,6 +72,86 @@ async def test_the_event_loop_keeps_running_while_grep_searches(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+async def test_the_event_loop_keeps_running_while_thread_folders_are_listed(monkeypatch, tmp_path):
+    """The pass over the ``rg --files`` listing must not run on the loop.
+
+    2026-12-15, a production stack dump taken while the server was stuck caught
+    the loop inside ``_search_roots`` -> ``_thread_folder``: one ``relative_to``
+    and one scope check per listed line, on a search folder whose listing is
+    huge. The walk itself is a subprocess, but the work over its output was not,
+    so it stopped every request. Whether that dump was the freeze's cause is
+    another question; this step being blocking is not.
+    """
+    import threading
+
+    import tools.grep_ripgrep as grep_module
+    from tools.search_scope import SearchScope
+
+    current, other = "thread-current", "thread-other"
+    # Stand in for the ``rg --files`` subprocess: what blocks is the pass over
+    # its output, so the listing is supplied as text.
+    listing = "\n".join([
+        f"{tmp_path}/src/app.py",
+        f"{tmp_path}/.threads/{current}/working/mine.md",
+        f"{tmp_path}/.threads/{other}/working/theirs.md",
+    ])
+
+    async def _fake_listing(_command, **_kwargs):
+        return grep_module._Ripgrep(listing)
+
+    listed_folders = grep_module._allowed_thread_folders
+    release = threading.Event()
+    ran_on: list[int] = []
+
+    def _slow_listing(*args, **kwargs):
+        ran_on.append(threading.get_ident())
+        # Held open until the loop has been given its chance to serve.
+        release.wait(30)
+        return listed_folders(*args, **kwargs)
+
+    monkeypatch.setattr(grep_module, "_run", _fake_listing)
+    monkeypatch.setattr(grep_module, "_allowed_thread_folders", _slow_listing)
+
+    heartbeats = 0
+
+    async def _heartbeat() -> None:
+        """Stands in for /api/health: must keep being served."""
+        nonlocal heartbeats
+        for _ in range(60):
+            await asyncio.sleep(0.01)
+            heartbeats += 1
+
+    search = asyncio.create_task(grep_module._search_roots(
+        tmp_path, None, SearchScope(current, False), None, [],
+    ))
+    heartbeat = asyncio.create_task(_heartbeat())
+
+    # The step is still held open here: it is released only once the loop has
+    # served other work while it waits in its thread.
+    while heartbeats < 10 and not search.done():
+        await asyncio.sleep(0.005)
+    assert not search.done(), (
+        "the thread-folder listing step finished without the loop serving any "
+        "other work: it is running on the event loop again"
+    )
+    assert heartbeats >= 10, (
+        f"the event loop only serviced {heartbeats} heartbeats while the "
+        "thread-folder listing step ran; a listing must not stop the platform "
+        "from answering"
+    )
+    release.set()
+    roots, _listing = await search
+    await heartbeat
+
+    # The move changes nothing about what comes back: the scope's own folder,
+    # in sorted order, and no other thread's.
+    assert roots == [tmp_path, tmp_path / ".threads" / current]
+    assert ran_on and ran_on[0] != threading.get_ident(), (
+        "the listing step ran on the event loop's own thread"
+    )
+
+
 def test_both_grep_search_paths_are_dispatched_off_the_loop():
     """Pin the call shape, so a later edit cannot quietly put it back.
 

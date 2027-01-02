@@ -3,7 +3,7 @@ import logging
 
 from connections.account_evidence import discovery_record
 from connections.account_lifecycle import change_state
-from connections.vendor_accounts import VENDORS, get_account, list_accounts
+from connections.vendor_accounts import VENDORS, get_account, list_accounts, record_auth_cleanup
 from infra.database import write_transaction
 from infra.db_async import run_in_db
 
@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 
 
 def _referenced(account_id: str, *, db) -> bool:
-    # A saved order contains every account after a reorder; disabled is an explicit choice.
+    # A disabled account is an explicit policy choice.
     if db.execute("SELECT 1 FROM provider_policies, json_each(disabled_json) WHERE json_each.value=? LIMIT 1", (account_id,)).fetchone():
         return True
     checks = (
@@ -57,7 +57,6 @@ async def settle_signin(operation) -> None:
 
 
 async def record_failed_stop(operation) -> None:
-    from connections.vendor_accounts import record_auth_cleanup
     from infra.time import utc_now_iso
 
     operation.stop_failed = True

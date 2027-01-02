@@ -47,7 +47,7 @@ describe('togglePin', () => {
 
 		await togglePin('artifact-1', 'thread-1', true, reload);
 
-		expect(get(toasts)[0]?.message).toBe("Couldn't pin");
+		expect(get(toasts)[0]?.message).toBe("Couldn’t pin");
 		expect(reload).not.toHaveBeenCalled();
 	});
 
@@ -56,6 +56,6 @@ describe('togglePin', () => {
 
 		await togglePin('artifact-1', 'thread-1', false, vi.fn());
 
-		expect(get(toasts)[0]?.message).toBe("Couldn't unpin");
+		expect(get(toasts)[0]?.message).toBe("Couldn’t unpin");
 	});
 });

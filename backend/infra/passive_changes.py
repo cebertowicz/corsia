@@ -17,7 +17,7 @@ from infra.time import utc_now_iso
 def append_corsia_agent_contact_change(
     db: sqlite3.Connection, *, user_id: str, summary: str, thread_id: str | None = None,
 ) -> None:
-    """Journal one corsia-agent contact change for a user's project agents."""
+    """Journal one corsia-agent contact change for a user's agents."""
     append_change(
         db,
         object_kind="agent_roster",
@@ -189,14 +189,13 @@ def _latest_roster_change(
 ) -> sqlite3.Row | None:
     return db.execute(
         "SELECT * FROM context_change_journal WHERE object_kind='agent_roster' "
-        "AND (object_id=? OR (object_id=? AND ? IS NOT NULL)) "
+        "AND (object_id=? OR object_id=?) "
         "AND seq>? AND seq<=? "
         "AND (actor_thread_id IS NULL OR actor_thread_id<>?) "
         "ORDER BY seq DESC LIMIT 1",
         (
             agent_roster_scope_id(user_id, project_id),
             corsia_agent_contact_scope_id(user_id),
-            project_id,
             after,
             through,
             thread_id,
@@ -232,13 +231,13 @@ def materialize_pending_digest(
     """Pull relevant unseen changes into one passive FIFO input."""
     if thread_id == "ui":  # Reserved user principal, never a runnable thread.
         return None
-    session = db.execute(
+    thread_row = db.execute(
         "SELECT user_id,project_id,last_context_change_seq FROM threads WHERE id=?",
         (thread_id,),
     ).fetchone()
-    if session is None:
+    if thread_row is None:
         raise LookupError(f"thread does not exist: {thread_id}")
-    after = int(session["last_context_change_seq"])
+    after = int(thread_row["last_context_change_seq"])
     through = _journal_head(db, thread_id)
     observed_at = utc_now_iso()
     clock = clock_event(db, thread_id, observed_at)
@@ -247,14 +246,14 @@ def materialize_pending_digest(
     rows, overflow = relevant_changes(
         db,
         thread_id=thread_id,
-        user_id=str(session["user_id"]),
-        project_id=session["project_id"],
+        user_id=str(thread_row["user_id"]),
+        project_id=thread_row["project_id"],
         after=after,
         through=through,
         watched=watched_reviews(db, thread_id),
     )
     roster_change = _latest_roster_change(
-        db, thread_id, str(session["user_id"]), session["project_id"], after, through)
+        db, thread_id, str(thread_row["user_id"]), thread_row["project_id"], after, through)
     accepted = None
     if rows or clock is not None:
         roster_content = _roster_content(db, thread_id, roster_change)

@@ -8,9 +8,12 @@ the patterns from the same builders, so the two cannot drift apart.
 from __future__ import annotations
 
 
-def attach(via: str, child_thread_id: str, node_id: str) -> str:
-    """A delegation tool attaching its worker; a reused worker gets several tasks, so both are named."""
-    return f"{via}-attach-{child_thread_id}-{node_id}"
+def attach(via: str, child_thread_id: str, node_id: str, revision: int | str) -> str:
+    """A delegation tool attaching its worker, at one revision of the task.
+
+    A reused worker gets several tasks, and can be handed the same one again.
+    """
+    return f"{via}-attach-{child_thread_id}-{node_id}-{revision}"
 
 
 def first_run_start(conductor_id: str) -> str:
@@ -31,7 +34,8 @@ def first_run_app_order(conductor_id: str, node_id: str, revision: int | str) ->
 def excluded() -> tuple[tuple[str, str], ...]:
     """``(operation, GLOB)`` for every key above: each builder with every part a wildcard."""
     return (
-        ("attach_spawned_thread", attach("*", "*", "*")),
+        # Without the revision: keys stored before it was added end at the task.
+        ("attach_spawned_thread", attach("*", "*", "*", "*").removesuffix("-*")),
         ("start", first_run_start("*")),
         ("archive_node", first_run_app_reconcile("*", "*")),
         ("reorder", first_run_app_order("*", "*", "*")),

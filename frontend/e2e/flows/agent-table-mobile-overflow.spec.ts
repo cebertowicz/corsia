@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { captureConsoleErrors, createSession, openAppPastLanding, TEST_TOKEN, waitForWsConnected, sidebarThread } from '../support/corsia';
+import { captureConsoleErrors, createThread, openAppPastLanding, TEST_TOKEN, waitForWsConnected, sidebarThread } from '../support/corsia';
 import { setFocusMode } from '../support/focusMode';
 import { injectMessage } from '../support/mock';
 
@@ -26,12 +26,12 @@ test.describe('@flow:agent-table-mobile-overflow @surface:chat agent-sent table 
 
 		await setFocusMode(request, false);
 		const consoleErrors = captureConsoleErrors(page);
-		const sessionTitle = `e2e agent-table-mobile-overflow ${Date.now()}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `e2e agent-table-mobile-overflow ${Date.now()}`;
+		const threadId = await createThread(request, threadTitle);
 
 		await injectMessage(
 			request,
-			sessionId,
+			threadId,
 			{
 				role: 'user',
 				content: WIDE_TABLE,
@@ -46,7 +46,7 @@ test.describe('@flow:agent-table-mobile-overflow @surface:chat agent-sent table 
 
 		await openAppPastLanding(page);
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-		await sidebarThread(page, sessionTitle).click({ timeout: 10_000 });
+		await sidebarThread(page, threadTitle).click({ timeout: 10_000 });
 		await waitForWsConnected(page);
 
 		const agentRow = page

@@ -33,7 +33,7 @@ def test_prepare_edit_with_active_fork_uses_one_ordinary_open_batch(review_env):
 
 @pytest.mark.asyncio
 async def test_withdrawal_between_state_read_and_handle_registration_launches_no_model_step(review_env, monkeypatch, tmp_path):
-    from core import artifact_review_runtime as runtime, fork_runtime
+    from core import artifact_review_runtime as runtime, fork_last_send, fork_runtime
     from infra.db_async import run_in_db
     from tools.document_reviews import cancel_request
 
@@ -41,13 +41,13 @@ async def test_withdrawal_between_state_read_and_handle_registration_launches_no
     text_document(db, aid, tmp_path)
     row = await run_in_db(request, db, aid)
     cold = SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer")
-    monkeypatch.setattr(runtime, "_cold_request", lambda _request_id: (row, cold))
+    monkeypatch.setattr(runtime, "_cold_request", lambda _request_id: (row, cold, ""))
     original = runtime.fork_ended
     reads = []
     model_steps = []
     source_reads = []
 
-    async def source(prepared):
+    async def source(prepared, _kind):
         source_reads.append(prepared)
         raise AssertionError("a withdrawn review must stop before source preparation")
 
@@ -63,7 +63,7 @@ async def test_withdrawal_between_state_read_and_handle_registration_launches_no
         model_steps.append(args)
         raise AssertionError("a withdrawn review must not launch a model")
 
-    monkeypatch.setattr(runtime, "_source", source)
+    monkeypatch.setattr(fork_last_send, "fork_request", source)
     monkeypatch.setattr(runtime, "fork_ended", withdraw_after_read)
     monkeypatch.setattr(fork_runtime, "invoke_fork", invoke)
     await runtime.start(row["id"])
@@ -81,7 +81,7 @@ async def test_withdrawal_between_state_read_and_handle_registration_launches_no
 async def test_cancel_mid_fork_preserves_feedback_and_starts_no_later_model_step(review_env, monkeypatch):
     from dataclasses import replace
 
-    from core import artifact_review_runtime as runtime, fork_native, fork_runtime
+    from core import artifact_review_runtime as runtime, fork_last_send, fork_native, fork_runtime
     from core.artifact_review_fork_kind import ARTIFACT_REVIEW_KIND
     from infra.db_async import run_in_db
     from llm.router import LLMResponse, ToolCallRequest
@@ -117,14 +117,14 @@ async def test_cancel_mid_fork_preserves_feedback_and_starts_no_later_model_step
             },
         )])
 
-    async def source(provider):
+    async def source(provider, _kind):
         return provider
 
     monkeypatch.setattr(registry, "execute", comment_then_cancel)
     monkeypatch.setattr(fork_native, "_get_agent", agent)
     monkeypatch.setattr(fork_native, "_provider_params", lambda *_args: {})
     monkeypatch.setattr(fork_native, "_chat_completion", complete)
-    monkeypatch.setattr(runtime, "_source", source)
+    monkeypatch.setattr(fork_last_send, "fork_request", source)
     provider = replace(_request(None), fork_id=row["fork_id"], thread_id="reviewer")
     cancel_event = asyncio.Event()
     task = asyncio.create_task(runtime._run(row["id"], provider, cancel_event))
@@ -157,16 +157,27 @@ def test_inflight_fork_comment_after_handback_or_failure_is_refused(review_env, 
 
 
 @pytest.mark.asyncio
-async def test_startup_recovery_keeps_crashed_fork_feedback_for_ordinary_delivery(review_env):
+async def test_startup_recovery_keeps_crashed_fork_feedback_for_ordinary_delivery(review_env, monkeypatch):
     from core.artifact_review_capture import reconcile_startup_reviews
     from core.fork_runtime import handles
     from infra.db_async import run_in_db
+    from plans import public
 
     db, aid = review_env
     row = await run_in_db(request, db, aid)
     await run_in_db(fork_comment, db, aid, row["id"])
     assert row["fork_id"] not in handles  # The durable row survived, its process did not.
+    # Record the hand-back's wake instead of running the reviewer's turn: a real
+    # turn that ends first closes the reviewer's batch at turn end, racing the
+    # "still open" check below.
+    driven: list[str] = []
+
+    async def record_drive(threads):
+        driven.extend(threads)
+
+    monkeypatch.setattr(public, "drive_threads", record_drive)
     assert await reconcile_startup_reviews() == [row["id"]]
+    assert driven == ["reviewer"]
     recovered = db.execute("SELECT state,reason FROM doc_review_requests WHERE id=?", (row["id"],)).fetchone()
     assert recovered[:] == ("handed_back", "interrupted")
     assert db.execute("SELECT COUNT(*) FROM doc_feedback_batch_items").fetchone()[0] == 1

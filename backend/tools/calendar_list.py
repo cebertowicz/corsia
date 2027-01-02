@@ -16,11 +16,11 @@ from typing import Any
 from connections import mail_accounts
 from connections.mail_accounts import MAIL_ACCOUNT_PARAM
 from connections.account_errors import AccountError
-from connections.calendar_document import OFFSET_REQUIRED, Invite, compose_document, parse_time, read_draft, read_invite
+from connections.calendar_document import Invite, compose_document, parse_time, read_draft, read_invite
 from infra.db_async import run_in_db
 from tools.action_drafts import DraftError
 from tools.reviewed_drafts import DraftStorageRefused, open_draft, save_draft
-from tools.action_gate import Refusal, STALE_REVISION, check_action
+from tools.action_gate import Approved, Refusal, STALE_REVISION, check_action
 from tools.base import Tool
 from tools.mail_backends import Gate, MailBackend, backend_for
 
@@ -30,7 +30,7 @@ RANGE_TOO_LARGE = "Ask for at most 31 days at a time."
 NO_OPEN_DRAFT = "Save the invite again with calendar_draft_invite and show the person."
 BAD_DOCUMENT = (
     "Not sent: the invite draft document isn't in the draft format. Save it again with "
-    "calendar_draft_invite, show the person, and wait for their reply."
+    "calendar_draft_invite and show the person."
 )
 STILL_SENDING = (
     "Not sent: an earlier send of this invite didn't finish, so it may already have gone out. "
@@ -38,9 +38,9 @@ STILL_SENDING = (
     "calendar_draft_invite and show the person."
 )
 AFTER_DRAFT = (
-    "Show the person the invite draft (link its path), end your turn, and call "
-    "calendar_send_invite only when their reply says to send it; if they ask for changes, "
-    "save again with calendar_draft_invite and show them the new version."
+    "Show the person the invite draft (link its path) and call calendar_send_invite when they "
+    "want it sent; if they ask for changes, save again with calendar_draft_invite and show them "
+    "the new version."
 )
 OTHER_ACCOUNT = "This invite was drafted from {address}; save a new one (omit draft_id) to use another account."
 
@@ -184,8 +184,8 @@ class CalendarSendInviteTool(Tool):
 
     @property
     def description(self) -> str:
-        return ("Send a saved invite draft, from the account it was drafted from, after the person "
-                "says to send it; attendees get emails")
+        return ("Send a saved invite draft, from the account it was drafted from, when the person "
+                "wants it sent; attendees get emails")
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -209,10 +209,10 @@ class CalendarSendInviteTool(Tool):
             return "Error: Not sent: couldn't check the invite draft. Try again."
         if isinstance(prepared, str):
             return prepared
-        backend, account, invite = prepared
-        return await backend.send_invite(draft_id, account, invite, GATE)
+        approved, backend, account, invite = prepared
+        return await backend.send_invite(approved, account, invite, GATE)
 
-    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[MailBackend, dict, Invite] | str:
+    async def _prepare(self, thread_id: Any, draft_id: str, revision: str) -> tuple[Approved, MailBackend, dict, Invite] | str:
         row = await run_in_db(open_draft, str(thread_id), draft_id, "invite")
         if row is None:
             return f"Error: {NO_OPEN_DRAFT}"
@@ -234,4 +234,4 @@ class CalendarSendInviteTool(Tool):
             return f"Error: Not sent: {exc}"
         if str(account["address"]).lower() != draft.address.lower():
             return f"Error: {BAD_DOCUMENT}"
-        return backend, account, draft.invite
+        return verdict, backend, account, draft.invite

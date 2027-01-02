@@ -16,9 +16,7 @@ from infra.plan_pane_views_schema import PLAN_PANE_VIEWS_SCHEMA_SQL
 from infra.plan_status_schema import PLAN_STATUS_DIRTY_SCHEMA_SQL
 from infra.unattributed_dispatch_schema import UNATTRIBUTED_DISPATCH_SCHEMA_SQL
 
-#: A hold's identity never changes and it is cleared once. Its own constant so
-#: a schema step that must rewrite one recorded fact re-creates this guard
-#: from the one definition (migration_58_to_59).
+#: A hold's identity never changes and it is cleared once.
 HOLD_UPDATE_GUARD_SQL = """
     CREATE TRIGGER IF NOT EXISTS restrict_plan_hold_update
     BEFORE UPDATE ON plan_node_holds
@@ -41,6 +39,17 @@ HOLD_UPDATE_GUARD_SQL = """
     END;
 """
 
+#: The open tasks assigned to the person, by plan: Activity's queue finds the plans that
+#: hold one (``plans.activity_rows``) on every poll. Without this index that read steps
+#: through every node of every plan the person's threads own. It holds only open person
+#: tasks, so it stays as small as the person's to-do list.
+USER_OPEN_TASK_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_plan_nodes_user_open
+        ON plan_nodes(plan_id)
+        WHERE assignee='user' AND kind='task' AND state IN ('pending','active')
+          AND archived_at IS NULL;
+"""
+
 STRUCTURED_PLAN_SCHEMA_SQL = f"""
     CREATE TABLE IF NOT EXISTS plans (
         id TEXT PRIMARY KEY,
@@ -58,6 +67,10 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
         -- time), or null when none is armed. Written and read by
         -- plans.later_review; also armed once by migration 195->196.
         later_review_at TEXT,
+        -- When the last review wake for this plan's Later pile was sent (ISO
+        -- time), or null when the pile has never been reviewed. Written and
+        -- read by plans.later_review; added by migration 209->210.
+        later_reviewed_at TEXT,
         UNIQUE(owner_kind, owner_id)
     );
     CREATE INDEX IF NOT EXISTS idx_plans_parent ON plans(parent_plan_id);
@@ -123,6 +136,7 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_spawned_thread ON plan_nodes(spawned_thread_id);
     CREATE INDEX IF NOT EXISTS idx_plan_nodes_executor_thread ON plan_nodes(executor_thread_id);
     {NODE_AGGREGATE_INDEXES_SQL}
+    {USER_OPEN_TASK_INDEX_SQL}
 
     CREATE TABLE IF NOT EXISTS plan_node_dependencies (
         node_id TEXT NOT NULL REFERENCES plan_nodes(id) ON DELETE CASCADE,
@@ -275,11 +289,6 @@ STRUCTURED_PLAN_SCHEMA_SQL = f"""
     BEGIN
         SELECT RAISE(ABORT, 'plan holds cannot be deleted');
     END;
-    -- Deferrals belong to open asks; watches alone end them, so no condition is stored here.
-    CREATE TABLE IF NOT EXISTS plan_ask_deferrals (
-        hold_id TEXT PRIMARY KEY REFERENCES plan_node_holds(id),
-        deferred_at TEXT NOT NULL
-    );
 """ + HOLD_UPDATE_GUARD_SQL + PLAN_STATUS_DIRTY_SCHEMA_SQL + f"""
     CREATE TABLE IF NOT EXISTS plan_node_artifact_links (
         node_id TEXT NOT NULL REFERENCES plan_nodes(id) ON DELETE CASCADE,

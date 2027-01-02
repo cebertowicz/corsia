@@ -9,7 +9,7 @@
 	import { setContext } from 'svelte';
 	import { canvasCompact, artifactTabSheetOpen, paneOverlay, shellCanvas, SETTLED_LEAF_WIDTH } from '$lib/stores/artifactCanvas';
 	import {
-		threadWorkspaces, splitWidth as splitWidthStore, emptyWorkspace, setActiveSurface,
+		threadWorkspaces, splitWidth as splitWidthStore, shownWorkspace, setActiveSurface,
 		setActiveTab, setLeafVisible,
 	} from '$lib/stores/artifactWorkspace';
 	import { computeSplitLayout, ARTIFACT_MIN, DIVIDER_WIDTH, PANE_DRAWER_WIDTH, isCompactCanvas, settledLeafWidth } from '$lib/artifactSplitLayout';
@@ -18,6 +18,7 @@
 	import { tabDocumentImage } from '$lib/stores/tabViewState';
 	import { returnToPlanNode } from '$lib/planLeafReturn';
 	import { releaseDisplayedDocument, updateDocumentOpenCapability } from '$lib/ws/presence';
+	import type { OpenLightbox } from '$lib/lightbox';
 
 	let {
 		threadId,
@@ -25,19 +26,17 @@
 		isDraggingOver,
 		onOpenLightbox,
 		onAutoCreateThread,
-		onOpenDocuments,
 		onArtifactHeaderInset = () => {},
 	}: {
 		threadId: string | null;
 		chatPanelRef?: ChatPanel;
 		isDraggingOver: boolean;
-		onOpenLightbox: (url: string) => void;
+		onOpenLightbox: OpenLightbox;
 		onAutoCreateThread: () => Promise<void>;
-		onOpenDocuments?: (documentId?: string) => void;
 		onArtifactHeaderInset?: (width: number | null) => void;
 	} = $props();
 
-	const workspace = $derived(threadId ? ($threadWorkspaces[threadId] ?? emptyWorkspace()) : emptyWorkspace());
+	const workspace = $derived(shownWorkspace($threadWorkspaces, threadId));
 	const hasTabs = $derived(workspace.tabs.length > 0);
 	const activeTab = $derived(workspace.tabs.find((tab) => tab.instanceId === workspace.activeTabId) ?? null);
 
@@ -162,7 +161,7 @@
 			setLeafVisible(tid, true);
 			setActiveSurface(tid, 'artifact');
 			artifactTabSheetOpen.set(false);
-		});
+		}, true);
 	}
 </script>
 
@@ -171,7 +170,7 @@
 	<!-- ChatPanel stays mounted in compact so its scroll position, composer
 	     draft, and in-flight turn survive flipping to the artifact and back. -->
 	<div class="chat-col" data-drop-default-surface class:offscreen={artifactFullCanvas} onclick={onChatClick} onkeydown={onChatKeydown} oninput={onChatInput}>
-		<ChatPanel bind:this={chatPanelRef} {isDraggingOver} {onOpenLightbox} {onAutoCreateThread} {onOpenDocuments} visibleDocumentArtifactId={visibleDocumentId} artifactPaneOpen={leafMode === 'expanded'} />
+		<ChatPanel bind:this={chatPanelRef} {isDraggingOver} {onOpenLightbox} {onAutoCreateThread} visibleDocumentArtifactId={visibleDocumentId} artifactPaneOpen={leafMode === 'expanded'} />
 	</div>
 	{#if leafMode === 'expanded'}
 		<CanvasSplitDivider {artifactWidth} {canvasWidth} onResize={onDividerResize} />
@@ -179,6 +178,7 @@
 	{#if leafMode}
 		<div
 			class="leaf-col"
+			data-notice-clear={leafMode === 'expanded' ? '' : undefined}
 			class:rail={leafMode === 'rail'}
 			class:full={leafMode === 'compact'}
 			style={leafMode === 'expanded' ? `width:${artifactWidth}px` : ''}
@@ -205,12 +205,7 @@
 {/if}
 
 <style>
-	/* A status banner pushes the split down in flow. The split reaches back up under it, its padding keeping the
-	   columns where they are, so the expanded leaf can hold its tab strip in the header band above the banner. */
-	.split {
-		flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden;
-		margin-top: calc(-1 * var(--status-banners-height, 0px)); padding-top: var(--status-banners-height, 0px);
-	}
+	.split { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 	/* In compact, the visible surface ends at the Workspace overlay. */
 	.split.compact { padding-inline-end: var(--pane-overlay-inset, 0px); }
 	.chat-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }

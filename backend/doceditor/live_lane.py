@@ -9,11 +9,12 @@ import logging
 import sqlite3
 from typing import TYPE_CHECKING, Literal
 
-from doceditor import live_events
+from doceditor import health_records, live_events
 from doceditor.live_author import agent_author
 from doceditor.live_candidate import build_candidate
-from doceditor.live_comments import candidate_ranges
+from doceditor.live_comments import candidate_places, judge_outside_write, settle_places
 from doceditor.live_document import LiveDocument, file_hash
+from doceditor.live_file_gone import FileGoneNotice
 from doceditor.live_store import StoreRefused
 from doceditor.live_lane_record import record_candidate
 from doceditor.live_publication_record import Publication, WriteActor
@@ -71,6 +72,7 @@ class DocumentLane:
         self._queue: deque[_Queued] = deque()
         self._worker: asyncio.Task | None = None
         self.closed = False
+        self.file_gone = FileGoneNotice(live)
         from doceditor.live_retry import LaneRecoveryRetry
         self.retry = LaneRecoveryRetry(self)
 
@@ -226,10 +228,38 @@ class DocumentLane:
             update = fork.get_update(previous)
             state = fork.get_update()
             async with live.committer_lock:
+                judgement, fell_back = await judge_outside_write(live, fork, self.artifact_id)
                 await asyncio.to_thread(live.store.commit_import, update, state, current_hash)
                 await live.apply_committed(update, state, current_hash)
+                # No await since the merge was announced: a browser asking where the comments are sees these.
+                fell_back = fell_back or settle_places(live, judgement)
+            # on_disk is set before the record below awaits: a database write can wait seconds on the
+            # write lock, and another coroutine must never read a stale hash in that window.
             live.on_disk = (current_hash, text)
+            if fell_back and self.artifact_id:
+                # Recorded off the lane and never under the committer lock: the comments have already
+                # followed the diff, and this never fails the import.
+                await asyncio.to_thread(health_records.outside_write_reanchored, self.artifact_id)
         return current_hash
+
+    async def take_outside_change(self) -> None:
+        """Bring a change written to the file from outside CORSIA into the open document now.
+
+        With a write pending, recovery settles it against the file, and an outside change found then
+        is held for the person's choice, so nothing is taken in here. CORSIA's own moves close the document
+        first (the move hold); a file another program removed or renamed is shown as gone, the text kept, until
+        it is back. That is looked for with a write pending too: recovery can't settle one with no file to read.
+        """
+        try:
+            if await asyncio.to_thread(self.live.store.pending) is not None:
+                await asyncio.to_thread(self.live.path.stat)
+            else:
+                await self._import()
+        except FileNotFoundError as error:
+            if error.filename == str(self.live.path) and await self.file_gone.gone() and self.artifact_id:
+                await asyncio.to_thread(health_records.file_gone_while_open, self.artifact_id)
+            return
+        await self.file_gone.back()
 
     # Candidate construction stays in live_candidate; durable recording in live_lane_record.
 
@@ -270,7 +300,7 @@ class DocumentLane:
         if accepted:
             operation = replace(operation, accepted=tuple(accepted))
         text = str(fork["text"])
-        ranges = candidate_ranges(self.live, fork)
+        places = candidate_places(self.live, fork)
         await self.validate_actor(text, operation.actor)
         publication = await self.policy(operation, text) if self.policy else None
         merged = operation.kind == "write" and text != operation.content
@@ -281,7 +311,7 @@ class DocumentLane:
         # never able to fail it.
         writer = await agent_author(operation.actor, operation.kind)
         if publication is not None:
-            publication = replace(publication, ranges=ranges)
+            publication = replace(publication, **places, typed=operation.kind == "flush")
         record = await record_candidate(self.live, fork, prior_hash, publication, operation)
         await _checkpoint("record")
         try:
@@ -352,9 +382,9 @@ class DocumentLane:
     async def restore(self, operation: Operation, expected_sha256: str) -> WriteResult:
         """Run a whole-text replace only while the live text still hashes to ``expected_sha256``, the
         text the person restored from; checked in this lane's turn, so no write lands in between. An
-        edit made outside CORSIA is taken in first, so it counts as a change and is never replaced,
-        including one caught at the rename, whose re-run checks again. Stale, it writes nothing; the
-        next save of the document records that edit."""
+        outside edit seen before the final check counts as a change, and a rejected attempt rechecks.
+        Another writer can still race the final check and rename. A stale attempt writes nothing;
+        the next save of the document records that edit."""
         return await self._submit(lambda: self._execute(operation, expected_sha256))
 
     async def choose(self, kind: Literal["corsia", "file"], *, actor: WriteActor | None = None,

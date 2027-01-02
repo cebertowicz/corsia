@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Page } from './support/test';
-import { chatComposer, createSession, openAppPastLanding, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
+import { chatComposer, createThread, openAppPastLanding, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from './support/corsia';
 import { injectMessage, seedMockResponses } from './support/mock';
 import { commentEditor, commentEditorClosed, commentOnMessage } from './support/chatComments';
 
@@ -39,7 +39,7 @@ for (const size of [1440, 393]) for (const scheme of ['light', 'dark'] as const)
 		test('stored comments stay out of the chat bubble', async ({ page, request }) => {
 			test.setTimeout(120_000);
 			const title = `Stored ${size} ${scheme}`;
-			const thread = await createSession(request, title);
+			const thread = await createThread(request, title);
 			const quote = 'A long quoted sentence with source context. '.repeat(30);
 			const note = 'A long note with a question about this comment. '.repeat(30);
 			await injectMessage(request, thread, { role: 'user', content: 'A message', metadata: { reply_context: { comments: [{ id: 'c1', seq: 1, from_off: 0, to_off: quote.length, quote, anchor_prefix: '', anchor_suffix: '', note, cid: 'c1' }] } } }, TEST_TOKEN);
@@ -58,7 +58,7 @@ for (const size of [1440, 393]) for (const scheme of ['light', 'dark'] as const)
 		test('select, post and send', async ({ page, request }) => {
 			test.setTimeout(120_000);
 			const title = `Comments ${size} ${scheme}`;
-			const thread = await createSession(request, title);
+			const thread = await createThread(request, title);
 			const id = await injectMessage(request, thread, { role: 'assistant', content: text, metadata: { for_user: true } }, TEST_TOKEN);
 			await seedMockResponses(request, [...notes, 'typed'].map(note => ({ content: `Received ${note}` })));
 			await openAppPastLanding(page);

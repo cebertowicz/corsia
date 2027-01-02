@@ -3,10 +3,9 @@
  * The count comes from the server's open time (`$lib/api/openTime`); the row
  * only asks for it and phrases it.
  */
-import { readable } from 'svelte/store';
 import type { OperatorNode } from '$lib/api/plans';
 import type { OpenTimeQuery } from '$lib/api/openTime';
-import { parseWsTimestamp } from '$lib/time';
+import { parseWsTimestamp, tickingClock } from '$lib/time';
 import { UNKNOWN_STEP, type LiveStep } from './planLiveStep';
 
 /**
@@ -41,8 +40,4 @@ export function liveStepLabel(step: LiveStep, openMs: number | null): string {
 const TICK_MS = 15_000;
 
 /** One shared clock for every live row, running only while a row shows. */
-export const liveStepClock = readable(Date.now(), (set) => {
-	set(Date.now());
-	const timer = setInterval(() => set(Date.now()), TICK_MS);
-	return () => clearInterval(timer);
-});
+export const liveStepClock = tickingClock(TICK_MS);

@@ -6,7 +6,7 @@ import hashlib
 import json
 
 from infra.packed_rows import fetch_all
-from plans import aggregates, node_states, open_tree, wait_causes
+from plans import aggregates, node_states, open_tree, parked_work, wait_causes
 from plans.delegation_epoch import (  # noqa: F401
     delegated_work_returned, open_delegated_node_ids, open_delegated_work, open_row_sql,
 )
@@ -44,7 +44,10 @@ _WALKING = PlanState(
 )
 
 
-def _plan_state(connection, plan_id: str, memo: dict[str, PlanState], *, plan=None, nodes=None, tree=None):
+def _plan_state(
+    connection, plan_id: str, memo: dict[str, PlanState], *, plan=None, nodes=None, tree=None,
+    projected=None, use_open: bool | None = None, has_later: bool | None = None,
+):
     from plans import admission, service
 
     walked = memo.get(plan_id)
@@ -57,7 +60,7 @@ def _plan_state(connection, plan_id: str, memo: dict[str, PlanState], *, plan=No
         plan = service._plan_row(connection, plan_id)
     settled_done = settled_failed = 0  # no full rows: the open tree, plus the stored settled leaves
     open_ids: open_tree.UnarchivedIds | None = None
-    if nodes is None and aggregates.ready(connection):
+    if nodes is None and (aggregates.ready(connection) if use_open is None else use_open):
         tree = tree or open_tree.load(connection, plan_id)
         rows, counted = open_tree.leaves(tree), open_tree.in_play(tree)
         settled_done, settled_failed = open_tree.settled_leaves_in_play(tree)
@@ -66,8 +69,11 @@ def _plan_state(connection, plan_id: str, memo: dict[str, PlanState], *, plan=No
         nodes = service._plan_tree_rows(connection, plan_id) if nodes is None else nodes
         rows, counted = node_states.leaves(nodes), node_states.in_play(nodes)
     done = settled_done + sum(row["state"] in service._ACCEPTED_STATES for row in counted)
-    incomplete = [row for row in rows if row["state"] not in service._TERMINAL_STATES]
-    projected = admission.project_many([(row, plan) for row in incomplete], db=connection, memo=memo)
+    incomplete = node_states.incomplete_leaves(rows)
+    if projected is None:
+        projected = admission.project_many([(row, plan) for row in incomplete], db=connection, memo=memo)
+    else:
+        projected = {str(row["id"]): projected[str(row["id"])] for row in incomplete}
     executions = [projected[str(row["id"])] for row in incomplete]
     conditions = [execution["condition"] for execution in executions]
     # A step waiting on its delegated child is this plan moving: the child's
@@ -80,6 +86,8 @@ def _plan_state(connection, plan_id: str, memo: dict[str, PlanState], *, plan=No
         wait_causes.child_is_working(execution) for execution in executions
     )
     moving = running or delegated_moving
+    if has_later is None:
+        has_later = node_states.later_ready(connection)
     state = PlanState(
         progress=Progress(
             done=done, total=len(counted) + settled_done + settled_failed,
@@ -91,6 +99,19 @@ def _plan_state(connection, plan_id: str, memo: dict[str, PlanState], *, plan=No
         ),
         moving=moving,
         delegated_moving=delegated_moving,
+        open_above=sum(
+            row["state"] not in service._TERMINAL_STATES
+            and (not has_later or not row["later"])
+            for row in counted
+        ),
+        parked_commitments=parked_work.parked_commitments(
+            incomplete,
+            {
+                key: "running" if wait_causes.child_is_working(execution) else execution["condition"]
+                for key, execution in projected.items()
+            },
+            {key: execution["causes"] for key, execution in projected.items()},
+        ),
     )
     memo[plan_id] = state
     return state
@@ -147,7 +168,7 @@ def movable_leaf_sql(alias: str) -> str:
     return f"""{alias}.archived_at IS NULL
         AND {alias}.state IN ('pending','active')
         AND COALESCE({alias}.assignee,'') <> 'user'
-        AND NOT {node_states.has_child_in_work_sql(alias)}
+        AND NOT {node_states.parent_sql(alias)}
         AND NOT EXISTS (
           SELECT 1 FROM plan_node_holds h
            WHERE h.node_id={alias}.id AND h.cleared_at IS NULL
@@ -191,7 +212,7 @@ _LIVE_LEAVES_SQL = f"""
     WHERE n.plan_id=? AND n.archived_at IS NULL{{open_only}}{{later_only}}
       AND COALESCE(n.assignee,'') <> 'user'
       AND n.state IN ('pending','active','review_requested')
-      AND NOT {node_states.has_child_in_work_sql('n')}
+      AND NOT {node_states.parent_sql('n')}
     ORDER BY n.id"""
 
 
@@ -310,7 +331,7 @@ def actionable_leaves(connection, plan, *, executor: str | None = None):
 
 
 def later_leaves(connection, thread_id: str) -> list:
-    """Return the open leaf work below the cut in this thread's active plan.
+    """Return the open leaf work below the cut in this thread's active or paused plan.
 
     Nobody's actionable work, so no liveness wake counts it, yet it is
     unfinished: a delegated worker that stops with only this left has not
@@ -319,7 +340,7 @@ def later_leaves(connection, thread_id: str) -> list:
     if not node_states.later_ready(connection):
         return []
     plan = connection.execute(
-        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=? AND state='active'",
+        "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=? AND state IN ('active','paused')",
         (thread_id,),
     ).fetchone()
     if plan is None:

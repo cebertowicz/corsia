@@ -47,7 +47,7 @@ class _Thread:
             "delivery_intent TEXT)"
         )
         self.conn.execute(
-            "CREATE UNIQUE INDEX idx_messages_session_seq ON messages(thread_id, seq)"
+            "CREATE UNIQUE INDEX idx_messages_thread_seq ON messages(thread_id, seq)"
         )
         self.conn.execute(
             "CREATE INDEX idx_messages_active_turn ON messages(active_turn_id, input_order)"
@@ -269,7 +269,7 @@ def test_legacy_thread_page_seeks_positions_instead_of_sorting_the_thread():
     # Positioned rows are read down the position index, not sorted with the
     # whole thread under one ORDER BY.
     assert anchor_plans and all(
-        any("idx_messages_session_seq (thread_id=? AND seq>?)" in step for step in plan)
+        any("idx_messages_thread_seq (thread_id=? AND seq>?)" in step for step in plan)
         for plan in anchor_plans
     ), anchor_plans
 

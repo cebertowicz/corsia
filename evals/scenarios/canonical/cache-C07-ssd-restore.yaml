@@ -49,15 +49,15 @@ pre_conditions:
     args:
       model: "qwen-3.6-35b-a3b"
       pin: false
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c07_ssd
+      thread_id: sess_c07_ssd
 
 steps:
   - action: run_seeded_dialog
     args:
-      session_id: sess_c07_ssd
+      thread_id: sess_c07_ssd
       model: "qwen-3.6-35b-a3b"
       length: 10
       timeout_ms_per_turn: 90000
@@ -68,11 +68,11 @@ steps:
       timeout_ms: 60000
   - action: user_send
     args:
-      session_id: sess_c07_ssd
+      thread_id: sess_c07_ssd
       content: "Continue: summarize what we've discussed so far."
   - action: wait_for_event
     args:
-      session_id: sess_c07_ssd
+      thread_id: sess_c07_ssd
       event: turn_completed
       timeout_ms: 120000
 

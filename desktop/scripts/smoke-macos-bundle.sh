@@ -44,13 +44,24 @@ readonly APP="$TEMP_ROOT/relocated/CORSIA.app"
 mkdir -p "$(dirname "$APP")"
 ditto "$SOURCE_APP" "$APP"
 readonly RESOURCES="$APP/Contents/Resources"
-readonly PYTHON="$RESOURCES/python/bin/python3"
+readonly PYTHON="$RESOURCES/python314t/bin/python3"
+readonly SERVER="$RESOURCES/python314t/libexec/CORSIA"
+readonly PACKAGES="$RESOURCES/python314t/backend-packages"
+[ -x "$SERVER" ] || { echo "error: named interpreter is missing or not executable: $SERVER" >&2; exit 1; }
+[ ! -e "$RESOURCES/python/bin/CORSIA" ] || { echo "error: CORSIA in python/bin would shadow the corsia command on agent PATHs" >&2; exit 1; }
+codesign -d --entitlements :- "$SERVER" >"$TEMP_ROOT/entitlements.plist" 2>/dev/null
+"$PYTHON" -I -c 'import plistlib, sys; assert plistlib.load(open(sys.argv[1], "rb")) == plistlib.load(open(sys.argv[2], "rb"))' \
+  "$TEMP_ROOT/entitlements.plist" "$ROOT/desktop/src-tauri/Entitlements.plist"
+printf 'entitlements=server verified\n'
+process_name() {
+  "$PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv[2]); import psutil; print(psutil.Process(int(sys.argv[1])).name())' "$1" "$PACKAGES"
+}
 readonly GIT="$RESOURCES/bin/git"
 readonly GIT_CORE="$RESOURCES/libexec/git-core"
 readonly GIT_HTTP="$GIT_CORE/git-remote-http"
-readonly GIT_VERSION="2.53.0"
+readonly GIT_VERSION="2.53.1"
 readonly GIT_ARCHIVE="git-${GIT_VERSION}.tar.xz"
-readonly GIT_SHA256="5818bd7d80b061bbbdfec8a433d609dc8818a05991f731ffc4a561e2ca18c653"
+readonly GIT_SHA256="5b1ddf295034a3b0d86101a626fbf530a5ce733eb1bcbd98b79aef5cd39a205e"
 readonly GIT_SIZE_LIMIT_KIB=60000
 # git itself plus the transport built-ins Git runs by their dashed names.
 readonly GIT_CORE_COPY_LIMIT=4
@@ -152,21 +163,27 @@ env -i \
   "$RESOURCES/bin/corsia-service" --host 127.0.0.1 --port "$port" \
   >"$TEMP_ROOT/backend.log" 2>&1 &
 BACKEND_PID=$!
+service_log="$(PYTHONPATH="$RESOURCES/backend" "$PYTHON" -c 'from pathlib import Path; from infra.log_files import logs_dir; import sys; print(logs_dir(Path(sys.argv[1]), home=Path(sys.argv[2])) / "service.log")' "$TEMP_ROOT/state" "$TEMP_ROOT/home")"
 startup_receipt="CORSIA bundled backend startup: state_dir=$TEMP_ROOT/state db_path=$TEMP_ROOT/state/corsia.db port=$port workspace=$TEMP_ROOT/workspace"
 for _ in $(seq 1 30); do
-  if grep -F "$startup_receipt" "$TEMP_ROOT/state/logs/service.log" >/dev/null 2>&1; then break; fi
+  if grep -F "$startup_receipt" "$service_log" >/dev/null 2>&1; then break; fi
   sleep 1
 done
-grep -F "$startup_receipt" "$TEMP_ROOT/state/logs/service.log"
+grep -F "$startup_receipt" "$service_log"
 for _ in $(seq 1 30); do
   if curl --fail --silent "http://127.0.0.1:$port/api/health" >"$TEMP_ROOT/health.json"; then break; fi
   sleep 1
 done
 grep -q '"status":"ok"' "$TEMP_ROOT/health.json"
+server_name="$(process_name "$BACKEND_PID")"
+printf 'server-process-name=%s\n' "$server_name"
+[ "$server_name" = CORSIA ] || { echo "error: unexpected server process name" >&2; exit 1; }
+"$PYTHON" -I -c 'import sys; sys.path.insert(0, sys.argv[2]); import psutil; assert "PYTHON_GIL" not in psutil.Process(int(sys.argv[1])).environ(), "service leaked PYTHON_GIL"' "$BACKEND_PID" "$PACKAGES"
+grep -F 'backend startup: GIL enabled=False' "$service_log"
 curl --fail --silent "http://127.0.0.1:$port/api/version" >"$TEMP_ROOT/version.json"
 # Both the service's PATH and every Git its backend ran (version reads it) lead
 # to the bundle, not the shims ahead of the system paths.
-service_git="$(sed -n 's/^CORSIA bundled backend: git=//p' "$TEMP_ROOT/state/logs/service.log")"
+service_git="$(sed -n 's/^CORSIA bundled backend: git=//p' "$service_log")"
 printf 'service-git=%s\n' "$service_git"
 [ "$service_git" -ef "$GIT_CORE/git" ] || { echo "error: the service resolves git to ${service_git:-nothing}, not the bundle" >&2; exit 1; }
 touch "$TEMP_ROOT/service-git-trace.log"
@@ -179,6 +196,21 @@ done < <(sed -n 's/.*trace: resolved executable dir: //p' "$TEMP_ROOT/service-gi
 "$RESOURCES/bin/omlx" --version
 "$RESOURCES/bin/agent-browser" --version
 "$RESOURCES/libexec/gws" --version | head -1
+# The server's searches start the app's own ripgrep by full path, never an rg found first on the PATH.
+readonly RIPGREP="$RESOURCES/libexec/rg"
+[ -f "$RESOURCES/licenses/ripgrep/LICENSE-MIT" ] || { echo "error: bundled ripgrep license is missing" >&2; exit 1; }
+"$RIPGREP" --version | head -1
+assert_system_libraries "$RIPGREP"
+if "$RIPGREP" --pcre2-version >/dev/null 2>&1; then echo "error: bundled ripgrep carries PCRE2" >&2; exit 1; fi
+printf 'bundled-ripgrep-uncompressed-kib=%s\n' "$(du -sk "$RIPGREP" | awk '{print $1}')"
+mkdir -p "$TEMP_ROOT/path-rg"
+printf '#!/bin/sh\necho "rg $*" >> "%s"\nexit 99\n' "$TEMP_ROOT/path-rg-calls" > "$TEMP_ROOT/path-rg/rg"
+chmod 0755 "$TEMP_ROOT/path-rg/rg"
+env -i HOME="$TEMP_ROOT/home" TMPDIR="$TEMP_ROOT" PATH="$TEMP_ROOT/path-rg:/usr/bin:/bin" \
+  CORSIA_TEST_MODE=1 CORSIA_ANALYTICS_DISABLE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$RESOURCES/backend:$PACKAGES" \
+  CORSIA_WORKSPACE="$TEMP_ROOT/workspace" CORSIA_STATE_DIR="$TEMP_ROOT/state" \
+  "$PYTHON" -P "$ROOT/desktop/scripts/smoke_bundled_ripgrep.py" "$RIPGREP" "$TEMP_ROOT/workspace"
+[ ! -e "$TEMP_ROOT/path-rg-calls" ] || { echo "error: a search ran the rg on the PATH:" >&2; cat "$TEMP_ROOT/path-rg-calls" >&2; exit 1; }
 # The bundled sandbox really confines a shell that reaches the bundled Python read-only. This
 # runner is not itself inside a sandbox, so the nested run is real; it is what every agent shell is.
 "$RESOURCES/bin/safehouse" --version
@@ -188,7 +220,7 @@ sandbox_out="$("$RESOURCES/bin/safehouse" --workdir= --trust-workdir-config=fals
   || { echo "error: the bundled safehouse could not run the bundled Python" >&2; exit 1; }
 printf 'sandboxed-python=%s\n' "$sandbox_out"
 case "$sandbox_out" in 1$'\n'pip\ *) ;; *) echo "error: unexpected sandboxed Python output" >&2; exit 1 ;; esac
-PYTHONPATH="$RESOURCES/python/omlx-packages" "$PYTHON" -c 'import mlx.core as mx; value = mx.sum(mx.ones((1024, 1024)) @ mx.ones((1024, 1024))); mx.eval(value); print(f"MLX device={mx.default_device()} value={value.item()}")'
+PYTHONPATH="$RESOURCES/python/omlx-packages" "$RESOURCES/python/bin/python3" -c 'import mlx.core as mx; value = mx.sum(mx.ones((1024, 1024)) @ mx.ones((1024, 1024))); mx.eval(value); print(f"MLX device={mx.default_device()} value={value.item()}")'
 codesign --verify --deep --strict --verbose=2 "$APP"
 [ ! -e "$SYSTEM_GIT_CALLS" ] || { echo "error: a system Git shim ran:" >&2; cat "$SYSTEM_GIT_CALLS" >&2; exit 1; }
 printf 'health=%s\n' "$(cat "$TEMP_ROOT/health.json")"

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
-from infra.db_async import run_in_db
-from infra.delegation_status import model_switch_status, read_delegate_status
+from infra.db_async import run_in_db, run_read
+from infra.delegation_status import model_switch_status, read_delegate_status, refused_status_text
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.queries import get_thread_for_user
 from infra.send_service import SendRejected, send_thread_input
@@ -14,7 +14,9 @@ from infra.send_types import InboxQueuedInput
 from infra.thread_input_types import held_admission_line
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from tools.base import Tool
+from tools.delegation_effort import EFFORT_FIELD, admit_effort, create_thread_effort
 from tools.delegation_completion import completion_refusal as _completion_refusal, resolve_child_turn_for_parent
+from tools.delegation_send_context import _queued_result
 
 
 def _clean(value: Any) -> str | None:
@@ -99,29 +101,18 @@ def _require_context(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]] | str
     return thread_id, ctx
 
 
+async def read_context(
+    kwargs: dict[str, Any], resolve: Callable[[dict[str, Any]], Any] | None = None,
+) -> tuple[str, dict[str, Any]] | str:
+    """``_require_context``'s answer, read off the event loop so a slow read delays only this call.
+
+    ``resolve`` is the caller's own name for that lookup, when it has one.
+    """
+    return await run_read(resolve or _require_context, kwargs)
+
+
 def _json(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True)
-
-
-def _queued_result(thread_id: str, result: InboxQueuedInput) -> dict:
-    """Render one durable message-FIFO receipt and any admission hold."""
-    receipt = result.receipt
-    payload = {
-        "ok": True,
-        "status": "queued",
-        "queue_kind": "messages",
-        "thread_id": thread_id,
-        "duplicate": result.duplicate,
-        "queued": {
-            "message_id": receipt.message_id,
-            "queue_order": receipt.input_order,
-            "created_at": receipt.created_at,
-            "delivery_revision": receipt.delivery_revision,
-        },
-    }
-    if result.held_line is not None:
-        payload["held"] = result.held_line
-    return payload
 
 
 def _tool_schema(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -208,7 +199,7 @@ class DelegateCreateThreadTool(Tool):
         return (
             "Create a CORSIA thread for delegated work. Use thread_kind=chat for "
             "a visible thread the user may enter; use thread_kind=subagent for a "
-            "hidden child and provide parent_thread_id or rely on the current thread."
+            "hidden child of the current thread."
         )
 
     @property
@@ -235,20 +226,24 @@ class DelegateCreateThreadTool(Tool):
                 },
                 "parent_thread_id": {
                     "type": ["string", "null"],
-                    "description": "Parent/provenance thread. Defaults to current thread for subagents.",
+                    "description": "For thread_kind=chat: the thread this chat came from. Leave it out for a subagent; its parent is always the current thread.",
                 },
+                "effort": EFFORT_FIELD,
             },
             ["model"],
         )
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         current_id, current = context
         thread_kind = kwargs.get("thread_kind") or "chat"
         if thread_kind not in {"chat", "subagent"}:
             return "Error: thread_kind must be chat or subagent"
+        effort, effort_error = create_thread_effort(kwargs, thread_kind)
+        if effort_error:
+            return effort_error
         from infra.delegation import DelegationModelRequired, require_explicit_thread_model
 
         requested = _requested_model_id(kwargs.get("model"), kwargs.get("provider"))
@@ -256,10 +251,16 @@ class DelegateCreateThreadTool(Tool):
             model = require_explicit_thread_model(requested)
         except DelegationModelRequired as e:
             return f"Error: {e}"
-        model, refusal = await run_in_db(lambda: eligible_delegation_model(model, **dispatch_scope(kwargs, current.get("project_id"))))
-        if refusal:
-            return f"Error: {refusal}"
         parent_thread_id = _clean(kwargs.get("parent_thread_id"))
+        scope = dispatch_scope(kwargs, current.get("project_id"), started_by=(current_id, parent_thread_id))
+        receipt: dict[str, str] = {}
+        if effort is None:
+            model, refusal = await run_in_db(lambda: eligible_delegation_model(model, **scope))
+            refusal = refusal and f"Error: {refusal}"
+        else:
+            model, receipt, refusal = await admit_effort(model, effort, scope)
+        if refusal:
+            return refusal
         spawned_by = parent_thread_id or current_id if thread_kind == "subagent" else None
         parent_thread_id = parent_thread_id if thread_kind == "chat" else None
         project_id = kwargs.get("project_id")
@@ -278,13 +279,14 @@ class DelegateCreateThreadTool(Tool):
                 thread_kind=thread_kind,
                 emit_spawn_chip=bool(spawned_by),
                 account_id=kwargs.get("account_id"), actor_thread_id=current_id,
+                reasoning_effort=effort,
             )
         except Exception as e:
             return f"Error creating delegated thread: {e}"
         return _json({
             "ok": True, "thread_id": thread_row["id"], "model": model,
             "thread_kind": thread_kind, "project_id": project_id,
-            "spawned_by": spawned_by,
+            "spawned_by": spawned_by, **receipt,
         })
 
 
@@ -336,7 +338,7 @@ class DelegateStatusTool(Tool):
         operation_id: str | None = None,
         **kwargs: Any,
     ) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         _current_id, current = context
@@ -349,7 +351,7 @@ class DelegateStatusTool(Tool):
         if result is None:
             return f"Error: Thread not found: {thread_id}"
         if isinstance(result, dict):
-            return result["restriction_reason"]
+            return refused_status_text(result)
         thread_row, active, conductor_scopes, recent, checkpoint = result
         held = thread_row.pop("held_admission")
         model_switch = model_switch_status(thread_row)
@@ -397,55 +399,3 @@ def _delegation_target_exists(thread_id: str, user_id: str) -> bool:
         return bool(get_thread_for_user(thread_id, user_id, db=db))
     finally:
         db.close()
-
-
-def _delegate_pending_switch(
-    thread_id: str,
-    model: str,
-    checkpoint_override,
-    result,
-) -> str:
-    from infra.model_switch_types import SwitchRequest
-
-    return _json(
-        {
-            "accepted": True,
-            "thread_id": thread_id,
-            "target_model": model,
-            "switched": False,
-            "checkpoint_model": "target"
-            if checkpoint_override == "target"
-            else "current",
-            "operation_id": result.operation_id,
-            "status": result.status,
-            "pending_model": getattr(result, "destination_model", model),
-            "checkpoint_required": not isinstance(result, SwitchRequest),
-            "instruction": (
-                "Call delegate_status with operation_id="
-                f"{result.operation_id} to observe completion or failure."
-            ),
-        }
-    )
-
-
-def _delegate_committed_switch(thread_id: str, outcome) -> str:
-    from thread.model_row import continuity_note
-
-    projection_mode = (
-        outcome.preparation.projection_mode if outcome.preparation is not None else None
-    )
-    response: dict[str, Any] = {
-        "ok": True,
-        "thread_id": thread_id,
-        "old_model": outcome.old_model,
-        "new_model": outcome.new_model,
-        "changed": outcome.changed,
-        "model_updated_at": outcome.committed_at,
-        "continuity": continuity_note(projection_mode=projection_mode),
-    }
-    if outcome.post_effects_error:
-        response["warning"] = (
-            "model switch committed, but post-switch cleanup or "
-            f"notification failed: {outcome.post_effects_error}"
-        )
-    return _json(response)

@@ -253,8 +253,8 @@ def add_node(plan_id: str, *, kind: str, title: str, acceptance_criteria: str,
              checkpoint_exception: bool = False,
              assignee: str | None = None, spawn_kind: str | None = None,
              watchdog_budget_seconds: int | None = None, actor_id: str | None = None,
-             provenance: str = "plan_service", db=None, later: bool = False,
-             person_step: bool = True, announce: bool = True) -> PlanNode:
+             provenance: str = "plan_service", db=None, later: bool | None = None, person_step: bool = True,
+             announce: bool = True, stated: dict[str, str] | None = None) -> PlanNode:
     """Add one DOD-bearing node at a valid tree position; ``announce=False`` keeps its moves off cards and receipts."""
     with plan_write.transaction(db) as connection:
         return _create_node(
@@ -266,7 +266,7 @@ def add_node(plan_id: str, *, kind: str, title: str, acceptance_criteria: str,
             intent_node_id=intent_node_id, checkpoint_exception=checkpoint_exception, assignee=assignee,
             spawn_kind=spawn_kind, watchdog_budget_seconds=watchdog_budget_seconds, follow_up_of=None,
             actor_id=actor_id, provenance=provenance, node_id=_id(), later=later,
-            person_step=person_step, announce=announce,
+            person_step=person_step, announce=announce, stated=stated,
         )
 
 def get_node(node_id: str, *, db=None) -> PlanNode:
@@ -323,8 +323,7 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
 
     node = _live_node_row(connection, node_id)
     old_state = node["state"]
-    affected = material_events.transition_affected_nodes(connection, node_id)
-    blocked_before = material_events.blocked_snapshot(connection, affected)
+    before = material_events.transition_before(connection, node, ends=new_state in _TERMINAL_STATES and settles_worker)
     if new_state not in _TRANSITIONS.get(old_state, frozenset()):
         raise errors.illegal_transition(
             old_state, new_state, _TRANSITIONS.get(old_state, frozenset()),
@@ -348,15 +347,16 @@ def _transition(connection: sqlite3.Connection, node_id: str, new_state: str, *,
         payload=recorded or None,
     )
     if new_state in _TERMINAL_STATES:
+        from plans import ask_place_settle, later_review
         from plans.worker_retirement import settle_terminal
-
+        later_review.schedule_if_top_empties(connection, node)
+        ask_place_settle.task_ended(connection, node, new_state, actor_id)
         settle_terminal(
             connection, node_id, new_state, event_id=event_id, actor_id=actor_id,
             provenance=provenance, settles_worker=settles_worker,
         )
-    material_events.settle_blocked_deltas(
-        connection, blocked_before, actor_id=actor_id, provenance=provenance,
-        causal_event_id=event_id,
+    material_events.settle_transition(
+        connection, before, actor_id=actor_id, provenance=provenance, causal_event_id=event_id,
     )
     if new_state in _TERMINAL_STATES and settles_worker:
         from plans.cross_plan import conductor_task_settled, prerequisite_settled
@@ -391,7 +391,7 @@ def accept_with_follow_up(node_id: str, *, title: str, acceptance_criteria: str,
         expected_revision=expected_revision, db=db,
     )
 
-from plans.projections import progress  # noqa: E402
+from plans.projections import progress as progress  # noqa: E402
 
 def reorder_node(*args, **kwargs):
     """Lazily expose the extracted reorder mutation without an import cycle."""

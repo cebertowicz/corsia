@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { expect, type APIRequestContext, type BrowserContext, type Locator, type Page, type WebSocket, type WebSocketRoute } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
+import { enterDocumentEdit } from './documentReading';
 
 export interface LiveDocument {
 	artifactId: string;
@@ -16,7 +17,7 @@ export interface LiveFrameLog {
 	sockets: WebSocket[];
 }
 
-function watchLiveFrames(page: Page): LiveFrameLog {
+export function watchLiveFrames(page: Page): LiveFrameLog {
 	const log: LiveFrameLog = { opened: new Map(), sockets: [] };
 	page.on('websocket', socket => {
 		if (new URL(socket.url()).pathname !== '/ws') return;
@@ -76,7 +77,7 @@ export async function expectLiveSocketsClosed(log: LiveFrameLog): Promise<void> 
 
 export async function seedLiveDocument(request: APIRequestContext, label: string, body: string): Promise<LiveDocument> {
 	const title = `live-${label}-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await request.get(`/api/files/tree?token=${encodeURIComponent(TEST_TOKEN)}`);
 	expect(tree.ok(), await tree.text()).toBeTruthy();
 	const roots: Array<{ kind: string; path: string }> = (await tree.json()).roots;
@@ -101,24 +102,27 @@ export async function createComment(request: APIRequestContext, document: LiveDo
 	expect(created.ok(), await created.text()).toBeTruthy();
 }
 
-export async function openLiveDocument(page: Page, document: LiveDocument, expectedText = document.body): Promise<LiveFrameLog> {
+/** Opens `document` in its chat, with a tab for each document in `beside` waiting behind it. */
+export async function openLiveDocument(page: Page, document: LiveDocument, expectedText = document.body, beside: LiveDocument[] = []): Promise<LiveFrameLog> {
 	const frames = watchLiveFrames(page);
-	await page.addInitScript(({ document }) => {
+	await page.addInitScript(({ document, beside }) => {
+		const tab = (instanceId: string, doc: typeof document) => ({ instanceId, artifactId: doc.artifactId, path: doc.docPath, title: doc.fileName, loadedRevision: null, latestRevision: null, status: 'loading' });
 		localStorage.setItem('corsia:artifactWorkspace:v1', JSON.stringify({
 			threads: {
 				[document.threadId]: {
-					tabs: [{ instanceId: 'live-tab', artifactId: document.artifactId, path: document.docPath, title: document.fileName, loadedRevision: null, latestRevision: null, status: 'loading' }],
+					tabs: [tab('live-tab', document), ...beside.map((doc, index) => tab(`beside-tab-${index}`, doc))],
 					activeTabId: 'live-tab', visible: true, activeSurface: 'artifact',
 				},
 			},
 			splitWidth: null,
 		}));
-	}, { document });
+	}, { document, beside });
 	await loginByUrl(page, { waitForComposer: false });
 	if ((page.viewportSize()?.width ?? 0) <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 	await page.getByText(document.title, { exact: true }).first().click();
 	// The editor renders Markdown headings and each line separately; its DOM text is not the source file.
-	for (const line of expectedText.split('\n').filter(line => line.trim())) {
+	// An image embed renders as an image, so its source line is never DOM text: wait for the plain-text lines.
+	for (const line of expectedText.split('\n').filter(line => line.trim() && !/^!\[[^\]]*\]\([^)]*\)$/.test(line.trim()))) {
 		await expect(page.locator('.cm-content')).toContainText(line.replace(/^#{1,6}\s+/, ''));
 	}
 	await expect.poll(() => frames.opened.has(document.artifactId), { timeout: 20_000 }).toBe(true);
@@ -126,6 +130,8 @@ export async function openLiveDocument(page: Page, document: LiveDocument, expec
 }
 
 export async function typeAtDocumentEnd(page: Page, text: string): Promise<void> {
+	// A touch opening is Reading, which takes no typing; choose Edit first (a no-op for a mouse opening).
+	await enterDocumentEdit(page);
 	const editor = page.locator('.cm-content');
 	await editor.click();
 	await page.keyboard.press('ControlOrMeta+End');
@@ -197,6 +203,8 @@ async function lineEnd(line: ReturnType<Page['locator']>): Promise<{ x: number; 
  * comment, and the caret after the deletion stays there.
  */
 export async function deleteRenderedLine(page: Page, text: string): Promise<void> {
+	// Backspace removes text; a touch opening is Reading, so choose Edit first (a no-op for a mouse opening).
+	await enterDocumentEdit(page);
 	const before = await renderedCount(page, text);
 	expect(before).toBeGreaterThan(0);
 	const inDocument = await documentCount(page, text);

@@ -55,10 +55,17 @@ TRANSITION_WRITERS = {
     # boundary; it requires that writer's transaction and cannot open its own,
     # and only the two enrolled writers above call it.
     "infra/input_sequencing.py",
+    # The input writer's undo of its own write fence is extracted for the file-size
+    # boundary. Lifting opens its own transaction, as it did there, because the
+    # fence was already committed; it touches only the attempt that fence named.
+    "infra/write_fence_undo.py",
     # One owner for the live-writer hold: the input writer's refusal hold runs
     # inside that writer's transaction, and the writer's terminal release and
     # boot recovery are the hold's only release paths.
     "infra/live_writer_hold.py",
+    # A one-time upgrade step. It renames one key inside saved delivery options and
+    # reads ``input_order`` only to find the inputs; it moves no input or Turn.
+    "infra/migration_232_to_233_stored_thread_names.py",
 }
 
 _WRITE_RE = re.compile(

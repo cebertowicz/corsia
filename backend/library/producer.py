@@ -6,6 +6,7 @@ import asyncio
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 from events.connectors.library import (
     INSTALLED_SKILL_TYPE,
@@ -18,8 +19,9 @@ from events.connectors.library import (
     LIBRARY_INTEGRATION,
 )
 from infra.db_async import run_off_db
-from library.installed import local_edits, read_origin
-from library.items import item_manifest, source_ref
+from library.index import LibraryIndex, LibraryUnreachableError
+from library.installed import local_edits, read_origin, follow_conductor
+from library.items import corsia_authored, item_manifest, source_ref
 
 
 log = logging.getLogger(__name__)
@@ -48,32 +50,54 @@ def _installed_rows(db=None, *, artifact_type: str = INSTALLED_SKILL_TYPE) -> li
             connection.close()
 
 
-def produce_once() -> int:
-    """Compare one cached/raw index read with active installed artifacts and deliver notices."""
+def produce_once(index: LibraryIndex) -> int:
+    """Compare one index read with active installed artifacts and deliver notices."""
     from events.platform import DUPLICATE, deliver_platform_event_sync
     from infra.config import WORKSPACE
     from infra.user_profile import uses_community_improvements
-    from library import load_index
 
     use_community_improvements = uses_community_improvements(Path(WORKSPACE))
-    index = load_index()  # Exactly one cache-backed raw-main read per producer refresh.
     items = {item["name"]: item for item in index.items}
     delivered = 0
-    for row in _installed_rows():
+    rows = _installed_rows()
+    _follow_conductors(rows)
+    for row in rows:
         payload = _notice_payload(row, items, index.generations)
         if payload is None:
             continue
-        if payload["event_type"] == ITEM_CHANGED_EVENT and not use_community_improvements:
+        if payload["event_type"] == ITEM_CHANGED_EVENT and not _offered(payload, items, use_community_improvements):
             continue
         deliveries = deliver_platform_event_sync(LIBRARY_CONNECTOR, payload)
         delivered += sum(delivery.outcome != DUPLICATE for delivery in deliveries)
     for row in _newest_pack_rows(_installed_rows(artifact_type=INSTALLED_PACK_TYPE)):
         payload = _pack_notice_payload(row, items, index.generations)
-        if payload is None or (payload["event_type"] == PACK_CHANGED_EVENT and not use_community_improvements):
+        if payload is None or (payload["event_type"] == PACK_CHANGED_EVENT and not _offered(payload, items, use_community_improvements)):
             continue
         deliveries = deliver_platform_event_sync(LIBRARY_CONNECTOR, payload)
         delivered += sum(delivery.outcome != DUPLICATE for delivery in deliveries)
     return delivered
+
+
+def _follow_conductors(rows: list[dict[str, Any]]) -> None:
+    """Notices route to a copy's owner, so a project's copies go to its current conductor first."""
+    from infra.database import get_db, write_transaction
+
+    projects = {row["external_id"].split("/")[1] for row in rows
+                if isinstance(row.get("external_id"), str) and row["external_id"].startswith("project/")}
+    if not projects:
+        return
+    db = get_db()
+    try:
+        for project_id in sorted(projects):
+            with write_transaction(db, scope="library_follow_conductor") as conn:
+                follow_conductor(project_id, conn)
+    finally:
+        db.close()
+
+
+def _offered(payload: dict[str, Any], items: dict[str, dict[str, Any]], use_community_improvements: bool) -> bool:
+    """A newer version is offered when the person uses community improvements or CORSIA wrote the item."""
+    return use_community_improvements or corsia_authored(items[payload["name"]])
 
 
 def _newest_pack_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -160,13 +184,43 @@ def _notice_payload(
     return None
 
 
+async def _refresh_once() -> None:
+    """Read the index once, then deliver its notices.
+
+    Only the second step holds up a stop. It uses the database, so a cancelled refresh waits for it
+    before the pool closes. The fetch waits on the network, for as long as a stalled connection
+    likes, and writes nothing but its own cache file (replaced whole), so a stop by SIGTERM (quit,
+    restart, update) leaves it behind. Ctrl+C still waits for it: Python joins its worker threads
+    when it exits normally.
+    """
+    from library import load_index
+
+    index = await asyncio.to_thread(load_index)  # Exactly one cache-backed raw-main read per refresh.
+    await run_off_db(produce_once, index)
+
+
+def _is_offline(error: Exception) -> bool:
+    """Whether the index's source never answered. An HTTP error or an unreadable index is an answer someone must fix."""
+    cause = error.__cause__
+    return isinstance(error, LibraryUnreachableError) and isinstance(cause, OSError) and not isinstance(cause, HTTPError)
+
+
+async def _refresh_and_log() -> None:
+    """Run one refresh and log its failure. Being offline is ordinary, so it is a warning with no traceback."""
+    try:
+        await _refresh_once()
+    except Exception as error:
+        if _is_offline(error):
+            cause = error.__cause__
+            log.warning("library notice refresh skipped: %s (%s: %s)", error, type(cause).__name__, cause)
+        else:
+            log.exception("library notice refresh failed")
+
+
 async def library_refresh_loop() -> None:
     """Run an initial check then one read-only producer pass per day."""
     while True:
-        try:
-            await run_off_db(produce_once)
-        except Exception:
-            log.exception("library notice refresh failed")
+        await _refresh_and_log()
         await asyncio.sleep(REFRESH_SECONDS)
 
 
@@ -174,14 +228,8 @@ def request_refresh() -> None:
     """Schedule one producer pass after an agent refreshes the library index."""
     import infra.app_loop as app_loop
 
-    async def refresh() -> None:
-        try:
-            await run_off_db(produce_once)
-        except Exception:
-            log.exception("library notice refresh failed")
-
     try:
-        app_loop.submit(refresh())
+        app_loop.submit(_refresh_and_log())
     except app_loop.AppLoopUnavailable:
         # Calls before startup and after shutdown have no live recipient; the
         # daily startup loop remains the recovery path.

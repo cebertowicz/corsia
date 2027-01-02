@@ -8,6 +8,12 @@ when it resumes, and its event names the plan whose pause carried it
 directions: pausing above it claims nothing beneath it, and resuming above it
 does not undo it.
 
+What a plan can do depends on the plans it delegated to: a step whose worker is
+paused is not work its owner can do. So a resume brings back every plan first,
+then collects what workers returned while a plan could not be told, and only
+then decides what each one starts (#5168). The agent above the resumed plan was
+not paused with it, so only its wake is decided again (#5218).
+
 Resuming restores what the pause stopped, not more (#2325). A worker that was
 not working when the cascade paused it (no running Turn, no liveness wake
 armed; a stalled wake is a budget that ran out) is marked ``quiet``, and resumes quietly: back to active, with no task
@@ -26,7 +32,9 @@ import json
 
 from automation import plan_liveness
 from automation.continuation import triggers
+from core.stop_causes import USER_STOP_REASON
 import plans.admission as admission
+import plans.delegation as delegation
 import plans.errors as errors
 import plans.hierarchy as hierarchy
 import plans.plan_events as plan_events
@@ -78,8 +86,19 @@ def transition(
     for row in carried:
         _move(
             row, target_state, provenance=CASCADE_PROVENANCE,
-            cascade_root=plan_id, quiet=str(row["id"]) in quiet_ids, **common,
+            cascade_root=plan_id, **common,
         )
+    if target_state == "active":
+        # The write this runs in reports the plans and threads the harvest touched.
+        delegation.harvest_ready_children(
+            db=db, drives=[], changed_plan_ids=[],
+            plan_ids=[plan_id, *(str(row["id"]) for row in carried)],
+        )
+        _restart(plan, provenance=provenance, **common)
+        for row in carried:
+            if str(row["id"]) not in quiet_ids:
+                _restart(row, provenance=CASCADE_PROVENANCE, **common)
+        _wake_lead(plan, db=db)
 
     projected = service._plan_from_row(service._plan_row(db, plan_id))
     return {
@@ -90,13 +109,9 @@ def transition(
 
 def _move(
     plan, target_state: str, *, actor_id: str | None, provenance: str,
-    causing_executor: str | None, cascade_root: str | None, quiet: bool = False,
-    db,
+    causing_executor: str | None, cascade_root: str | None, db,
 ) -> None:
-    """Move one plan, record why, and apply that plan's own wake effects.
-
-    ``quiet`` resumes a carried plan without its wake effects (module docstring).
-    """
+    """Move one plan and record why; a pause also ends what that plan had running."""
     plan_id = str(plan["id"])
     now = service._now()
     cursor = db.execute(
@@ -144,12 +159,41 @@ def _move(
 
         # A pause left its comment tasks as they were (S26); settle them against now.
         person_comment_task.plan_resumed(db, plan_id)
-    if target_state == "active" and not quiet:
-        admission.reconcile_plan(
-            plan_id, actor_id=actor_id, provenance=provenance,
-            causing_executor=causing_executor, db=db,
-        )
-        plan_liveness.on_turn_complete(owner_thread, db=db)
+
+
+def _restart(
+    plan, *, actor_id: str | None, provenance: str, causing_executor: str | None, db,
+) -> None:
+    """Select a resumed plan's work and decide its owner's wake; quiet plans get neither."""
+    admission.reconcile_plan(
+        str(plan["id"]), actor_id=actor_id, provenance=provenance,
+        causing_executor=causing_executor, db=db,
+    )
+    plan_liveness.on_turn_complete(plan["owner_id"], db=db)
+
+
+def _wake_lead(plan, *, db) -> None:
+    """Decide the wake of the agent a resumed plan works for.
+
+    A step whose worker is paused is not work its owner can do, so a Turn that
+    ended during the pause dropped the owner's wake with the step still open.
+    An agent whose last Turn was stopped, or failed with no retry, stays idle
+    until it is written to: the resume of its worker is not that message.
+    """
+    from automation.plan_liveness_terminal import ends_retries
+
+    lead = db.execute(
+        """SELECT p.owner_id, last.status, last.error FROM plans p
+           LEFT JOIN active_turns last ON last.turn_order=(
+             SELECT MAX(turn_order) FROM active_turns WHERE thread_id=p.owner_id)
+           WHERE p.id=? AND p.owner_kind='thread' AND p.state='active'""",
+        (plan["parent_plan_id"],),
+    ).fetchone()
+    if lead is None or (lead["status"], lead["error"]) == ("cancelled", USER_STOP_REASON):
+        return
+    if lead["status"] == "error" and ends_retries(db, lead["owner_id"], lead["error"] or ""):
+        return
+    plan_liveness.on_turn_complete(lead["owner_id"], db=db)
 
 
 def archive_ended_owner(thread_id: str, *, reason: str, provenance: str, db) -> None:
@@ -200,7 +244,7 @@ def _cascade(plan_id: str, target_state: str, *, db) -> tuple[list, set[str]]:
     for row in below:
         children[row["parent_plan_id"]].append(row)
     carried_before = (
-        _cascade_paused(db, [row["id"] for row in below if row["state"] == "paused"])
+        cascade_paused(db, [row["id"] for row in below if row["state"] == "paused"])
         if target_state == "active" else {}
     )
     carried: list = []
@@ -218,17 +262,30 @@ def _cascade(plan_id: str, target_state: str, *, db) -> tuple[list, set[str]]:
     return carried, {plan for plan, quiet in carried_before.items() if quiet}
 
 
-def _cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
+def cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
     """Map the plans among these whose latest pause a cascade carried to quietness.
 
-    Quiet means the worker was not working when paused and nothing was set
-    aside for it since. A pause recorded before ``quiet`` existed is not quiet,
-    so it resumes the way it always did.
+    Quiet means the worker was not working when paused, and since then nothing
+    was set aside for it and it had no Turn, or its latest one was stopped. A
+    pause recorded before ``quiet`` existed is not quiet, so it resumes the way
+    it always did.
     """
-    from plans.pause_authority import held_since
+    from plans.pause_authority import held_since, turned_since
 
-    carried: dict[str, bool] = {}
-    quiet_since: dict[str, str] = {}
+    carried = carried_pauses(db, plan_ids)
+    paused_at = {plan_id: at for plan_id, at in carried.items() if at is not None}
+    quiet = set(paused_at)
+    idle = list(paused_at)
+    for start in range(0, len(idle), hierarchy._ID_CHUNK):
+        chunk = {plan_id: paused_at[plan_id] for plan_id in idle[start:start + hierarchy._ID_CHUNK]}
+        quiet -= held_since(db, chunk) | turned_since(db, chunk)
+    return {plan_id: plan_id in quiet for plan_id in carried}
+
+
+def carried_pauses(db, plan_ids: list[str]) -> dict[str, str | None]:
+    """The plans among these whose latest pause a cascade carried: when, if the
+    worker was not working then, else ``None``."""
+    carried: dict[str, str | None] = {}
     for start in range(0, len(plan_ids), hierarchy._ID_CHUNK):
         chunk = plan_ids[start:start + hierarchy._ID_CHUNK]
         marks = ",".join("?" for _ in chunk)
@@ -244,12 +301,7 @@ def _cascade_paused(db, plan_ids: list[str]) -> dict[str, bool]:
         ).fetchall():
             payload = json.loads(row["payload_json"] or "{}")
             if payload.get("cascade_root"):
-                carried[str(row["plan_id"])] = bool(payload.get("quiet"))
-                if payload.get("quiet"):
-                    quiet_since[str(row["plan_id"])] = str(row["created_at"])
-        for plan_id in held_since(db, quiet_since):
-            carried[plan_id] = False
-        quiet_since.clear()
+                carried[str(row["plan_id"])] = str(row["created_at"]) if payload.get("quiet") else None
     return carried
 
 

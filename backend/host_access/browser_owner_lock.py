@@ -5,10 +5,12 @@ import fcntl
 import json
 import os
 import stat
-import tempfile
 from pathlib import Path
 
+import psutil
+
 from host_access import browser_identity as identity
+from infra.fs_durability import write_atomic
 
 LOCK_NAME = "owner.lock"
 CHROME_SUFFIX = ".chrome"
@@ -47,7 +49,14 @@ def record_launched_chrome(directory: Path, session: str, chrome, profile: str |
     """Record a just-launched Chrome before the native daemon attaches."""
     pid = chrome.process.pid
     process = identity.process_for_identity(pid)
-    birth = identity.process_create_time(process)
+    birth = identity.process_start_time(process)
+    try:
+        if identity.is_dead_status(process.status()):
+            raise identity.BrowserPidAbsent
+    except psutil.NoSuchProcess as exc:
+        raise identity.BrowserPidAbsent from exc
+    except (psutil.AccessDenied, OSError) as exc:
+        raise identity.BrowserIdentityError("browser daemon identity is unavailable") from exc
     target = profile or str(chrome.temporary_profile)
     record_chrome(directory, session, pid, birth, target)
 
@@ -57,13 +66,5 @@ def record_chrome(directory: Path, session: str, pid: int, birth: float, profile
     if identity.SESSION_RE.fullmatch(session) is None or pid <= 1:
         raise identity.BrowserIdentityError("browser Chrome identity is invalid")
     path = directory / f"{session}{CHROME_SUFFIX}"
-    fd, temporary = tempfile.mkstemp(prefix=".chrome-", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"pid": pid, "birth": birth, "profile": profile}, stream)
-        os.replace(temporary, path)
-    finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
+    record = json.dumps({"pid": pid, "birth": birth, "profile": profile}).encode("utf-8")
+    write_atomic(path, record, mode=0o600)

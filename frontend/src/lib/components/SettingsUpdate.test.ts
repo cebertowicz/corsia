@@ -2,9 +2,13 @@ import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const openExternalUrl = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('$lib/linkTargetResolver', () => ({ openExternalUrl }));
+
 import SettingsUpdate from './SettingsUpdate.svelte';
 import { token } from '$lib/stores/auth';
 import { toasts } from '$lib/stores/toast';
+import { startUpdateScreen, stopUpdateScreen } from '$lib/update/screenStore';
 import {
 	resetUpdateStoreForTests,
 	updateFailureVerdict,
@@ -35,6 +39,7 @@ afterEach(() => {
 	component = null;
 	host.remove();
 	for (const toast of get(toasts)) toasts.dismiss(toast.id);
+	stopUpdateScreen();
 	resetUpdateStoreForTests();
 	token.set(null);
 	vi.unstubAllGlobals();
@@ -97,6 +102,16 @@ describe('SettingsUpdate', () => {
 		expect(host.querySelector('.offer')).toBeNull();
 	});
 
+	it('shows the held waiting step instead of claiming restart after a failed read', () => {
+		startUpdateScreen();
+		updateStatus.set(status({ operation: { operation_id: 'update-1', kind: 'update', status: 'in_flight', phase: 'draining', hard_cap_remaining: 300 } }));
+		updateUnreachable.set(true);
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+		expect(host.querySelector('.updating')?.textContent).toContain('Waiting for agents to finish');
+		expect(host.querySelector('.updating')?.textContent).not.toContain('Restarting CORSIA');
+	});
+
 	it('does not repeat the installed version as a last update', () => {
 		updateStatus.set(status({
 			operation: { operation_id: 'update-1', status: 'complete', target_version: '1.1.0' },
@@ -142,7 +157,7 @@ describe('SettingsUpdate', () => {
 		toggle?.click();
 		await vi.waitFor(() => expect(toggle?.disabled).toBe(false));
 
-		expect(get(toasts).some((toast) => toast.message === "Couldn't save the schedule")).toBe(true);
+		expect(get(toasts).some((toast) => toast.message === "Couldn’t save the schedule")).toBe(true);
 	});
 
 	it('carries the failure itself in the Last update row, with Details for the raw reason and a retry', () => {
@@ -196,6 +211,48 @@ describe('SettingsUpdate', () => {
 		Array.from(offer.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.trim() === 'Show all 25')!.click();
 		flushSync();
 		expect(offer.querySelectorAll('li')).toHaveLength(4);
+	});
+
+	it('links the full list of changes under a release\'s highlights and opens it outside the app', () => {
+		const url = 'https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md';
+		updateStatus.set(status({
+			available: true, target_version: '1.1.0',
+			changes: { kind: 'changelog', headline: null, items: ['Faster search', 'Calmer toasts'], more: 0, full_list_url: url },
+		}));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+
+		const offer = host.querySelector('.offer')!;
+		expect(offer.querySelectorAll('li')).toHaveLength(2);
+		const link = Array.from(offer.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.trim() === 'Full list of changes')!;
+		link.click();
+		expect(openExternalUrl).toHaveBeenCalledWith(url);
+	});
+
+	it('puts the full-list link last, below the Show all toggle', () => {
+		updateStatus.set(status({
+			available: true, target_version: '1.1.0',
+			changes: { kind: 'changelog', headline: null, items: ['One', 'Two', 'Three', 'Four'], more: 0, full_list_url: 'https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md' },
+		}));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+
+		const labels = () => Array.from(host.querySelectorAll('.offer .changes button')).map((button) => button.textContent?.trim());
+		expect(labels()).toEqual(['Show all 4', 'Full list of changes']);
+		(host.querySelector('.offer .changes button') as HTMLButtonElement).click();
+		flushSync();
+		expect(labels()).toEqual(['Show fewer', 'Full list of changes']);
+	});
+
+	it('shows no full-list link when the notes carry none', () => {
+		updateStatus.set(status({
+			available: true, target_version: '1.1.0',
+			changes: { kind: 'changelog', headline: null, items: ['Faster search'], more: 0 },
+		}));
+		component = mount(SettingsUpdate, { target: host });
+		flushSync();
+
+		expect(host.querySelector('.offer')!.textContent).not.toContain('Full list of changes');
 	});
 
 	it('headlines a development build\'s commit titles as Recent changes without lane tags or PR numbers', () => {

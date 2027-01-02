@@ -42,6 +42,25 @@ class SpawnSpec:
     cleanup_paths: tuple[Path, ...]
 
 
+def check_spawn_request(
+    *,
+    thread_id: str,
+    turn_id: str,
+    timeout_seconds: float,
+    background: bool,
+    long_running: bool,
+    description: str | None,
+    error_type: type[Exception],
+) -> None:
+    """Refuse a launch with no exact owner, no positive timeout, or an undescribed long run."""
+    if not thread_id or not turn_id:
+        raise error_type("owned process requires exact thread and turn")
+    if timeout_seconds <= 0:
+        raise error_type("owned process timeout is invalid")
+    if long_running and (not background or not (description or "").strip()):
+        raise error_type("a long-running process is background and described")
+
+
 def prepare_spawn(
     argv: Sequence[str],
     *,
@@ -82,6 +101,16 @@ def prepare_spawn(
         launch_cwd = None
         options["pass_fds"] = (cwd_fd,)
     return SpawnSpec(launch_argv, launch_cwd, options, owned_cleanup_paths)
+
+
+def delete_files(remaining: list[Path]) -> None:
+    """Blocking. Delete each file and drop it from ``remaining``, which keeps what could not be deleted."""
+    for path in tuple(remaining):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            continue
+        remaining.remove(path)
 
 
 def gated_launch_spec(

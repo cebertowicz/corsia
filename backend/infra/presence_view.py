@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from infra import presence
+from infra import presence_time
 from infra.time import utc_storage_iso_to_api
 
 HERE, AWAY, UNKNOWN, NEVER_OPENED = "here", "away", "unknown", "never_opened"
@@ -61,13 +62,13 @@ def _last_reply_at(db: sqlite3.Connection, thread_id: str) -> datetime | None:
         "ORDER BY seq DESC LIMIT 1",
         (thread_id,),
     ).fetchone()
-    return presence.parse(row["created_at"]) if row else None
+    return presence_time.parse(row["created_at"]) if row else None
 
 
 def _state_and_since(row, user_id: str, thread_id: str) -> tuple[str, datetime | None]:
     if row is None:
         return NEVER_OPENED, None
-    entered = presence.parse(row["last_entered_at"])
+    entered = presence_time.parse(row["last_entered_at"])
     live = presence.live_view(user_id, thread_id)
     if live is not None and live[0] == HERE:
         return HERE, entered
@@ -75,8 +76,8 @@ def _state_and_since(row, user_id: str, thread_id: str) -> tuple[str, datetime |
         return AWAY, max(live[1], entered)
     if row["present"]:
         last_here = row["exit_pending_at"] or row["last_confirmed_at"]
-        return UNKNOWN, presence.parse(last_here)
-    return AWAY, presence.parse(row["last_exited_at"])
+        return UNKNOWN, presence_time.parse(last_here)
+    return AWAY, presence_time.parse(row["last_exited_at"])
 
 
 def _seen(state: str, since: datetime | None, reply: datetime | None) -> bool | None:

@@ -2,7 +2,7 @@
 
 These pages explain how CORSIA is built and why, for an engineer deciding whether to adopt it or contribute to it. Each page says what a part is, why it exists, how it works, what can go wrong, and where it lives in the code. For a file-by-file map of the code, read [ARCHITECTURE.md](../../ARCHITECTURE.md); these pages explain the ideas behind that map.
 
-These pages were last checked against the code at commit `43a8c7780`. A page that names its own checked commit at its end was checked at that commit instead. A checked commit means the page was read against that code; it does not promise that every claim was checked. First-time setup was read from the code, not run on a real install. On each pull request, CI checks only that the files and links a page cites still exist, not that what the page says is still true, so a later change can leave a page out of date. Check the linked source when using them with a different version.
+These pages were last checked against the code at commit `43a8c7780`. A page that names its own checked commit at its end was checked at that commit instead. A checked commit means the page was read against that code; it does not promise that every claim was checked. On each pull request, CI checks only that the files and links a page cites still exist, not that what the page says is still true, so a later change can leave a page out of date. Check the linked source when using them with a different version.
 
 ## Reading order
 
@@ -33,6 +33,6 @@ See the [glossary](../reference/glossary.md) for terms used throughout the docum
 
 ## What these pages do not cover
 
-- How to install or use CORSIA. See the project [README](../../README.md).
+- How to install or use CORSIA. See [Get started](../getting-started/README.md).
 - Security and the sandbox model. See [Security](../security/README.md).
 - The measurement page in the app. See [Measurement](../measurement.md); [Measuring work](measuring-work.md) covers how it is built.

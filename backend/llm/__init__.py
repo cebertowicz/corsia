@@ -7,6 +7,9 @@ through their defining modules by the handful of callers that need them —
 keeping them out of the package surface avoids pretending they're part of
 the external API.
 
+Callers import it from ``llm.router`` directly, so importing the package or
+any other ``llm.*`` submodule does not load ``llm.router`` and litellm.
+
 Sub-packages:
     llm.providers.*     — per-provider modules (anthropic, openai, llama, …)
     llm.local_backends  — LocalModelBackend registry for local servers
@@ -15,9 +18,3 @@ Sub-packages:
     llm.base            — shared transport (sanitize, stream, retry, parse)
     llm.router          — chat_completion dispatch + shared types
 """
-
-from __future__ import annotations
-
-from llm.router import chat_completion  # noqa: F401
-
-__all__ = ["chat_completion"]

@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import argparse
 import logging
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from core.scaffold_layouts import _project_layout, _workspace_layout
 from core.workspace_layout import resolve_project_root
+from infra.auth import is_owner_sentinel
 from infra.conductor import WORKSPACE_SCOPE
 from infra.database import get_db, write_transaction
 from infra.settings import set_setting
@@ -72,17 +71,13 @@ def _directory_owners(shared_root: Path, project_id: str | None, db) -> dict[str
 
 
 def _registry_rule(registered: str | None, db) -> tuple[str | None, str]:
-    """Keep a persistent registry owner, or lift a temporary one to its acting owner.
-
-    A temporary owner with no persistent ancestor matches neither rule, so the
-    caller falls through to the directory and conductor rules.
-    """
+    """Keep a persistent owner, lift a temporary one, or fall through if it has no persistent ancestor."""
     if registered is None:
         return None, ""
     thread = db.execute(
         "SELECT agent_enabled FROM threads WHERE id=?", (registered,),
     ).fetchone()
-    if registered == "ui" or (thread and thread["agent_enabled"]):
+    if is_owner_sentinel(registered) or (thread and thread["agent_enabled"]):
         return registered, "registry"
     return acting_owner(registered, False, db=db), "acting_owner"
 
@@ -105,7 +100,9 @@ def inventory_shared_ownership(workspace: Path, project_id: str | None, *, db) -
         header = resolve_header_owner(header_value, project_id, db) if header_value else None
         conflict = bool(header and registered and header != registered)
         trigger = fields.get("review")
-        owner, rule = (header, "header") if header else _registry_rule(registered, db)
+        owner, rule = _registry_rule(registered, db) if registered is not None and is_owner_sentinel(registered) else (
+            (header, "header") if header else _registry_rule(registered, db)
+        )
         if owner is None:
             category = path.relative_to(shared_root).parts[0]
             if category in directory_owners:
@@ -158,7 +155,7 @@ def _claim_tasks(
 ) -> None:
     grouped: dict[str, list[Assignment]] = {}
     for row in rows:
-        if row.owner and row.owner != "ui":
+        if row.owner and not is_owner_sentinel(row.owner):
             grouped.setdefault(row.owner, []).append(row)
     for owner, owned in grouped.items():
         plan = plans.ensure_plan("thread", owner, db=db)
@@ -259,7 +256,9 @@ def apply_shared_ownership(
         details = ", ".join(f"{row.path} ({row.rule})" for row in unassigned)
         raise ValueError(f"shared ownership assignment has unassignable files: {details}")
     root = _scope_root(workspace, project_id, db)
-    assert root is not None
+    if root is None:
+        # A project whose folder is gone has no shared files to own; nothing is recorded.
+        return rows
     applied: list[Assignment] = []
     with write_transaction(db, scope="assign_shared_ownership") as connection:
         for row in rows:
@@ -275,13 +274,15 @@ def apply_shared_ownership(
                     connection, artifact_id=str(artifact["id"]),
                     thread_id=str(initial_owner), trigger="ownership_assignment",
                 )
-            rehome_artifact(
-                integration=str(artifact["integration"]), type=str(artifact["type"]),
-                external_id=str(artifact["external_id"]),
-                new_owner_thread_id=str(row.owner), actor_thread_id=None,
-                authority="system", reason="ownership_assignment",
-                source_path=str(path), db=connection, show_to_new_owner=False,
-            )
+            current_owner = artifact_owner(str(artifact["id"]), db=connection)
+            if current_owner is None or not is_owner_sentinel(current_owner):
+                rehome_artifact(
+                    integration=str(artifact["integration"]), type=str(artifact["type"]),
+                    external_id=str(artifact["external_id"]),
+                    new_owner_thread_id=str(row.owner), actor_thread_id=None,
+                    authority="system", reason="ownership_assignment",
+                    source_path=str(path), db=connection, show_to_new_owner=False,
+                )
             if row.trigger:
                 merge_identity_metadata(
                     connection, str(artifact["id"]), {"update_trigger": row.trigger},
@@ -332,65 +333,3 @@ def _rule_label(row: Assignment) -> str:
     if row.unresolved_header is None:
         return row.rule
     return f"{row.rule} (its Owner header named no single agent: {row.unresolved_header})"
-
-
-def _markdown(rows: tuple[Assignment, ...]) -> str:
-    fallback = sum(row.rule == "fallback" for row in rows)
-    unresolved = sum(row.unresolved_header is not None for row in rows)
-    lines = [
-        f"Conductor fallback: {fallback}", f"Unresolved Owner headers: {unresolved}", "",
-        "| Path | Owner | Rule | Conflict | Trigger | Unresolved header |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
-    lines.extend(
-        f"| {row.path} | {row.owner or ''} | {row.rule} | {str(row.conflict).lower()} "
-        f"| {row.trigger or ''} | {row.unresolved_header or ''} |"
-        for row in rows
-    )
-    return "\n".join(lines) + "\n"
-
-
-_DRY_RUN_TABLES = {
-    "artifact_identities", "artifact_registrations", "projects", "settings", "threads",
-}
-
-
-def _open_readonly_database(path: Path) -> sqlite3.Connection:
-    try:
-        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-    except sqlite3.Error as exc:
-        raise SystemExit(f"cannot open --db read-only: {exc}") from exc
-    db.row_factory = sqlite3.Row
-    found = {
-        str(row[0])
-        for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    }
-    missing = sorted(_DRY_RUN_TABLES - found)
-    if missing:
-        db.close()
-        raise SystemExit(
-            "--db is missing the CORSIA registry schema: " + ", ".join(missing)
-        )
-    return db
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--workspace", required=True, type=Path)
-    parser.add_argument("--db", required=True, type=Path)
-    parser.add_argument("--project-id")
-    args = parser.parse_args()
-    if args.apply or not args.dry_run:
-        parser.error("only --dry-run is supported")
-    db = _open_readonly_database(args.db)
-    try:
-        print(_markdown(inventory_shared_ownership(args.workspace, args.project_id, db=db)), end="")
-    finally:
-        db.close()
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

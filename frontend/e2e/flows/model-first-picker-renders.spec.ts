@@ -1,6 +1,7 @@
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
+import { createClaudeThread } from '../support/heldComments';
 
 const shots = process.env.PICKER_SHOTS_DIR;
 const authed = (path: string) => `${path}?${['to', 'ken'].join('')}=${TEST_TOKEN}`;
@@ -51,28 +52,23 @@ async function capture(page: Page, id: string, prepare?: () => Promise<void>) {
 					const a = controls[left].rect; const b = controls[right].rect;
 					if (Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) overlaps.push(`${controls[left].label}/${controls[right].label}`);
 				}
-				const gutterOffset = scenario !== 'M4b' ? 0 : (() => {
-					const dot = document.querySelector<HTMLElement>('section[aria-label="Claude Code"] .model-status-dot');
-					const order = document.querySelector<HTMLElement>('section[aria-label="Claude Code"] .account-usage-row .order');
-					return dot && order ? Math.round(dot.getBoundingClientRect().left - order.getBoundingClientRect().left) : Number.NaN;
-				})();
-				const wrappedVendors = [...document.querySelectorAll<HTMLElement>('.picker-account-header .vendor')].filter((el) => {
+								const wrappedVendors = [...document.querySelectorAll<HTMLElement>('.picker-account-header .vendor')].filter((el) => {
 					const range = document.createRange();
 					range.selectNodeContents(el);
 					return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size > 1;
 				}).map((el) => el.textContent);
-				// The current model's and the current account's checks share one gutter column, clear of the dot and order beside them.
+				// The current model's and the current account's checks share one gutter column, clear of the dot and label beside them.
 				const accountCheck = document.querySelector<HTMLElement>('.model-sheet .account-usage-row .check-glyph')?.getBoundingClientRect();
 				const modelCheck = document.querySelector<HTMLElement>('.model-sheet .model-list-item .check-glyph')?.getBoundingClientRect();
 				const checkColumnOffset = accountCheck && modelCheck ? Math.round(accountCheck.left - modelCheck.left) : 0;
 				const checkOverlaps = [...document.querySelectorAll<HTMLElement>('.model-sheet .check-glyph')].filter((check) => {
-					const next = check.parentElement!.querySelector<HTMLElement>('.model-status-dot, .order, .picker-label');
+					const next = check.parentElement!.querySelector<HTMLElement>('.model-status-dot, .picker-label');
 					return next ? check.getBoundingClientRect().right > next.getBoundingClientRect().left : false;
 				}).length;
 				// The check sits on its row's first line, even when the row wraps its figures onto a second line.
 				const checkRowDrift = Math.max(0, ...[...document.querySelectorAll<HTMLElement>('.model-sheet .check-glyph')].map((check) => {
 					const row = check.parentElement!;
-					const mark = row.querySelector<HTMLElement>('.model-status-dot, .order');
+					const mark = row.querySelector<HTMLElement>('.model-status-dot');
 					const label = row.querySelector<HTMLElement>('.picker-label, .model-list-name');
 					const text = label ? document.createTreeWalker(label, NodeFilter.SHOW_TEXT, { acceptNode: (node) => (node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT) }).nextNode() : null;
 					const range = document.createRange();
@@ -87,14 +83,13 @@ async function capture(page: Page, id: string, prepare?: () => Promise<void>) {
 					const vendor = title.querySelector('.vendor')!.getBoundingClientRect();
 					return caret ? Math.abs((caret.top + caret.bottom) / 2 - (vendor.top + vendor.bottom) / 2) : Number.POSITIVE_INFINITY;
 				}));
-				return { clipped, overflows: sheet.scrollWidth > sheet.clientWidth, overlaps, gutterOffset, checkColumnOffset, checkOverlaps, checkRowDrift, caretDrift, wrappedVendors };
+				return { clipped, overflows: sheet.scrollWidth > sheet.clientWidth, overlaps, checkColumnOffset, checkOverlaps, checkRowDrift, caretDrift, wrappedVendors };
 			}, id);
 			expect(layout.clipped).toEqual([]);
 			if (device === 'phone') expect(layout.overflows).toBe(false);
 			expect(layout.overlaps).toEqual([]);
 			expect(layout.wrappedVendors).toEqual([]);
-			expect(layout.gutterOffset).toBe(0);
-			expect(layout.checkColumnOffset).toBe(0);
+						expect(layout.checkColumnOffset).toBe(0);
 			expect(layout.checkOverlaps).toBe(0);
 			expect(layout.checkRowDrift).toBeLessThanOrEqual(2);
 			expect(layout.caretDrift).toBeLessThanOrEqual(1);
@@ -107,7 +102,7 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	test.setTimeout(180_000);
 	let fixture = { rows: [] as unknown[], accounts: [] as unknown[], policy: undefined as unknown, sources: undefined as unknown[] | undefined };
 	await routePicker(page, () => fixture);
-	const claudeA = account('claude-primary', 'FOMRRT1', 'claude-code', usage(12, 62));
+	const claudeA = account('claude-primary', 'GARDEN1', 'claude-code', usage(12, 62));
 	const claudeLimited = account('claude-research', 'Research Subscription — Northwest Studio Account', 'claude-code', limited());
 	const claudeC = account('claude-team', 'Team Workspace', 'claude-code', usage(43, 94));
 	const codexA = account('codex-pro', 'ChatGPT Pro', 'codex', usage(28, 51));
@@ -115,12 +110,9 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	const base = (claude: Account[], codex: Account[], claudeEntries = claude.map((item, index) => entry(item, index === 0)), codexEntries = codex.map((item, index) => entry(item, index === 0))) => ({ rows: [...models('claude-code', claude, claudeEntries), ...models('codex', codex, codexEntries), ...external(), ...local()], accounts: [...claude, ...codex], policy: undefined });
 	const show = async (id: string, next: typeof fixture, openClaude = false, afterOpen?: () => Promise<void>) => {
 		fixture = next;
-		const threadBound = ['M2', 'M3', 'M4a', 'M4b', 'M5', 'M7', 'M7-open', 'M9'].includes(id);
+		const threadBound = ['M2', 'M3', 'M4a', 'M4b', 'M5', 'M7', 'M7-open', 'M8-bound', 'M8-limited-bound', 'M9'].includes(id);
 		const title = threadBound ? `picker ${id} ${Date.now()}` : undefined;
-		if (title) {
-			const created = await request.post(authed('/api/threads'), { data: { title, model: 'claude-code/opus' } });
-			expect(created.ok()).toBeTruthy();
-		}
+		if (title) await createClaudeThread(request, title);
 		await openPicker(page, title);
 		if (openClaude) await page.locator('section[aria-label="Claude Code"] button.picker-account-title').click();
 		if (id === 'M5') {
@@ -132,6 +124,18 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 			expect(await page.locator('section[aria-label="Claude Code"] .picker-account-header').textContent()).toContain('first back');
 			await expect(page.locator('section[aria-label="Claude Code"] button.picker-account-title')).toHaveAttribute('aria-expanded', 'false');
 			await expect(page.locator('section[aria-label="Claude Code"] .account-usage-row')).toHaveCount(0);
+		}
+		if (id === 'M8-bound') {
+			// The thread's only account for its model is not ready: the row and the chat must say so, never ready.
+			await expect(page.locator('section[aria-label="Claude Code"] .model-list-item.active.blocked')).toBeVisible();
+			await expect(page.locator('section[aria-label="Claude Code"] .model-list-item.active:not(.blocked)')).toHaveCount(0);
+			await expect(page.locator('section[aria-label="Claude Code"]')).toContainText('signed out');
+		}
+		if (id === 'M8-limited-bound') {
+			// The thread's only account for its model has hit its usage limit: the row must say so, never ready.
+			await expect(page.locator('section[aria-label="Claude Code"] .model-list-item.active.blocked')).toBeVisible();
+			await expect(page.locator('section[aria-label="Claude Code"] .model-list-item.active:not(.blocked)')).toHaveCount(0);
+			await expect(page.locator('section[aria-label="Claude Code"]')).toContainText(/limit/i);
 		}
 		if (id === 'M9') {
 			for (const vendor of ['Claude Code', 'Codex']) await expect(page.locator(`section[aria-label="${vendor}"] button.picker-account-title`)).toHaveAttribute('aria-expanded', 'false');
@@ -150,10 +154,10 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	await show('M2', base([claudeA, claudeLimited, claudeC], [codexA, codexB]));
 	await show('M3', base([claudeA, claudeLimited, claudeC], [codexA, codexB]), true);
 	const rollover = base([claudeA, claudeLimited, claudeC], [codexA, codexB]);
-	rollover.policy = { providers: [{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, order: [claudeA.id, claudeLimited.id, claudeC.id], units: [] }] };
+	rollover.policy = { providers: [{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, units: [] }] };
 	await show('M4a', rollover);
 	await show('M4b', rollover, true);
-	const limitedA = account('claude-primary', 'FOMRRT1', 'claude-code', limited());
+	const limitedA = account('claude-primary', 'GARDEN1', 'claude-code', limited());
 	const claudeRecovery = account('claude-research', 'Research Subscription — Northwest Studio Account', 'claude-code', usage(46, 83));
 	const M5 = base([limitedA, claudeRecovery], [codexA, codexB], [entry(limitedA, true, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at }), entry(claudeRecovery)]);
 	M5.rows = M5.rows.map((row) => {
@@ -175,11 +179,11 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	});
 	// Six-account recovery rendering is isolated below so existing M1–M8 evidence retains its own contract.
 	// Every vendor collapses alike: a rollover Claude account with a long label beside all-limited Codex.
-	const longClaude = account('claude-primary', 'FOMRRT1 · Friends of Montclair Railroad Trail', 'claude-code', usage(1, 60));
+	const longClaude = account('claude-primary', 'GARDEN1 · Friends of Riverside Community Park', 'claude-code', usage(1, 60));
 	const codexLimitedA = account('codex-pro', 'person@example.test', 'codex', limited());
-	const codexLimitedB = account('codex-lite', 'FOMRRT1', 'codex', limited());
+	const codexLimitedB = account('codex-lite', 'GARDEN1', 'codex', limited());
 	const M9 = base([longClaude, claudeC], [codexLimitedA, codexLimitedB], undefined, [entry(codexLimitedA, true, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at }), entry(codexLimitedB, false, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at })]);
-	M9.policy = { providers: [{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, order: [longClaude.id, claudeC.id], units: [] }, { provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, order: [codexLimitedA.id, codexLimitedB.id], units: [] }] };
+	M9.policy = { providers: [{ provider_key: 'claude-code', capabilities: { units: 'accounts', rollover: true }, rollover: true, units: [] }, { provider_key: 'codex', capabilities: { units: 'accounts', rollover: true }, rollover: true, units: [] }] };
 	await show('M9', M9);
 	const localFallback = (source: Record<string, unknown>) => ({ rows: [...external()], accounts: [], policy: undefined, sources: [{ source: 'omlx', name: 'Local model', state: 'needs_setup', ...source }] });
 	await show('Local-downloading', localFallback({ local_state: 'downloading', download_percent: 40 }), false, async () => {
@@ -195,6 +199,15 @@ test('renders approved M1–M8 model-first picker states with live-shaped compon
 	const signedOut = base([], [codexA, codexB]);
 	signedOut.rows = [...models('claude-code', [claudeA], [entry(claudeA, true, { status: 'unavailable', status_reason: 'connection_unavailable' })]), ...models('codex', [codexA, codexB]), ...external(), ...local()];
 	await show('M8', signedOut);
+	await show('M8-bound', signedOut);
+	await page.keyboard.press('Escape');
+	await page.getByRole('textbox', { name: /^Message / }).fill('hello');
+	await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
+	const soleLimited = account('claude-sole-limited', 'Only account', 'claude-code', limited());
+	const limitedOnly = base([], [codexA, codexB]);
+	limitedOnly.rows = [...models('claude-code', [soleLimited], [entry(soleLimited, true, { status: 'unavailable', status_reason: 'usage_limited', resets_at: at })]), ...models('codex', [codexA, codexB]), ...external(), ...local()];
+	limitedOnly.accounts = [soleLimited, codexA, codexB];
+	await show('M8-limited-bound', limitedOnly);
 });
 
 test('renders six anonymous account recovery states in the actual picker', async ({ page }) => {

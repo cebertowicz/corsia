@@ -17,10 +17,12 @@ from subagents.cc_accept import (
 from subagents.cc_destination import build_cc_user_frame
 from subagents.cc_feed_transition import CCFeedTransition, replace_if_required
 from subagents.cc_resume_redelivery import DeferredFinish as _DeferredFinish, redeliver_rejected_resume
-from subagents.cc_runtime_errors import CCLiveTurnBusy, ResumeVerdictOwnsWrite
+from subagents.cc_runtime_errors import ResumeVerdictOwnsWrite
 from subagents.cc_runtime_helpers import _default_broadcast
 from subagents.cc_runtime_state import Broadcast, _LIVE, _Live
+from subagents.cc_fence_exit import accept_then_retire_deferred_exit
 from subagents.cc_process_exit import _CommittedTerminalFailure
+from subagents.cc_runtime_lifecycle import finalize
 from subagents.cc_stream_control import start_terminal_driver
 from subagents.child_thread import record_user_frame
 
@@ -274,6 +276,8 @@ async def _accept_under_lock(
     live = await transition.consume_cold_transition(live)
     if live is None:
         return None
+    # Nothing waits from here to the bind. Stop may have abandoned this start, and the next Turn have its handle.
+    _LIVE.require_held(transition.thread_id, transition.held_lock)
     return await _accept_confirming_resume(transition, live, acceptance)
 
 
@@ -301,8 +305,9 @@ async def ensure_live_then_feed(
         raise ValueError("CC feed received a non-Claude Code target")
     transition = CCFeedTransition(
         thread_id=thread_id, text=text, target=target, effort=effort,
-        claude_dir=claude_dir, binary=binary, broadcast=broadcast,
-        is_subagent=is_subagent, bcast=broadcast or _default_broadcast,
+        turn_id=turn_id, claude_dir=claude_dir, binary=binary,
+        broadcast=broadcast, is_subagent=is_subagent,
+        bcast=broadcast or _default_broadcast,
         db=db, prepared_context=prepared_context,
         refresh_callback=refresh_prepared_context,
         held_lock=_LIVE.lock(thread_id),
@@ -318,7 +323,10 @@ async def ensure_live_then_feed(
     )
     try:
         async with transition.held_lock:
-            return await _accept_under_lock(transition, acceptance)
+            return await accept_then_retire_deferred_exit(
+                _accept_under_lock(transition, acceptance),
+                thread_id, broadcast or _default_broadcast, db, finalize_callback=finalize,
+            )
     except _CommittedTerminalFailure as failure:
         live = _LIVE.get(thread_id)
         start_terminal_driver(live.session if live else None, failure.settlement)

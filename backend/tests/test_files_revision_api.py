@@ -11,8 +11,6 @@ from auth_fixtures import OWNER_TOKEN
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-pytestmark = pytest.mark.integration
-
 _TOKEN = OWNER_TOKEN
 _AUTH = "?token=" + _TOKEN
 
@@ -107,6 +105,7 @@ def test_revision_reports_missing_file_without_erroring(
         "artifact_id": None,
         "artifact": None,
         "freshness": None,
+        "gone": "missing",
     }
 
 
@@ -152,31 +151,55 @@ def test_resolved_artifact_survives_relocation(integration_client, integration_w
     moved.unlink(missing_ok=True)
 
 
-def test_revision_reports_system_context_file_as_readonly(
+def test_revision_reports_system_projection_file_as_readonly(
     integration_client, integration_workspace
 ):
-    """System bootstrap files open readonly instead of failing at first save."""
+    """A generated System projection file opens readonly instead of failing at first save."""
+    from core.system_projection import ensure_system_projection
+
+    projection = ensure_system_projection(integration_workspace)
+    assert projection is not None
+    p = next(path for path in sorted((projection / "context").rglob("*.md")) if path.is_file())
+    original = p.read_text()
+
+    body = _revision(integration_client, str(p))
+    assert body["exists"] is True
+    assert body["writable"] is False
+
+    content = integration_client.get(
+        "/api/files/content" + _AUTH + f"&path={p}"
+    )
+    assert content.status_code == 200, content.text
+    assert content.json()["writable"] is False
+    assert content.json()["revision"] == body["revision"]
+
+    refused = integration_client.put(
+        "/api/files/content" + _AUTH,
+        json={"path": str(p), "text": "# tampered\n"},
+    )
+    assert refused.status_code == 403
+    assert p.read_text() == original
+
+
+def test_workspace_context_file_saves_like_any_document(
+    integration_client, integration_workspace
+):
+    """A workspace context file follows its owner like any document: the person saves it."""
     ctx_dir = integration_workspace / "context"
     ctx_dir.mkdir(exist_ok=True)
-    p = ctx_dir / f"SYSTEM-{uuid.uuid4().hex[:8]}.md"
-    p.write_text("# System bootloader\n")
+    p = ctx_dir / f"PROFILE-{uuid.uuid4().hex[:8]}.md"
+    p.write_text("# Profile\n")
     try:
         body = _revision(integration_client, str(p))
         assert body["exists"] is True
-        assert body["writable"] is False
+        assert body["writable"] is True
 
-        content = integration_client.get(
-            "/api/files/content" + _AUTH + f"&path={p}"
-        )
-        assert content.status_code == 200, content.text
-        assert content.json()["writable"] is False
-        assert content.json()["revision"] == body["revision"]
-
-        refused = integration_client.put(
+        saved = integration_client.put(
             "/api/files/content" + _AUTH,
-            json={"path": str(p), "text": "# tampered\n"},
+            json={"path": str(p), "text": "# Profile\n\nAccepted line.\n"},
         )
-        assert refused.status_code == 403
+        assert saved.status_code == 200, saved.text
+        assert p.read_text() == "# Profile\n\nAccepted line.\n"
     finally:
         p.unlink(missing_ok=True)
 
@@ -245,6 +268,7 @@ def test_revision_treats_nonactive_or_unregistered_identity_as_unavailable(
         "artifact_id": None,
         "artifact": None,
         "freshness": None,
+        "gone": None,
     }
 
 
@@ -284,13 +308,13 @@ def test_revision_follows_active_identity_path_even_when_old_file_still_exists(
 def test_revision_hides_foreign_artifact_identity_without_enumerating_it(integration_client, integration_workspace):
     from infra.database import get_db
     from registry import models as registry_models
-    from tests.registry_helpers import make_session
+    from tests.registry_helpers import make_thread
 
     foreign_file = integration_workspace / f"foreign-{uuid.uuid4().hex[:8]}.md"
     foreign_file.write_text("# Private\n")
     db = get_db()
     try:
-        foreign_thread = make_session(db, prefix="foreign", user_id="leksi")
+        foreign_thread = make_thread(db, prefix="foreign", user_id="leksi")
         foreign = registry_models.register_artifact(
             integration="workspace",
             type="document",
@@ -314,8 +338,80 @@ def test_revision_hides_foreign_artifact_identity_without_enumerating_it(integra
             "size": None,
             "writable": False,
             "artifact_id": None,
-        "artifact": None,
-        "freshness": None,
+            "artifact": None,
+            "freshness": None,
+            "gone": None,
         }
+        # Its file going away tells this reader nothing either.
+        foreign_file.unlink()
+        assert _revision(integration_client, str(foreign_file), foreign["id"])["gone"] is None
     finally:
         foreign_file.unlink(missing_ok=True)
+
+
+def _registered(client, path):
+    response = client.post("/api/files/register" + _AUTH, json={"path": str(path)})
+    assert response.status_code == 200, response.text
+    return response.json()["artifact"]["id"]
+
+
+@pytest.mark.parametrize(
+    ("retired", "gone"),
+    [
+        (None, "missing"),
+        ({"cause": "file_gone"}, "missing"),
+        ({"tombstone": True, "cause": "promoted"}, "moved"),
+    ],
+    ids=["still-active", "retired-because-gone", "promoted"],
+)
+def test_revision_says_why_a_document_has_no_file(integration_client, rev_file, retired, gone):
+    """An open tab keeps its text only when a message beside it says where the file went."""
+    from infra.database import get_db
+    from registry import models as registry_models
+
+    artifact_id = _registered(integration_client, rev_file)
+    rev_file.unlink()
+    if retired is not None:
+        db = get_db()
+        try:
+            registry_models.retire(artifact_id, db=db, **retired)
+        finally:
+            db.close()
+
+    body = _revision(integration_client, str(rev_file), artifact_id)
+
+    assert (body["exists"], body["gone"]) == (False, gone)
+
+
+def test_a_document_moved_out_of_reach_reads_as_moved(integration_client, rev_file, tmp_path):
+    from infra.database import get_db
+
+    artifact_id = _registered(integration_client, rev_file)
+    elsewhere = tmp_path / rev_file.name
+    rev_file.rename(elsewhere)
+    db = get_db()
+    try:
+        db.execute("UPDATE artifact_identities SET path=? WHERE id=?", (str(elsewhere.resolve()), artifact_id))
+        db.commit()
+    finally:
+        db.close()
+
+    body = _revision(integration_client, str(rev_file), artifact_id)
+
+    assert (body["exists"], body["path"], body["gone"]) == (False, None, "moved")
+
+
+def test_a_file_that_vanishes_while_it_is_read_is_missing(integration_client, rev_file, monkeypatch):
+    from api import files_revision
+
+    artifact_id = _registered(integration_client, rev_file)
+
+    def vanished(path):
+        path.unlink()
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(files_revision, "_text_revision", vanished)
+
+    body = _revision(integration_client, str(rev_file), artifact_id)
+
+    assert (body["exists"], body["gone"]) == (False, "missing")

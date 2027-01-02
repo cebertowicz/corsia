@@ -127,15 +127,20 @@ def _server_port(server_id: str) -> int | None:
     return int(row["port"]) if row else None
 
 
-async def probe_endpoint(
+async def probe_endpoint_status(
     client: httpx.AsyncClient,
     *,
     host: str,
     url: str,
     headers: dict,
     external: bool,
-) -> tuple[str, int, dict | None] | None:
-    """Probe ONE already-composed URL; the caller's identity stays ``host``.
+) -> tuple[tuple[str, int, dict | None] | None, int | None]:
+    """Probe ONE already-composed URL: ``(result, status)``, the caller's identity staying ``host``.
+
+    ``result`` is ``(host, latency_ms, payload)`` for a healthy endpoint, else None.
+    ``status`` is the HTTP status the endpoint answered with, None when it did not
+    answer, so a refusal (401/403) is told apart from an unreachable endpoint here, in
+    the one owner of the probe, instead of both collapsing to None.
 
     Takes a finished URL rather than parts on purpose: composing the URL here would
     put a second owner of the call shape next to :func:`models_probe_url`, and the
@@ -147,12 +152,27 @@ async def probe_endpoint(
         response = await client.get(url, headers=headers)
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         if response.status_code != 200:
-            return None
+            return None, response.status_code
         payload = None if external else response.json()
         healthy = external or managed_status_is_healthy(payload or {})
-        return (host, latency_ms, payload) if healthy else None
+        return ((host, latency_ms, payload) if healthy else None), response.status_code
     except (httpx.HTTPError, OSError, ValueError):
-        return None
+        return None, None
+
+
+async def probe_endpoint(
+    client: httpx.AsyncClient,
+    *,
+    host: str,
+    url: str,
+    headers: dict,
+    external: bool,
+) -> tuple[str, int, dict | None] | None:
+    """:func:`probe_endpoint_status` for a caller that only needs reachable or not."""
+    result, _status = await probe_endpoint_status(
+        client, host=host, url=url, headers=headers, external=external,
+    )
+    return result
 
 
 def lan_base(host: str, port: int) -> str:

@@ -12,7 +12,6 @@ import json
 from datetime import datetime, timezone
 
 from infra.database import get_db, write_transaction
-from infra.fresh_threads import create_fresh_thread
 from infra.queries import thread_is_openable
 
 SETTINGS_KEY = "corsia_agent_thread_id"
@@ -29,9 +28,9 @@ def corsia_agent_thread_id(row) -> str | None:
         value = json.loads(row["value"])
     except (json.JSONDecodeError, TypeError, UnicodeDecodeError) as error:
         raise CorsiaAgentSettingError("CORSIA agent setting is corrupt") from error
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or ("session_id" in value and "thread_id" not in value):
         raise CorsiaAgentSettingError("CORSIA agent setting is corrupt")
-    thread_id = value.get("session_id")
+    thread_id = value.get("thread_id")
     if thread_id is not None and (
         not isinstance(thread_id, str) or not thread_id.strip()
     ):
@@ -52,6 +51,23 @@ def get_corsia_agent(db=None) -> str | None:
             _db.close()
 
 
+def corsia_agent_name(db=None) -> str:
+    """The CORSIA agent's name as its install knows it: its roster title,
+    or the role phrase while it has no title of its own."""
+    _db = db or get_db()
+    try:
+        thread_id = get_corsia_agent(db=_db)
+        if thread_id:
+            row = _db.execute("SELECT title FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            title = (row["title"] if row else None) or ""
+            if title.strip():
+                return title.strip()
+        return "the CORSIA agent"
+    finally:
+        if not db:
+            _db.close()
+
+
 def is_corsia_agent(thread_id: str, db=None) -> bool:
     """Whether ``thread_id`` is the designated CORSIA agent."""
     return thread_id is not None and get_corsia_agent(db=db) == thread_id
@@ -61,9 +77,10 @@ def set_corsia_agent(thread_id: str | None, db=None) -> bool:
     """Designate (or clear, with None) the CORSIA agent thread.
 
     Always True: the workspace scope always exists. The prior and the new
-    designation each get a fresh runtime context epoch, and every project agent
-    hears that the contact changed.
+    designation each get a fresh runtime context epoch, and every agent of that
+    user hears that the contact changed.
     """
+    from core.file_cleanup_notes import withdraw_corsia_notes
     from infra.conductor import bump_context_epochs
     from infra.passive_changes import append_corsia_agent_contact_change
 
@@ -82,8 +99,9 @@ def set_corsia_agent(thread_id: str | None, db=None) -> bool:
             "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET "
             "value=excluded.value, updated_at=excluded.updated_at",
-            (SETTINGS_KEY, json.dumps({"session_id": thread_id}), now),
+            (SETTINGS_KEY, json.dumps({"thread_id": thread_id}), now),
         )
+        withdraw_corsia_notes(_db, previous)
         invalidated = bump_context_epochs(_db, (previous, thread_id), now)
         if invalidated:
             placeholders = ",".join("?" for _ in invalidated)
@@ -115,15 +133,19 @@ def ensure_corsia_agent(user_id: str, *, model: str | None, db=None) -> str | No
             existing = get_corsia_agent(db=conn)
             if existing and thread_is_openable(existing, db=conn):
                 return existing
-            session = create_fresh_thread(
+            # Imported here: thread creation pulls in the message-send and web
+            # layers, which readers of the designation never need.
+            from infra.fresh_threads import create_fresh_thread
+
+            thread = create_fresh_thread(
                 user_id=user_id,
                 title=THREAD_TITLE,
                 model=model,
                 project_id=None,
                 db=conn,
             )
-            set_corsia_agent(session["id"], db=conn)
-            return session["id"]
+            set_corsia_agent(thread["id"], db=conn)
+            return thread["id"]
     finally:
         if not db:
             _db.close()

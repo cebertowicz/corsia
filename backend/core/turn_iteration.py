@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import partial
@@ -11,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from loguru import logger
 
-from core import turn_iteration_context as iteration_context
+from core import native_last_send, side_run_after_summary, turn_iteration_context as iteration_context
 from core import turn_measured_usage, turn_provider_call, turns_steps
 from core.turn_provider_error import (
     TurnProviderError, check_provider_error, end_if_overflow_unchanged, terminal_payload as _terminal_payload,
@@ -106,6 +105,11 @@ async def _settle_provider_delivery(state: _IterationState, on_provider_response
                 "provider output withheld because durable user delivery could not be settled") from exc
 
 
+def _steps_left(agent, state: _IterationState) -> bool:
+    """Whether another provider call is allowed; a Turn has no step cap unless the agent sets one."""
+    return agent.max_iterations is None or state.iteration < agent.max_iterations
+
+
 async def _provider_step(state, on_provider_response, on_step, kind: str, payload: dict):
     await _settle_provider_delivery(state, on_provider_response)
     return await on_step(kind, payload)
@@ -145,6 +149,8 @@ async def _call_provider(
         await iteration_context.await_transition(state.active_boundary_input.before_provider_write)
         state.boundary_write_started = True
     state.checkpoint_source_messages = deepcopy(state.messages)
+    native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages,
+                                    turn=cancel_event)
     call_binding = await run_in_db(binding_at_call_start, thread_id)
     response, tools_already_streamed = await turn_provider_call.call_llm(
         agent, state.messages, state.tool_definitions, turn_model, provider_params,
@@ -167,6 +173,8 @@ async def _call_provider(
             state.last_measured_rendered_input_tokens = int(
                 state.fit_ledger.rendered_input_tokens
             )
+            native_last_send.hold_last_send(state, thread_id, reasoning_effort, state.checkpoint_source_messages,
+                                            turn=cancel_event)
         usage = turn_measured_usage.context_usage_from_latest_call(
             state.context_usage, state.last_measured_call_usage,
             include_context_details=False)
@@ -195,7 +203,10 @@ async def _run_tool_phase(
     # Keep the resumable Assistant Step, excluding tool results and provider-only
     # media, by using the known append boundary rather than trailing role guesses.
     state.checkpoint_source_messages = deepcopy(state.messages[:checkpoint_prefix_size + 1])
-    if not cancel_event.is_set() and state.iteration < agent.max_iterations and state.fit_ledger is not None:
+    native_last_send.hold_results(state, thread_id, turn=cancel_event)
+    if not cancel_event.is_set():
+        side_run_after_summary.step_settled(thread_id, turn_identity, summarized=False)
+    if not cancel_event.is_set() and _steps_left(agent, state) and state.fit_ledger is not None:
         state.fit_ledger = iteration_context.refit_provider_payload(
             state.fit_ledger, state.messages, state.tool_definitions,
             model=state.turn_model,
@@ -203,19 +214,18 @@ async def _run_tool_phase(
     # An admitted tool batch settles before restart stops another provider call.
     if await _stop_at_restart_boundary(state, cancel_event, turn_identity, thread_id):
         return True
-    if cancel_event.is_set() or state.iteration >= agent.max_iterations or on_safe_boundary is None:
+    if cancel_event.is_set() or not _steps_left(agent, state) or on_safe_boundary is None:
         return False
     return await claim_safe_boundary(state, thread_id, turn_identity, cancel_event, on_safe_boundary)
 
 
 async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_event: asyncio.Event,
                          turn_identity, on_step, provider_on_step) -> None:
-    if state.final_content is None and not cancel_event.is_set() and state.iteration >= agent.max_iterations:
+    if state.final_content is None and not cancel_event.is_set() and not _steps_left(agent, state):
         state.final_content = (
             f"I reached the maximum number of tool call iterations ({agent.max_iterations}) "
             "without completing the task. You can try breaking the task into smaller steps.")
         await provider_on_step("text", {"content": state.final_content})
-    state.terminal_effect_emitted = True
     if (cancel_event.is_set() and getattr(cancel_event, "restart_pending", False)
             and not state.restart_resume_registered and turn_identity is not None):
         from automation.restart_wakes import register_hard_recovery
@@ -224,15 +234,19 @@ async def _emit_terminal(state: _IterationState, agent, thread_id: str, cancel_e
     if cancel_event.is_set():
         # A local cancellation before the first response has no acceptance proof;
         # publishing its terminal must not turn a queued input into delivered.
-        await on_step("turn_cancelled", _terminal_payload(state))
+        kind, payload = "turn_cancelled", _terminal_payload(state)
     else:
-        await on_step("turn_complete", _terminal_payload(
-            state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)}))
+        kind, payload = "turn_complete", _terminal_payload(
+            state, tools_used=state.tools_used, **{IDLE_RECEIPT_KEY: freeze_idle_receipt(state)})
+    # Only now: a failure above must still end the turn with a saved error.
+    state.terminal_effect_emitted = True
+    await on_step(kind, payload)
 
 
-async def _finish_text_response(state, agent, response, provider_on_step) -> None:
+async def _finish_text_response(state, agent, response, provider_on_step, thread_id: str) -> None:
     state.final_content = agent._strip_think(response.content)
     if state.final_content is not None:
+        native_last_send.add_answer(thread_id, state.checkpoint_source_messages, state.final_content)
         await provider_on_step("text", {"content": state.final_content})
         return
     state.terminal_effect_emitted = True
@@ -260,7 +274,7 @@ async def _run_loop(
 ) -> tuple[int, list[str]]:
     provider_on_step = partial(_provider_step, state, on_provider_response, on_step)
     try:
-        while state.iteration < agent.max_iterations:
+        while _steps_left(agent, state):
             if await _stop_at_restart_boundary(state, cancel_event, turn_identity, thread_id):
                 break
             if cancel_event.is_set():
@@ -277,6 +291,7 @@ async def _run_loop(
             )
             if prepared is not None:
                 iteration_context.adopt_native_context(state, prepared)
+                side_run_after_summary.step_settled(thread_id, turn_identity, summarized=True)
             await end_if_overflow_unchanged(state, prepared, turn_model, provider_on_step)
             state.iteration += 1
             result = await _call_provider(agent, state, turn_model, provider_params,
@@ -285,7 +300,7 @@ async def _run_loop(
                 break
             response, tools_already_streamed = result
             if await check_provider_error(
-                    state, response, turn_model, thread_id, provider_on_step, state.iteration < agent.max_iterations):
+                    state, response, turn_model, thread_id, provider_on_step, _steps_left(agent, state)):
                 continue
             await turns_steps.emit_reasoning(response, provider_on_step,
                 was_streamed=provider_params.get("uses_streaming", False))
@@ -295,7 +310,7 @@ async def _run_loop(
                     cancel_event, provider_on_step, turn_identity, on_safe_boundary):
                     break
             else:
-                await _finish_text_response(state, agent, response, provider_on_step)
+                await _finish_text_response(state, agent, response, provider_on_step, thread_id)
                 break
         await _emit_terminal(state, agent, thread_id, cancel_event, turn_identity, on_step, provider_on_step)
         return state.iteration, state.tools_used

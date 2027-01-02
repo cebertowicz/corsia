@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, sidebarThread, TEST_TOKEN } from '../support/corsia';
 import { fresh, markEmailDraft, mockEmailDraftContext } from '../support/emailDraftContext';
 import { isolatedDb } from '../support/heldComments';
 
@@ -26,7 +26,7 @@ test('@surface:doc-jump-control email draft: the control shows for a highlight s
 	test.setTimeout(120_000);
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1' || testInfo.project.name !== 'chromium-desktop', 'Requires the disposable mock instance, at the desktop project\'s 1440 width');
 	const title = `Email jump ${RUN}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = ((await tree.json()).roots as Array<{ kind: string; path: string }>).find((root) => root.kind === 'workspace')!.path;
 	const name = `email-${createHash('md5').update(RUN).digest('hex').slice(0, 12)}.md`;

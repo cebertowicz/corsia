@@ -157,6 +157,7 @@ def _assert_telemetry(telemetry, target, **expected: Any) -> None:
         "cost_usd": None,
         "cost_source": None,
         "usage_available": True,
+        "cache_write_split": None,
     }
     baseline.update(expected)
     assert values == baseline
@@ -1269,6 +1270,8 @@ async def test_codex_isolated_structured_reports_token_usage_notification(
         prompt_tokens=307,
         completion_tokens=41,
         cache_read_tokens=59,
+        # Omitted write count: Codex's protocol default of 0.
+        cache_creation_tokens=0,
         total_tokens=348,
     )
     assert not observed

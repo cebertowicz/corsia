@@ -4,7 +4,7 @@ vi.mock('$lib/stores/viewport', async () => {
 	const { readable } = await import('svelte/store');
 	return { prefersReducedMotion: { subscribe: (run: (value: boolean) => void) => readable(prefersReducedMotion.current).subscribe(run) } };
 });
-import { menuPop, peerFade } from './popoverMotion';
+import { menuPop, ms, peerFade } from './popoverMotion';
 
 const animate = vi.fn();
 
@@ -21,6 +21,19 @@ function node() {
 	element.animate = animate as unknown as typeof element.animate;
 	return element;
 }
+
+describe('ms', () => {
+	// The dev server serves a token as written (`120ms`); the production build's minifier rewrites it (`.12s`).
+	it.each([['120ms', 120], ['.12s', 120], ['0.22s', 220], ['.38s', 380], ['1s', 1000], [' .32s ', 320], ['0s', 0], ['', 0]])('reads %j as %d milliseconds', (written, expected) => {
+		document.documentElement.style.setProperty('--dur-tight', written);
+		expect(ms('--dur-tight')).toBeCloseTo(expected);
+	});
+
+	it('gives a menu its full length in a production build', () => {
+		document.documentElement.style.setProperty('--dur-tight', '.12s');
+		expect(menuPop(node(), undefined, { direction: 'in' }).duration).toBeCloseTo(120);
+	});
+});
 
 describe('menuPop', () => {
 	it('fades a menu in from its anchor over --dur-tight and leaves at 70% of it', () => {

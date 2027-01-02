@@ -10,10 +10,9 @@ from llm import local_setup as ls, local_setup_operation, local_setup_prepare as
 from llm.local_keep_loaded import keep_loaded
 from llm.local_model import LocalModel, record_set_up
 from llm.local_setup_disk import DiskSpaceError
-from llm.local_setup_download import StillDownloading
 from llm.local_setup_gates import local_memory_ok, limited_subscription_message, subscription_available
 from llm.local_setup_results import LOAD_FAILURE_CAUSES, LoadFailed, LoadRefused, SETUP_COMMAND, failure_cause, failure_message, local_setup_error
-from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings, start_managed_omlx
+from llm.local_setup_runtime import apply_optimal_settings, configure_model_settings, require_own_name, start_managed_omlx
 
 
 async def _check_load(server_id: str, model: LocalModel) -> None:
@@ -55,7 +54,7 @@ async def _setup_new_omlx(report: Callable[..., None], events: list[str],
         from llm.local_model import set_up_model
 
         recorded = await asyncio.to_thread(set_up_model)
-        if not recorded or recorded != model:
+        if not recorded or model is None or recorded.repository != model.repository:
             return {"state": "stopped", "ok": False, "progress": events}
         rows = await _model_rows(server_id)
         if rows is None:
@@ -64,6 +63,7 @@ async def _setup_new_omlx(report: Callable[..., None], events: list[str],
             return {"state": "stopped", "ok": False, "progress": events}
         ls._record_model(recorded)
         ls.record_downloaded()
+        await require_own_name(server_id, recorded)
         model = recorded
     model = model or prepare.picked_model()
     if model is None:
@@ -73,6 +73,7 @@ async def _setup_new_omlx(report: Callable[..., None], events: list[str],
         ls._record_model(model)
         await ls._download(server_id, report, model)
         ls.record_downloaded()
+        await require_own_name(server_id, model)
         # Same order as a Settings download: apply the model's settings first.
         optimal = await apply_optimal_settings(server_id, model)
         if optimal.status != "applied" and not optimal.writer_attempted:
@@ -104,9 +105,6 @@ async def _run_flight(*, model: LocalModel | None = None, retry_after_load_failu
     except asyncio.CancelledError:
         ls._release_operation_lock()
         raise
-    except StillDownloading:
-        result = {**ls._stopped_following(ls.selected_model(), events),
-                  "next_action": f"Run `{SETUP_COMMAND}` to follow it again."}
     except Exception as exc:
         cause, ref = failure_cause(exc), new_reference("local")
         ls.log.exception("Local setup failed reference=%s cause=%s", ref, cause)
@@ -134,7 +132,7 @@ async def _resume(operation: local_setup_operation.Operation) -> dict:
 
 
 async def resume_pending_setup() -> bool:
-    """Re-follow a persisted task after restart without issuing another download."""
+    """Go on with a persisted task after a restart; oMLX is asked again only when it has no download of that model running."""
     if ls._running():
         return True
     operation = local_setup_operation.read()

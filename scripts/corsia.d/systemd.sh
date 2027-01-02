@@ -104,8 +104,8 @@ service_install() {
         systemctl --user enable "$(service_label).service" || return 1
         return 0
     fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
-        fail "A backend already owns :$BACKEND_PORT; stop it before installing the service"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Port :$BACKEND_PORT is in use or its health check timed out; check it before installing the service"
         return 1
     fi
     mkdir -p "$(dirname "$unit")" "$(dirname "$BACKEND_LOG")"
@@ -128,8 +128,8 @@ service_start() {
     require_manager_service_definition || return 1
     systemctl --user enable "$(service_label).service" || return 1
     if service_is_loaded; then return 0; fi
-    if is_backend_running || [ -n "$(backend_pids)" ]; then
-        fail "A backend already owns :$BACKEND_PORT; stop it before starting the service"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Port :$BACKEND_PORT is in use or its health check timed out; check it before starting the service"
         return 1
     fi
     systemctl --user start "$(service_label).service"
@@ -150,7 +150,7 @@ service_stop() {
         fail "$(foreign_loaded_service_guidance "$(service_label)" "$(service_definition_path)")"
         return 1
     }
-    if [ "$FORCE" = false ] && is_backend_running; then
+    if [ "$FORCE" = false ] && is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
         require_loaded_service_owns_port || return 1
         drain_attempted=true
         DRAIN_FAILURE_ACTION=hold drain_and_wait "service stop" "$BACKEND_PORT" || warn "Drain did not complete; stopping anyway"

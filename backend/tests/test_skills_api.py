@@ -3,10 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import uuid
 
-import pytest
 from auth_fixtures import OWNER_TOKEN, OTHER_TOKEN
-
-pytestmark = pytest.mark.integration
 
 _TOKEN = OWNER_TOKEN
 _OTHER_TOKEN = OTHER_TOKEN
@@ -16,7 +13,7 @@ def _skill_text(name: str, description: str = "Use when this skill applies.") ->
     return f"---\nname: {name}\ndescription: {description}\n---\n# {name}\n"
 
 
-def _mk_session(client, *, project_id: str | None = None) -> str:
+def _mk_thread(client, *, project_id: str | None = None) -> str:
     body: dict[str, str] = {"title": f"skills-{uuid.uuid4().hex[:6]}"}
     if project_id:
         body["project_id"] = project_id
@@ -70,6 +67,27 @@ def test_create_skill_rejects_duplicate_local_name(integration_client):
     assert "already exists" in duplicate.json()["detail"]
 
 
+def test_create_skill_keeps_a_file_that_appears_while_it_checks(integration_client, integration_workspace, monkeypatch):
+    name = f"raced-skill-{uuid.uuid4().hex[:8]}"
+    path = integration_workspace / "skills" / name / "SKILL.md"
+    make_folder = Path.mkdir
+
+    def another_request_wins(folder, *args, **kwargs):  # its file lands after every check, just before the write
+        make_folder(folder, *args, **kwargs)
+        if folder == path.parent:
+            path.write_text(_skill_text(name, "Use the first one."), encoding="utf-8")
+
+    monkeypatch.setattr(Path, "mkdir", another_request_wins)
+    second = integration_client.post(
+        f"/api/skills?token={_TOKEN}",
+        json={"scope": "workspace", "name": name, "description": "Use the second one."},
+    )
+
+    assert second.status_code == 409
+    assert "already exists" in second.json()["detail"]
+    assert path.read_text(encoding="utf-8") == _skill_text(name, "Use the first one.")
+
+
 def test_file_save_rejects_invalid_skill_without_writing(integration_client, integration_workspace):
     skill_dir = integration_workspace / "skills" / f"save-guard-{uuid.uuid4().hex[:8]}"
     skill_dir.mkdir(parents=True)
@@ -97,7 +115,7 @@ def test_file_save_rejects_invalid_skill_without_writing(integration_client, int
 
 def test_skill_scope_auth_boundary_matches_shared_project_model(integration_client):
     project_id = _mk_project(integration_client, f"Skill Auth Project {uuid.uuid4().hex[:6]}")
-    thread_id = _mk_session(integration_client, project_id=project_id)
+    thread_id = _mk_thread(integration_client, project_id=project_id)
     global_name = f"shared-global-{uuid.uuid4().hex[:8]}"
     project_name = f"shared-project-{uuid.uuid4().hex[:8]}"
 

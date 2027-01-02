@@ -6,6 +6,7 @@ from typing import Any
 
 from infra.checkpoint_admission import IDLE_MIN_DELTA_TOKENS
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -48,7 +49,7 @@ def _refusal_message(reason_key: str, details: dict[str, object]) -> str:
     """Give agents one actionable response for each admission refusal."""
     if reason_key == "below_minimum":
         return (
-            "Not enough new material to be worth a paid fold "
+            "Not enough new material to be worth a paid checkpoint "
             f"({details.get('foldable_tokens', 0)} of "
             f"{details.get('threshold_tokens', 32_768):,} tokens since the last "
             "checkpoint). Keep working; automatic checkpoints still apply."
@@ -65,8 +66,13 @@ def _refusal_message(reason_key: str, details: dict[str, object]) -> str:
             "thread's model. Continue working."
         )
     if reason_key == "warm_capture_refused":
-        return "The provider session cannot be folded right now. Try after your next turn."
+        return "The provider session cannot be checkpointed right now. Try after your next turn."
     return "Checkpoint is not available right now. Continue working and try after a later boundary."
+
+
+def _refused(text: str) -> ToolResultText:
+    """No checkpoint was requested; these answers don't start with "Error"."""
+    return ToolResultText(text, failed=True)
 
 
 class RequestCheckpointTool(Tool):
@@ -79,14 +85,14 @@ class RequestCheckpointTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Request a checkpoint (context fold) at a boundary you choose. "
+            "Request a checkpoint (a summary of your history so far) at a boundary you choose. "
             f"Consider this after finishing a plan node or phase with at least "
             f"{IDLE_MIN_DELTA_TOKENS:,} new tokens since the last checkpoint, "
             "when the next work is unrelated. Do not call it after small steps or "
-            "repeatedly. This only requests the fold: it "
+            "repeatedly. This only requests the checkpoint: it "
             "installs on its own, needs no follow-up, and does not stop your work. "
-            "Claude Code and Codex fold through the last completed turn; Native "
-            "folds through the latest completed assistant step, so record anything "
+            "Claude Code and Codex checkpoint through the last completed turn; Native "
+            "checkpoints through the latest completed assistant step, so record anything "
             "essential with continuity_edit first. Refusals are normal: read the "
             "reason and continue. To read earlier checkpoint conclusions, use "
             "get_checkpoints instead."
@@ -138,7 +144,7 @@ class RequestCheckpointTool(Tool):
                 )
             if prepared is None:
                 _emit(thread_id, "refused", "no_sealed_boundary", request_reason)
-                return _refusal_message("no_sealed_boundary", {})
+                return _refused(_refusal_message("no_sealed_boundary", {}))
             if isinstance(prepared, tuple):
                 checkpoint_request, provider_request = prepared
             else:
@@ -146,6 +152,7 @@ class RequestCheckpointTool(Tool):
                 provider_request = prepared.provider_request
             record = await request_checkpoint(checkpoint_request, provider_request)
             if record.id != checkpoint_request.id:
+                # One is already running for this thread, which is what the call asked for: done.
                 _emit(thread_id, "refused", "coalesced", request_reason)
                 return _refusal_message("coalesced", {})
             through_seq = record.through_seq
@@ -159,17 +166,17 @@ class RequestCheckpointTool(Tool):
             )
             boundary = "latest completed assistant step" if native else "last completed turn"
             return (
-                "Checkpoint requested. It folds history through the "
+                "Checkpoint requested. It summarizes history through the "
                 f"{boundary} (about the required 32,768+ new tokens). Your current "
                 "turn's most recent work may not be included. Continue as normal; "
-                "the fold installs on its own."
+                "the checkpoint installs on its own."
             )
         except CheckpointTargetLimited:
             _emit(thread_id, "refused", "target_limited", request_reason)
-            return _refusal_message("target_limited", {})
+            return _refused(_refusal_message("target_limited", {}))
         except CheckpointNotReady as error:
             _emit(thread_id, "refused", error.reason_key, request_reason, **error.details)
-            return _refusal_message(error.reason_key, error.details)
+            return _refused(_refusal_message(error.reason_key, error.details))
         except Exception as error:
             _emit(thread_id, "failed", "failed", request_reason, error=type(error).__name__)
-            return "Checkpoint request failed. Continue working; the server recorded the failure."
+            return _refused("Checkpoint request failed. Continue working; the server recorded the failure.")

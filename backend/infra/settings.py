@@ -198,11 +198,6 @@ def get_tool_config() -> dict:
     return get_setting("tools") or {}
 
 
-def get_mcp_servers() -> dict:
-    """Get MCP server configuration."""
-    return get_tool_config().get("mcpServers", {})
-
-
 def get_feature_flags() -> dict:
     """Get feature flags. Defaults to True when not explicitly configured."""
     return get_setting("features") or {}

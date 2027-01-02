@@ -132,7 +132,9 @@ def stopped(isolated_db, monkeypatch):
             stops.effects[thread_id]()
         return {}
 
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         thread_mutations.runtime_boundary, "quiesce_thread_runtimes", _quiesce,
     )
@@ -149,6 +151,39 @@ async def _refused(thread_id: str) -> None:
     with pytest.raises(HTTPException) as refused:
         await _delete(thread_id)
     assert refused.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_deleting_worker_removes_only_empty_start_dirs(stopped, tmp_path, monkeypatch):
+    from automation import worker_inputs
+    from infra.database import get_db
+    from infra.thread_confinement import record
+
+    _seed(("root", None, 0), ("worker", "root", 0))
+    empty = tmp_path / "workers" / "1"
+    full = tmp_path / "workers" / "2"
+    missing = tmp_path / "workers" / "3"
+    outside = tmp_path / "other" / "4"
+    for path in (empty, full, outside):
+        path.mkdir(parents=True)
+    (full / "data").write_text("keep")
+    def root_after_commit(owner, project_id, db):
+        assert not db.in_transaction
+        assert db.execute("SELECT 1 FROM threads WHERE id='worker'").fetchone() is None
+        return tmp_path
+
+    monkeypatch.setattr(worker_inputs, "owner_root", root_after_commit)
+    db = get_db()
+    try:
+        record(db, "worker", "untrusted", tuple(map(str, (empty, full, missing, outside))))
+        db.commit()
+    finally:
+        db.close()
+
+    await _delete("worker")
+    assert not empty.exists()
+    assert (full / "data").read_text() == "keep"
+    assert outside.is_dir()
 
 
 @pytest.mark.asyncio
@@ -438,24 +473,6 @@ async def test_the_woken_list_names_only_survivors(stopped, monkeypatch):
 
     assert driven == ["root"]
     assert _lineage() == {"root": None}
-
-
-def test_purge_keeps_the_spawner_row_so_no_spawned_by_dangles(isolated_db):
-    """Purge tombstones a thread instead of deleting it (``core.thread_lifecycle``)."""
-    from datetime import datetime, timezone
-
-    from core.thread_lifecycle import _apply_purge
-    from infra.database import get_db
-
-    _seed(("parent", None, 0), ("child", "parent", 0))
-    db = get_db()
-    try:
-        _apply_purge(db, "parent", datetime.now(timezone.utc))
-        db.commit()
-    finally:
-        db.close()
-
-    assert _lineage() == {"parent": None, "child": "parent"}
 
 
 def _install_checkpoint(thread_id: str, needle: str) -> None:

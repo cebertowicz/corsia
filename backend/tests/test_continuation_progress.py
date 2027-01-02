@@ -19,7 +19,7 @@ from automation.continuation.progress import (
 from infra.database import get_db
 from plans import admission, mutations, service
 from plans.models import PlanLivenessSignal
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def _signal(count: int, digest: str, settled: int) -> PlanLivenessSignal:
@@ -61,7 +61,7 @@ def test_progress_classification(current, snapshot, expected):
 
 @pytest.mark.asyncio
 async def test_twelve_churn_rounds_keep_waking_at_a_widening_gap(isolated_db):
-    thread_id = mk_session("bounded-churn")
+    thread_id = mk_thread("bounded-churn")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = service.add_node(
@@ -108,7 +108,7 @@ async def test_twelve_churn_rounds_keep_waking_at_a_widening_gap(isolated_db):
 
 @pytest.mark.asyncio
 async def test_liveness_wake_blocked_after_collection_never_enters_fifo(isolated_db):
-    thread_id = mk_session("stale-liveness")
+    thread_id = mk_thread("stale-liveness")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     blocker = service.add_node(
@@ -163,7 +163,7 @@ async def test_liveness_wake_blocked_after_collection_never_enters_fifo(isolated
 
 @pytest.mark.asyncio
 async def test_failed_t0_delivery_stalls_the_wake_without_replaying_forever(isolated_db):
-    thread_id = mk_session("failed-t0")
+    thread_id = mk_thread("failed-t0")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     node = service.add_node(

@@ -16,7 +16,8 @@ class NativeWarmSource:
     """The exact message/tool prefix an ordinary Native send would use."""
 
     thread_id: str
-    boundary: HistoryBoundary
+    # The sealed row a memory save freezes at; None for a fork's copy of the live last send.
+    boundary: HistoryBoundary | None
     prefix_messages: tuple[dict[str, Any], ...]
     tool_definitions: tuple[dict[str, Any], ...]
     prefix_sha256: str
@@ -26,7 +27,7 @@ class NativeWarmSource:
 
 def capture_live_warm_source(
     thread_id: str,
-    boundary: HistoryBoundary,
+    boundary: HistoryBoundary | None,
     *,
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],

@@ -9,9 +9,10 @@ from pathlib import Path
 from core.project_context import resolve_project_paths
 from infra import config
 from infra.project_repo_policy import get_project_repo_policies
+from registry.shared_principals import UI_PRINCIPAL
 
 MAX_TEXT_BYTES = 1_000_000
-UI_THREAD = "ui"
+UI_THREAD = UI_PRINCIPAL
 
 
 class ProjectNotFound(LookupError):
@@ -63,6 +64,18 @@ def scope_roots(project_id: str | None, db) -> tuple[Path | None, list[Path]]:
 
 def scope_bases(project_id: str | None, db) -> list[Path]:
     return scope_roots(project_id, db)[1]
+
+
+def card_roots(project_id: str | None, db) -> tuple[Path | None, list[Path], Path | None]:
+    """Where a file named in a chat message is found: origin, roots and second origin.
+
+    A project thread's path written from the workspace root names the same file, so
+    its second origin is the workspace root; a workspace thread has none. Chat's file
+    cards, the keep of the files a message links and the update notice's links all
+    read this one rule, so what is kept and measured is what chat shows.
+    """
+    origin, bases = scope_roots(project_id, db)
+    return origin, bases, config.WORKSPACE.resolve() if project_id else None
 
 
 def path_write_allowed(path: Path, bases: list[Path]) -> bool:

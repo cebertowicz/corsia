@@ -7,8 +7,6 @@ import pytest
 from delegation_docs_fixtures import _OWNER, _mk_thread, _patch, _registrable_roots, doc
 from test_doc_suggestions import _own, _own_in_folder, _row, _suggest
 
-pytestmark = pytest.mark.integration
-
 SECOND_QUOTE = "# Design"
 
 

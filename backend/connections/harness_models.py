@@ -15,9 +15,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, cast
 
 from connections.claude_discovery import (
-    _discover_claude_context, discover_claude_models,
+    discover_claude_models,
 )
-from connections.claude_unlisted import add_accepted_unlisted
 from connections.codex_discovery import discover_codex_models
 from connections.harness_legacy_fallback import remove_legacy_fallback
 from connections.harness_model_rows import (

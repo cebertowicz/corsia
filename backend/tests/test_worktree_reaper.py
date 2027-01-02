@@ -30,9 +30,10 @@ from infra import (
     worktree_reaper_store,
 )
 import infra.worktree_reaper_pr as worktree_reaper_pr
+from infra.background_tasks import background_tasks
 from infra.project_repo_policy import RepoPolicy
 from infra.bulletins import PUBLIC_REPOSITORY
-from infra.worktree_reaper import RepoReport, RunBudget, emit_report, reap
+from infra.worktree_reaper import RepoReport, emit_report, reap
 from infra.worktree_reaper_probe import (
     WORKTREE_REMOVE_TIMEOUT_SECONDS,
     ProcessProbe,
@@ -264,11 +265,7 @@ GENERATED_TREES = [
 
 @pytest.mark.parametrize(("tree", "inside"), GENERATED_TREES)
 def test_a_generated_build_tree_does_not_block_removal(repo, tree, inside):
-    """A build's output is neither somebody's work nor a reason to keep a worktree.
-
-    Salvage used to copy gigabytes of it to the salvage folder before deleting
-    the tree, which is where one nightly's budget went.
-    """
+    """A build's output is not a reason to keep a worktree."""
     _as_corsia(repo)
     _exclude(repo, f"{tree}/")
     wt = _add(repo, "generated")
@@ -283,7 +280,7 @@ def test_a_generated_build_tree_does_not_block_removal(repo, tree, inside):
 
 
 @pytest.mark.parametrize(("tree", "inside"), GENERATED_TREES)
-def test_generated_output_is_left_out_of_the_salvage_copy(repo, monkeypatch, tree, inside):
+def test_generated_output_and_dirty_tree_are_removed_without_copy(repo, monkeypatch, tree, inside):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     _as_corsia(repo)
     _exclude(repo, f"{tree}/")
@@ -296,10 +293,8 @@ def test_generated_output_is_left_out_of_the_salvage_copy(repo, monkeypatch, tre
 
     report = _run(repo)
 
-    saved = next((repo.parent / "repo-salvage").glob("*/mixed"))
     assert report.removed == 1 and not wt.exists()
-    assert (saved / "files/notes.md").read_text() == "hand written\n"
-    assert not (saved / "files" / tree).exists()
+    assert not (repo.parent / "repo-salvage").exists()
 
 
 def test_an_ignored_directory_of_the_same_name_elsewhere_is_still_work(repo):
@@ -581,17 +576,15 @@ def test_local_commits_after_the_pr_head_are_kept(repo):
     assert _reasons(report) == {"mine": "ahead_of_pr"} and mine.is_dir()
 
 
-def test_merged_pr_worktree_is_removed_at_merge_despite_scratch_and_tool_caches(
-    repo, monkeypatch,
-):
+def test_merged_pr_worktree_is_removed_at_merge_despite_ignored_files(repo, monkeypatch):
     # The owner merges seconds after its last edit, leaving tool caches and a
-    # PR-body draft behind: none of that keeps an idle owner's worktree.
+    # seeded database behind: Git ignores both, so neither keeps the worktree.
     (repo / ".git" / "info" / "exclude").write_text("*.db\n")
     mine = _add(repo, f"{UUID}-feature", "feature")
     (mine / ".mypy_cache").mkdir()
+    (mine / ".mypy_cache" / ".gitignore").write_text("*\n")  # mypy writes this itself
     (mine / ".mypy_cache" / "x.json").write_text("x")
     (mine / "seeded.db").write_text("local\n")
-    (mine / ".pr-body.md").write_text("draft\n")
     monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
     sha = _git(mine, "rev-parse", "HEAD")
 
@@ -601,6 +594,74 @@ def test_merged_pr_worktree_is_removed_at_merge_despite_scratch_and_tool_caches(
 
     assert report.removed == 1 and report.skips == [] and not mine.exists()
     assert worktree_reaper_store.pr_terminal_heads() == {}
+
+
+@pytest.mark.parametrize("left", ["notes.md", "new/deep/draft.py"])
+def test_merged_worktree_keeps_a_file_never_added_to_git_for_seven_days(repo, monkeypatch, left):
+    # The merge doesn't hold the file, so removing the worktree would lose it.
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    mine = _add(repo, "mine", "feature")
+    (mine / left).parent.mkdir(parents=True, exist_ok=True)
+    (mine / left).write_text("hand written\n")
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    sha = _git(mine, "rev-parse", "HEAD")
+
+    report = worktree_reaper_pr.reap_merged_pr(
+        _merged(repo, "feature", sha), policies=[_policy(repo)],
+    )
+    assert _reasons(report) == {"mine": "untracked"} and (mine / left).is_file()
+
+    _age_all(repo, mine, 6 * DAY)
+    assert _reasons(_run(repo)) == {"mine": "untracked"} and (mine / left).is_file()
+    _age_all(repo, mine, 8 * DAY)
+    assert _run(repo).removed == 1 and not mine.exists()
+    assert worktree_reaper_store.pr_terminal_heads() == {}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_worktree_with_a_folder_git_cannot_read_is_kept(repo, monkeypatch):
+    # Git exits 0 and only warns, so the draft inside is missing from its answer.
+    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    mine = _add(repo, "mine", "feature")
+    (mine / "notes").mkdir()
+    (mine / "notes" / "draft.md").write_text("hand written\n")
+    _age_all(repo, mine, 8 * DAY)
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    sha = _git(mine, "rev-parse", "HEAD")
+    (mine / "notes").chmod(0o000)
+    try:
+        at_merge = worktree_reaper_pr.reap_merged_pr(
+            _merged(repo, "feature", sha), policies=[_policy(repo)],
+        )
+        nightly = _run(repo)
+    finally:
+        if mine.exists():
+            (mine / "notes").chmod(0o755)
+
+    assert _reasons(at_merge) == _reasons(nightly) == {"mine": "status_error"}
+    assert (mine / "notes" / "draft.md").is_file()
+
+
+def test_merged_check_reads_one_record_for_a_new_folder(repo, monkeypatch):
+    mine = _add(repo, "mine", "feature")
+    (mine / "new").mkdir()
+    for name in ("a", "b", "c"):
+        (mine / "new" / name).write_text("x\n")
+    outputs = []
+    real_git = worktree_reaper_probe.git
+
+    def _git_spy(cwd, args, **kwargs):
+        result = real_git(cwd, args, **kwargs)
+        if args[0] == "status":
+            outputs.append(result.stdout)
+        return result
+
+    monkeypatch.setattr(worktree_reaper_probe, "git", _git_spy)
+    env = worktree_reaper_probe.worktree_git_env(
+        repo, worktree_reaper_probe.admin_dir(mine), mine,
+    )
+    assert worktree_reaper_probe.status_skip_reason(mine, env, merged=True) == "untracked"
+    assert outputs == ["? new/\n"]
 
 
 def test_merged_worktree_blocked_at_merge_is_retried_by_the_nightly_pass(repo, monkeypatch):
@@ -661,12 +722,12 @@ def test_merged_worktree_with_a_running_owner_turn_waits_for_the_idle_pass(
 
 # --- failure paths ---------------------------------------------------------
 #
-# One rule: the removal path writes the copied-out record once the entry's work
-# is copied out or its check passed at the quarantine path, and only an entry
-# with a record is ever deleted. These tests walk each state and failure.
+# One rule: the removal path writes the delete-ok record once the entry's check
+# passed at the quarantine path (nothing is copied out), and only an entry with
+# a record is ever deleted. These tests walk each state and failure.
 
 def _record(entry: Path) -> Path:
-    return entry.with_name(entry.name + worktree_reaper_remove.COPIED_OUT_SUFFIX)
+    return entry.with_name(entry.name + worktree_reaper_remove.DELETE_OK_SUFFIX)
 
 
 def test_a_tree_git_cannot_fully_delete_is_finished_on_its_record(repo):
@@ -720,11 +781,8 @@ def test_a_removal_that_runs_out_of_time_is_finished_by_the_next_pass(repo, monk
     assert str(wt) not in _git(repo, "worktree", "list", "--porcelain")
 
 
-def test_a_removal_cut_off_after_salvage_is_finished_on_its_record(repo, monkeypatch):
-    """The common case the sweep exists for: the work was copied out, then the forced
-    removal ran out of time. The tree is still dirty with the copied work, and the
-    copied-out record is what lets the next pass finish it.
-    """
+def test_a_dirty_removal_cut_off_is_finished_on_its_record(repo, monkeypatch):
+    """A recorded dirty removal cut off by a timeout is finished by the sweep."""
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     real_git = worktree_reaper_remove.git
 
@@ -742,11 +800,10 @@ def test_a_removal_cut_off_after_salvage_is_finished_on_its_record(repo, monkeyp
     first = _run(repo)
 
     assert _reasons(first) == {"copied": "remove_error"}
-    copy = Path(first.salvaged[0].destination)
-    assert (copy / "files" / "notes.md").read_text() == "hand written\n"
-    assert "+edited" in (copy / "changes.patch").read_text()
+    assert not (repo.parent / "repo-salvage").exists()
+    assert _git(repo, "for-each-ref", "refs/corsia-salvage/") == ""
     entry_name = worktree_reaper_remove.quarantine_entries(repo)[0]
-    assert _quarantine(repo) == [entry_name, entry_name + worktree_reaper_remove.COPIED_OUT_SUFFIX]
+    assert _quarantine(repo) == [entry_name, entry_name + worktree_reaper_remove.DELETE_OK_SUFFIX]
 
     monkeypatch.setattr(worktree_reaper_remove, "git", real_git)
     second = _run(repo)
@@ -805,46 +862,11 @@ def test_an_entry_with_no_record_is_never_deleted(repo, state):
     assert sorted(str(path.relative_to(entry)) for path in entry.rglob("*")) == before
 
 
-@pytest.mark.parametrize("change", ["untracked", "deletion_only"])
-def test_a_failed_salvage_with_no_way_back_keeps_the_work_for_a_person(repo, monkeypatch, change):
-    """The reviewer's case: salvage fails and the move back is refused, so the entry
-    stays registered in the quarantine with no record. A tree whose only change is
-    a deleted file is work too, and no later pass deletes either.
-    """
-    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
-    real_git = worktree_reaper_remove.git
-
-    def _stuck(cwd: Path, args: list[str], **kwargs):
-        leaves = worktree_reaper_remove.QUARANTINE_DIR not in args[-1]
-        if args[:2] == ["worktree", "move"] and leaves:
-            return subprocess.CompletedProcess(["git", *args], 128, "", "cannot move back")
-        return real_git(cwd, args, **kwargs)
-
-    def _no_copy(*_args, **_kwargs):
-        raise worktree_reaper.SalvageError("disk full")
-
-    monkeypatch.setattr(worktree_reaper_remove, "git", _stuck)
-    monkeypatch.setattr(worktree_reaper, "salvage_worktree", _no_copy)
-    wt = _add(repo, "trapped")
-    NO_RECORD_STATES[change](repo, wt)
-    _age_all(repo, wt, 8 * DAY)
-
-    first = _run(repo)
-    entry = worktree_reaper_remove.quarantine_root(repo) / first.quarantine_entries[0]
-
-    assert _reasons(first) == {"trapped": "salvage_failed"} and not _record(entry).exists()
-    for _ in range(2):
-        report = _run(repo)
-        assert report.quarantine_removed == 0 and report.quarantine_entries == [entry.name]
-    assert (entry / "notes.md").is_file() if change == "untracked" else not (entry / "README").exists()
-    assert str(entry) in _git(repo, "worktree", "list", "--porcelain")
-
-
 def test_a_record_write_failure_keeps_the_entry(repo, monkeypatch):
     def _no_record(_entry: Path) -> None:
         raise OSError("read-only file system")
 
-    monkeypatch.setattr(worktree_reaper_remove, "mark_copied_out", _no_record)
+    monkeypatch.setattr(worktree_reaper_remove, "mark_delete_ok", _no_record)
     wt = _add(repo, "unrecorded")
     _age(repo, wt, 8 * DAY)
 
@@ -861,7 +883,7 @@ def test_a_record_swept_before_its_entry_exists_never_deletes_that_entry(repo):
     """
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
-    record = quarantine / f"racing-1{worktree_reaper_remove.COPIED_OUT_SUFFIX}"
+    record = quarantine / f"racing-1{worktree_reaper_remove.DELETE_OK_SUFFIX}"
     record.write_text("racing-1\n")
 
     _run(repo)
@@ -878,10 +900,10 @@ def test_a_record_that_cannot_be_dropped_is_kept_and_the_sweep_goes_on(repo, mon
     """
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
-    record = quarantine / f"a-orphan-1{worktree_reaper_remove.COPIED_OUT_SUFFIX}"
+    record = quarantine / f"a-orphan-1{worktree_reaper_remove.DELETE_OK_SUFFIX}"
     record.write_text("a-orphan-1\n")
     entry = _entry(repo, "b-done")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     real_unlink = Path.unlink
 
     def refuse(self: Path, missing_ok: bool = False) -> None:
@@ -908,7 +930,7 @@ def test_a_new_entry_never_takes_the_name_of_a_record_still_there(repo, monkeypa
     quarantine = worktree_reaper_remove.quarantine_root(repo)
     quarantine.mkdir()
     monkeypatch.setattr(worktree_reaper_remove.time, "time", lambda: 1000.0)
-    (quarantine / f"wt-1000{worktree_reaper_remove.COPIED_OUT_SUFFIX}").write_text("wt-1000\n")
+    (quarantine / f"wt-1000{worktree_reaper_remove.DELETE_OK_SUFFIX}").write_text("wt-1000\n")
 
     assert worktree_reaper_remove._quarantine_target(repo, "wt").name == "wt-1000-1"
 
@@ -920,7 +942,7 @@ def test_a_removal_cut_off_mid_delete_is_finished_with_real_git(repo):
     drops only that entry's registration; nothing calls prune.
     """
     entry = _entry(repo, "a-cut")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     admin = worktree_reaper_probe.admin_dir(entry)
     (entry / ".git").unlink()
     (entry / "README").unlink()
@@ -947,7 +969,7 @@ def test_a_registration_git_keeps_refusing_keeps_its_record(repo, monkeypatch):
     finishes the registration.
     """
     entry = _entry(repo, "refused")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     real_git = worktree_reaper_remove.git
 
     def _refusing(cwd: Path, args: list[str], **kwargs):
@@ -978,7 +1000,7 @@ def test_a_recorded_entry_git_no_longer_registers_is_finished(repo):
     path, and the record is what lets the sweep delete the directory left.
     """
     entry = _entry(repo, "dropped")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
     _unregister(entry)
 
     report = _run(repo)
@@ -991,7 +1013,7 @@ def test_finishing_one_entry_leaves_another_ones_registration(repo):
     stranded entry, including one kept for a person.
     """
     finished = _entry(repo, "a-done")
-    worktree_reaper_remove.mark_copied_out(finished)
+    worktree_reaper_remove.mark_delete_ok(finished)
     _unregister(finished)
     kept = _entry(repo, "b-work")
     _strand(repo, kept)
@@ -1023,50 +1045,67 @@ def test_an_orphan_cut_off_mid_delete_is_finished_on_its_record(repo, monkeypatc
     assert second.quarantine_removed == 1 and _quarantine(repo) == []
 
 
-def test_the_budget_is_spent_on_removals_before_salvage_copies(repo, monkeypatch):
-    """One nightly that runs out of budget reclaims the cheap disk on the way.
-
-    The walk is the same idle order as always; only a candidate whose work has to
-    be copied out waits, and every removal still rechecks under the repo lock, so
-    the wait costs no safety.
-    """
+def test_removals_run_in_idle_order(repo, monkeypatch):
+    """All eligible trees are rechecked and removed in idle order."""
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
+    removed_in_order: list[str] = []
+    real_remove = worktree_reaper.remove_worktree
+
+    def recording(repo_arg: Path, worktree: Path, name: str, clear) -> str:
+        removed_in_order.append(name)
+        return real_remove(repo_arg, worktree, name, clear)
+
+    monkeypatch.setattr(worktree_reaper, "remove_worktree", recording)
     keep = _add(repo, "keepable")
     (keep / "notes").write_text("keep")
-    _age_all(repo, keep, 9 * DAY)  # the oldest candidate, and the expensive one
+    _age_all(repo, keep, 9 * DAY)  # the oldest candidate
     cheap = _add(repo, "cheaper")
     _age(repo, cheap, 8 * DAY)
 
-    report = reap(_policy(repo), mode="idle", probe=FakeProbe(),
-                  budget=RunBudget(removals_left=1))
+    report = reap(_policy(repo), mode="idle", probe=FakeProbe())
 
-    assert report.removed == 1 and not cheap.exists()
-    assert keep.is_dir() and _reasons(report) == {"keepable": "cap_reached"}
-
-    second = _run(repo)
-
-    assert second.removed == 1 and not keep.exists()
+    assert report.removed == 2 and not cheap.exists() and not keep.exists()
+    assert removed_in_order == ["keepable", "cheaper"]
+    assert not (repo.parent / "repo-salvage").exists()
 
 
-def test_the_sweep_runs_after_clean_removals_and_stops_with_the_budget(repo):
+def test_one_idle_run_clears_every_eligible_worktree_in_the_repo(repo):
+    """A run stops for no reason of its own: every eligible worktree goes in it.
+
+    A pass that left folders for a later night was a limit no one had approved,
+    so nothing here bounds the count, the elapsed time or one repository's share.
+    """
+    trees = [_add(repo, f"aged{index:03d}") for index in range(101)]
+    for tree in trees:
+        _age(repo, tree, 8 * DAY)
+
+    report = _run(repo)
+
+    assert report.removed == 101 and report.skips == []
+    assert not any(tree.exists() for tree in trees)
+
+
+def test_the_sweep_runs_after_clean_removals_and_finishes_every_entry(repo):
     entries = []
     for name in ("q1", "q2", "q3"):
         entries.append(_entry(repo, name))
-        worktree_reaper_remove.mark_copied_out(entries[-1])
+        worktree_reaper_remove.mark_delete_ok(entries[-1])
     clean = _add(repo, "clean")
     _age(repo, clean, 8 * DAY)
 
-    report = reap(_policy(repo), mode="idle", probe=FakeProbe(),
-                  budget=RunBudget(removals_left=2))
+    report = reap(_policy(repo), mode="idle", probe=FakeProbe())
 
     assert report.removed == 1 and not clean.exists()
-    assert report.quarantine_removed == 1 and len(report.quarantine_entries) == 2
-    assert all(_record(entry).is_file() for entry in entries if entry.exists())
+    assert report.quarantine_removed == 3 and _quarantine(repo) == []
+    assert not any(_record(entry).is_file() for entry in entries)
 
 
-def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch):
+@pytest.mark.parametrize("at_merge", [False, True])
+def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypatch, at_merge):
     """A plain clean removal runs its check again at the quarantine path."""
-    wt = _add(repo, "racy")
+    monkeypatch.setattr(worktree_reaper, "ProcessProbe", FakeProbe)
+    wt = _add(repo, "racy", "feature")
+    sha = _git(wt, "rev-parse", "HEAD")
     _age(repo, wt, 8 * DAY)
     real_git = worktree_reaper_remove.git
 
@@ -1079,7 +1118,9 @@ def test_file_written_after_the_precheck_moves_the_worktree_back(repo, monkeypat
 
     monkeypatch.setattr(worktree_reaper_remove, "git", _racing_git)
 
-    report = _run(repo)
+    report = worktree_reaper_pr.reap_merged_pr(
+        _merged(repo, "feature", sha), policies=[_policy(repo)],
+    ) if at_merge else _run(repo)
 
     assert _reasons(report) == {"racy": "raced_dirty"}
     assert (wt / "late.txt").exists()
@@ -1103,7 +1144,7 @@ def test_busy_repo_lock_holds_the_quarantine_sweep(repo):
     the base-checkout fast-forward holds.
     """
     entry = _entry(repo, "held")
-    worktree_reaper_remove.mark_copied_out(entry)
+    worktree_reaper_remove.mark_delete_ok(entry)
 
     with repo_flock.repo_lock(repo):
         report = _run(repo)
@@ -1179,7 +1220,10 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
          "pull_request": {"merged": True}},
     )
     assert time.monotonic() - started < 1.0
-    pending = list(worktree_reaper_pr._PENDING)
+    loop = asyncio.get_running_loop()
+    pending = [task for task in background_tasks
+               if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+               and task.get_loop() is loop]
     assert len(pending) == 1
     release.set()
     await asyncio.gather(*pending)
@@ -1188,7 +1232,7 @@ async def test_router_hook_neither_blocks_nor_raises(monkeypatch, isolated):
 
 
 @pytest.fixture
-def run_db(tmp_path, monkeypatch):
+def run_db(tmp_path, monkeypatch, use_database):
     path = tmp_path / "nightly-runs.db"
     with sqlite3.connect(path) as db:
         db.execute(
@@ -1196,15 +1240,7 @@ def run_db(tmp_path, monkeypatch):
             "status TEXT NOT NULL DEFAULT 'ok', result_json TEXT, ran_at TEXT NOT NULL)"
         )
 
-    def factory():
-        db = sqlite3.connect(path)
-        db.row_factory = sqlite3.Row
-        return db
-
-    from jobs import nightly
-
-    monkeypatch.setattr(nightly, "get_db", factory)
-    monkeypatch.setattr("infra.database.get_db", factory)
+    use_database(path)
     # These reaper tests isolate nightly status in a one-table DB; managed-process
     # retirement is an unrelated maintenance stage with its own schema and tests.
     monkeypatch.setattr("automation.managed_process_events.drain_retirements", lambda: ())
@@ -1225,8 +1261,10 @@ async def test_nightly_reaper_failure_leaves_retention_status_ok(run_db, monkeyp
         raise RuntimeError("reaper exploded")
 
     monkeypatch.setattr(worktree_reaper, "reap_all_idle", _broken)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert calls == ["retention", "reaper"]
     with sqlite3.connect(run_db) as db:
@@ -1265,6 +1303,7 @@ def test_run_metric_payload_shape(repo, isolated):
     assert event["repo"] == str(repo) and event["trigger"] == "idle"
     assert (event["scanned"], event["removed"], event["remaining_count"]) == (1, 0, 1)
     assert event["skip_counts"] == {"pr_state_unknown": 1}
+    assert event["discarded"] == [] and event["removed_with_work"] == []
     assert event["oldest_skipped_idle_days"] >= 7.9
     assert event["skipped"] == [{
         "name": f"{UUID}-dirty", "owner_thread": UUID, "reason": "pr_state_unknown",
@@ -1389,8 +1428,10 @@ async def test_nightly_pass_failure_still_emits_the_metric(run_db, monkeypatch, 
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(worktree_reaper, "list_registered_repo_policies", _policies_unreadable)
+    monkeypatch.setattr(nightly, "_REAPER_TASK", None)
 
     await nightly._run_job_safely()
+    await nightly._REAPER_TASK
 
     assert len(isolated) == 1
     event = isolated[0]
@@ -1402,11 +1443,9 @@ async def test_nightly_pass_failure_still_emits_the_metric(run_db, monkeypatch, 
     assert status == "ok"
 
 
-def test_salvage_copies_edits_and_non_cache_files(repo, monkeypatch, isolated):
+def test_dirty_removal_creates_no_copy_or_pin(repo, monkeypatch, isolated):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     _exclude(repo, ".qa/\nnode_modules/\nresults_cache/\n")
-    _git(repo, "config", "diff.external", "false")
-    _git(repo, "config", "color.ui", "always")
     wt = _add(repo, "salvage")
     (wt / "README").write_text("edited\n")
     (wt / "scratch").mkdir()
@@ -1430,40 +1469,17 @@ def test_salvage_copies_edits_and_non_cache_files(repo, monkeypatch, isolated):
     (wt / "scratch" / "tool-cache" / "blob").write_text("cache")
     (wt / "scratch" / "link").symlink_to("notes.md")
     _age_all(repo, wt, 8 * DAY)
-    head = _git(wt, "rev-parse", "HEAD")
-
     report = _run(repo)
-    saved = next((repo.parent / "repo-salvage").glob("*/salvage"))
-    assert report.removed == len(report.salvaged) == 1 and not wt.exists()
-    assert report.salvaged[0].destination == str(saved)
-    patch = (saved / "changes.patch").read_text()
-    assert patch.startswith("diff --git") and "+edited" in patch and "\x1b[" not in patch
-    assert (saved / "files/scratch/notes.md").read_text() == "notes\n"
-    assert (saved / "files/scratch" / "odd\nname").read_text() == "odd\n"
-    assert (saved / "files/.qa/report.json").read_text() == "{}"
-    for path in ("build/gen.py", "llm/prompt_cache/new.py", "target/notes.md"):
-        assert (saved / "files" / path).read_text() == "work\n"
-    assert (saved / "files/results_cache/data.csv").read_text() == "data\n"
-    assert (saved / "files/scratch/link").is_symlink()
-    assert not (saved / "files/node_modules").exists()
-    assert not (saved / "files/.review-venv.x").exists()
-    assert not (saved / "files/scratch/tool-cache").exists()
-    _git(repo, "config", "--unset", "color.ui")
+    assert report.removed == 1 and not wt.exists()
+    assert not (repo.parent / "repo-salvage").exists()
+    assert _git(repo, "for-each-ref", "refs/corsia-salvage/") == ""
     assert _git(repo, "branch", "--list", "b-salvage") == "b-salvage"
-    # The base commit stays reachable even if its branch is later deleted.
-    pin = f"refs/corsia-salvage/{saved.parent.name}/salvage"
-    assert _git(repo, "rev-parse", pin) == head
-    meta = (saved / "meta.txt").read_text()
-    assert f"worktree: {wt}\n" in meta and f"pinned: {pin}\n" in meta
     emit_report(report)
-    assert isolated[-1]["salvaged"] == 1
-    assert isolated[-1]["salvaged_to"] == [
-        {"name": "salvage", "owner_thread": None, "destination": str(saved)},
-    ]
+    assert "salvaged" not in isolated[-1]
 
 
 @pytest.mark.parametrize("prs,reason", [({"b-blocked"}, "open_pr"), (None, "pr_state_unknown")])
-def test_salvage_requires_known_no_open_pr(repo, monkeypatch, prs, reason):
+def test_dirty_removal_requires_known_no_open_pr(repo, monkeypatch, prs, reason):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: prs)
     wt = _add(repo, "blocked")
     (wt / "notes").write_text("keep")
@@ -1475,7 +1491,7 @@ def test_salvage_requires_known_no_open_pr(repo, monkeypatch, prs, reason):
     ("locked", "locked"), ("git_lock", "git_lock"),
     ("process", "in_use"), ("turn", "thread_active"),
 ])
-def test_salvage_respects_existing_exclusions(repo, monkeypatch, condition, reason):
+def test_dirty_removal_respects_existing_exclusions(repo, monkeypatch, condition, reason):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     name = f"{UUID}-salvage" if condition == "turn" else "salvage"
     wt = _add(repo, name)
@@ -1491,83 +1507,7 @@ def test_salvage_respects_existing_exclusions(repo, monkeypatch, condition, reas
     assert _reasons(_run(repo, probe)) == {name: reason} and wt.is_dir()
 
 
-def test_failed_copy_keeps_worktree_and_removes_partial_salvage(repo, monkeypatch):
-    from infra import worktree_reaper_salvage
-
-    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
-    wt = _add(repo, "failed")
-    (wt / "notes").write_text("keep")
-    _age_all(repo, wt, 8 * DAY)
-
-    def fail(*args, **kwargs):
-        raise OSError("copy failed")
-
-    monkeypatch.setattr(worktree_reaper_salvage.shutil, "copy2", fail)
-    report = _run(repo)
-    assert _reasons(report) == {"failed": "salvage_failed"} and wt.is_dir()
-    assert (wt / "notes").read_text() == "keep" and not report.salvaged
-    assert not list((repo.parent / "repo-salvage").glob("*/failed"))
-    # Moved back out of the quarantine, still registered where it was.
-    assert str(wt) in _git(repo, "worktree", "list", "--porcelain")
-    assert _quarantine(repo) == []
-
-
-def test_salvage_reads_the_quarantined_tree(repo, monkeypatch):
-    from infra import worktree_reaper_salvage
-
-    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
-    wt = _add(repo, "moved")
-    (wt / "notes").write_text("keep")
-    _age_all(repo, wt, 8 * DAY)
-    original = worktree_reaper_salvage.salvage_worktree
-    read_from: list[Path] = []
-
-    def spy(repo_path, worktree, *args):
-        read_from.append(worktree)
-        # A late write to the old path no longer lands in the tree being copied.
-        assert not wt.exists() and worktree.is_dir()
-        return original(repo_path, worktree, *args)
-
-    monkeypatch.setattr(worktree_reaper, "salvage_worktree", spy)
-    report = _run(repo)
-    assert report.removed == 1 and read_from and read_from[0] != wt
-
-
-def test_detached_head_commit_stays_reachable_after_salvage(repo, monkeypatch):
-    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
-    wt = _add(repo, "detached")
-    _git(wt, "checkout", "-q", "--detach")
-    (wt / "README").write_text("committed\n")
-    _git(wt, "commit", "-qam", "local only")
-    head = _git(wt, "rev-parse", "HEAD")
-    (wt / "notes").write_text("keep")
-    _age_all(repo, wt, 8 * DAY)
-    report = _run(repo)
-    assert report.removed == len(report.salvaged) == 1 and not wt.exists()
-    saved = Path(report.salvaged[0].destination)
-    _git(repo, "gc", "-q", "--prune=now")
-    pin = f"refs/corsia-salvage/{saved.parent.name}/detached"
-    assert _git(repo, "rev-parse", pin) == head
-    assert _git(repo, "cat-file", "-t", head) == "commit"
-
-
-def test_salvage_is_reported_when_removal_then_fails(repo, monkeypatch):
-    monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
-    wt = _add(repo, "stuck")
-    (wt / "notes").write_text("keep")
-    _age_all(repo, wt, 8 * DAY)
-
-    def salvage_then_fail(repo_path, worktree, name, clear):
-        clear(worktree)
-        raise OSError("remove failed")
-
-    monkeypatch.setattr(worktree_reaper, "remove_worktree", salvage_then_fail)
-    report = _run(repo)
-    assert _reasons(report) == {"stuck": "remove_error"}
-    assert [item.name for item in report.salvaged] == ["stuck"]
-
-
-def test_recent_edit_inside_the_tree_blocks_salvage(repo, monkeypatch):
+def test_recent_edit_inside_the_tree_blocks_removal(repo, monkeypatch):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     wt = _add(repo, "editing")
     (wt / "scratch").mkdir()
@@ -1578,7 +1518,7 @@ def test_recent_edit_inside_the_tree_blocks_salvage(repo, monkeypatch):
     assert _reasons(_run(repo)) == {"editing": "untracked"} and wt.is_dir()
 
 
-def test_special_files_are_listed_not_copied(repo, monkeypatch):
+def test_special_files_are_removed_without_copy(repo, monkeypatch):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     _exclude(repo, "data/\n")
     wt = _add(repo, "fifo")
@@ -1588,14 +1528,12 @@ def test_special_files_are_listed_not_copied(repo, monkeypatch):
     os.mkfifo(wt / "data" / "pipe")
     _age_all(repo, wt, 8 * DAY)
     report = _run(repo)
-    saved = next((repo.parent / "repo-salvage").glob("*/fifo"))
-    assert report.removed == 1 and (saved / "files/data/notes").read_text() == "keep"
-    assert not (saved / "files/data/pipe").exists()
-    assert "not copied (special file): data/pipe\n" in (saved / "meta.txt").read_text()
+    assert report.removed == 1 and not wt.exists()
+    assert not (repo.parent / "repo-salvage").exists()
 
 
 @pytest.mark.parametrize("days,removed", [(3, False), (8, True)])
-def test_merged_dirty_requires_long_idle_and_salvage(repo, monkeypatch, days, removed):
+def test_merged_dirty_requires_long_idle(repo, monkeypatch, days, removed):
     monkeypatch.setattr(worktree_reaper_checks, "open_pr_branches", lambda _: set())
     wt = _add(repo, "merged")
     (wt / "README").write_text("edited\n")
@@ -1603,6 +1541,6 @@ def test_merged_dirty_requires_long_idle_and_salvage(repo, monkeypatch, days, re
     report = reap(_policy(repo), mode="pr_terminal", probe=FakeProbe())
     assert bool(report.removed) is removed
     if removed:
-        assert len(report.salvaged) == 1 and not wt.exists()
+        assert not wt.exists() and not (repo.parent / "repo-salvage").exists()
     else:
         assert _reasons(report) == {"merged": "dirty"} and wt.is_dir()

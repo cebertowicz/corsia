@@ -49,6 +49,7 @@ Source: `backend/infra/action_drafts_schema.py`.
 | `created_at` | TEXT | No | Yes | — | — |
 | `sent_at` | TEXT | No | No | — | — |
 | `external_id` | TEXT | No | No | — | — |
+| `discarded_by` | TEXT | No | No | — | — |
 
 Indexes: `idx_action_drafts_kind_path` (kind, path), `sqlite_autoindex_action_drafts_1` (id, unique).
 
@@ -209,6 +210,78 @@ Source: `backend/infra/connection_schema.py`.
 
 Indexes: `idx_connections_status` (type, status), `sqlite_autoindex_connections_1` (id, unique), `sqlite_autoindex_connections_2` (provider, unique).
 
+### `credential_generations`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `kind` | TEXT | Yes | Yes | — | — |
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `generation` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_generations_1` (kind, credential_id, unique).
+
+### `credential_item_sites`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `agent_id` | TEXT | Yes | Yes | — | — |
+| `site` | TEXT | Yes | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_item_sites_1` (credential_id, agent_id, site, unique).
+
+### `credential_scope_removals`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `kind` | TEXT | Yes | Yes | — | — |
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `agent_id` | TEXT | Yes | Yes | — | — |
+| `revision` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_scope_removals_1` (kind, credential_id, agent_id, unique).
+
+### `credential_scopes`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `kind` | TEXT | Yes | Yes | — | — |
+| `credential_id` | TEXT | Yes | Yes | — | — |
+| `selection` | TEXT | No | Yes | — | — |
+| `revision` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_scopes_1` (kind, credential_id, unique).
+
+### `credential_sequence`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | INTEGER | Yes | No | — | — |
+| `value` | INTEGER | No | Yes | — | — |
+
+Indexes: None.
+
+### `credential_thread_removals`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `thread_id` | TEXT | Yes | No | — | — |
+| `revision` | INTEGER | No | Yes | — | — |
+
+Indexes: `sqlite_autoindex_credential_thread_removals_1` (thread_id, unique).
+
 ### `email_screens`
 
 Source: `backend/infra/email_screens_schema.py`.
@@ -256,6 +329,40 @@ Source: `backend/infra/key_store_schema.py`.
 | `updated_at` | TEXT | No | Yes | — | — |
 
 Indexes: `sqlite_autoindex_key_write_attempts_1` (token_hash, unique).
+
+### `saved_login_fill_audit`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | INTEGER | Yes | No | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `login_id` | TEXT | No | Yes | — | — |
+| `site` | TEXT | No | Yes | — | — |
+| `thread_id` | TEXT | No | Yes | — | — |
+| `result` | TEXT | No | Yes | — | — |
+| `item` | TEXT | No | No | — | — |
+| `script_id` | TEXT | No | No | — | — |
+
+Indexes: `idx_saved_login_fill_audit_login_created` (login_id, created_at).
+
+### `saved_logins`
+
+Source: `backend/infra/key_store_schema.py`.
+
+| Column | Type | Primary key | NOT NULL | Default | References |
+|---|---|---|---|---|---|
+| `id` | TEXT | Yes | No | — | — |
+| `site` | TEXT | No | Yes | — | — |
+| `username` | TEXT | No | Yes | — | — |
+| `status` | TEXT | No | Yes | 'ok' | — |
+| `saved_by` | TEXT | No | Yes | — | — |
+| `created_at` | TEXT | No | Yes | — | — |
+| `last_used_at` | TEXT | No | No | — | — |
+| `last_used_by_thread_id` | TEXT | No | No | — | — |
+
+Indexes: `sqlite_autoindex_saved_logins_1` (id, unique), `sqlite_autoindex_saved_logins_2` (site, username, unique).
 
 ### `thread_vendor_accounts`
 

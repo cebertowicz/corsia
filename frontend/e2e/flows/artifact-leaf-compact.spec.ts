@@ -2,12 +2,13 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	sidebarThread,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
 } from '../support/corsia';
+import { openFilesButton } from '../support/documentBar';
 
 const COMBINED_MIN = 420 + 360 + 8;
 
@@ -16,8 +17,8 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) >= COMBINED_MIN, 'Compact mode needs a canvas below the split minima');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-compact-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-compact-${stamp}`;
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -33,7 +34,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					path: docPath,
 					text: `# Compact ${i === 0 ? 'first' : 'second'}\n\nBody ${i}.`,
 					project_id: null,
-					thread_id: sessionId,
+					thread_id: threadId,
 					create: true,
 				},
 			});
@@ -66,7 +67,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 				);
 			},
 			{
-				threadId: sessionId,
+				threadId,
 				tabs: paths.map((p, i) => ({ instanceId: `tab-${i}`, path: p, title: names[i] })),
 			},
 		);
@@ -75,14 +76,14 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 
 		// AC5 — the artifact owns the canvas and the header takes over.
 		const back = page.getByRole('button', { name: 'Chat' });
 		await expect(back).toBeVisible();
 		await expect(page.getByText('Compact first')).toBeVisible();
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeHidden();
-		const tabsAction = page.getByRole('button', { name: /Files \(2\)/ });
+		const tabsAction = openFilesButton(page, 2);
 		await expect(tabsAction).toBeVisible();
 		// Compact replaces the desktop strip rather than stacking both.
 		await expect(page.getByRole('tablist', { name: 'Open side panel items' })).toHaveCount(0);
@@ -108,12 +109,12 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		await sheet.getByRole('button', { name: names[1], exact: true }).click();
 		await expect(sheet).toBeHidden();
 		await expect(page.getByText('Compact second')).toBeVisible();
-		await expect(page.getByRole('button', { name: /Files \(2\)/ })).toBeVisible();
+		await expect(openFilesButton(page, 2)).toBeVisible();
 
 		// AC5 — Back returns to chat and keeps every tab.
 		await back.click();
 		await expect(page.getByRole('textbox', { name: 'Message CORSIA' })).toBeVisible();
-		await expect(page.getByRole('button', { name: /Files \(/ })).toHaveCount(0);
+		await expect(openFilesButton(page)).toHaveCount(0);
 		const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('corsia:artifactWorkspace:v1')!));
 		expect(Object.values(stored.threads)[0]).toMatchObject({ activeSurface: 'chat' });
 		expect((Object.values(stored.threads)[0] as { tabs: unknown[] }).tabs).toHaveLength(2);
@@ -124,8 +125,8 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		test.skip((page.viewportSize()?.width ?? 0) >= COMBINED_MIN, 'Compact mode needs a canvas below the split minima');
 
 		const stamp = Date.now();
-		const sessionTitle = `artifact-backstack-${stamp}`;
-		const sessionId = await createSession(request, sessionTitle);
+		const threadTitle = `artifact-backstack-${stamp}`;
+		const threadId = await createThread(request, threadTitle);
 		const tok = encodeURIComponent(TEST_TOKEN);
 
 		const tree = await (await request.get(`/api/files/tree?token=${tok}`)).json();
@@ -134,7 +135,7 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 		const fileName = `backstack-${stamp}.md`;
 		const docPath = path.join(workspaceRoot, fileName);
 		const seed = await request.put(`/api/files/content?token=${tok}`, {
-			data: { path: docPath, text: '# Back stack\n\nBody.', project_id: null, thread_id: sessionId, create: true },
+			data: { path: docPath, text: '# Back stack\n\nBody.', project_id: null, thread_id: threadId, create: true },
 		});
 		expect(seed.ok()).toBeTruthy();
 
@@ -163,17 +164,17 @@ test.describe('@flow:artifact-leaf @surface:chat @surface:documents artifact lea
 					}),
 				);
 			},
-			{ threadId: sessionId, artifactPath: docPath, artifactTitle: fileName },
+			{ threadId, artifactPath: docPath, artifactTitle: fileName },
 		);
 
 		await loginByUrl(page);
 		if ((page.viewportSize()?.width ?? 0) <= 768) {
 			await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		}
-		await sidebarThread(page, sessionTitle).click();
+		await sidebarThread(page, threadTitle).click();
 		await expect(page.getByText('Back stack')).toBeVisible();
 
-		await page.getByRole('button', { name: /Files \(1\)/ }).click();
+		await openFilesButton(page, 1).click();
 		const sheet = page.getByRole('dialog', { name: 'Open side panel items' });
 		await expect(sheet).toBeVisible();
 

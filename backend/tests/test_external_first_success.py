@@ -3,10 +3,25 @@ import asyncio
 
 import pytest
 
+from infra.background_tasks import background_tasks
 from llm import external_image_input as image
 from llm import external_provider, router
 from llm.router import LLMResponse
 from tests.test_external_image_input import _seed, _row, _SID
+
+
+def _first_use_tasks() -> list[asyncio.Task]:
+    """This test's own unfinished first-use image checks, as the keeper holds them.
+
+    The keeper is process-wide and each test here runs its own ``asyncio.run``
+    loop, so the name and the loop are what make the reading this test's own.
+    """
+    loop = asyncio.get_running_loop()
+    return [
+        task for task in background_tasks
+        if task.get_name().startswith("external_image_input:first_use:")
+        and task.get_loop() is loop and not task.done()
+    ]
 
 
 def _params(monkeypatch, dialect):
@@ -36,7 +51,7 @@ def test_success_checks_only_chosen_model(isolated_db, monkeypatch, dialect):
     async def run():
         response = await router.chat_completion([{"role": "user", "content": "hi"}], **{k: v for k, v in params.items() if k != "uses_streaming"})
         assert response.content == "hello"
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(run())
     assert calls == [False, True]
@@ -73,7 +88,7 @@ def test_metadata_only_declared_connection_then_first_use(isolated_db, monkeypat
         assert calls == []
         params = external_provider.build_external_params(sid, "chosen")
         await _call(params)
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
         models = {row["model_id"]: row for row in external_catalog_models(sid)["loaded"]}
         assert models["chosen"]["image_input"]["result"] == "yes"
         assert models["other"]["image_input"] is None
@@ -107,7 +122,7 @@ def test_same_wire_model_on_another_server_is_untouched(isolated_db, monkeypatch
 
     async def run():
         await _call(params)
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(run())
     with sqlite3.connect(str(isolated_db)) as db:
@@ -145,7 +160,7 @@ def test_native_turn_forwards_identity_to_the_real_router(isolated_db, monkeypat
             None, params["model"], True, callbacks,
         )
         assert (await task).content == "hello"
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
         assert chunks == [("text_delta", {"content": "part"})]
 
     asyncio.run(run())
@@ -191,7 +206,7 @@ def test_concurrent_successes_share_one_claim_and_stream_callbacks(isolated_db, 
 
     async def run():
         replies = await asyncio.gather(*(_call(params, on_content_chunk=chunk) for _ in range(5)))
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
         assert all(reply.has_tool_calls for reply in replies)
 
     asyncio.run(run())
@@ -223,7 +238,7 @@ def test_failed_or_cancelled_original_never_starts_check(isolated_db, monkeypatc
         else:
             with pytest.raises(RuntimeError if failure == "exception" else asyncio.CancelledError):
                 await _call(params)
-        assert not image._PENDING
+        assert not _first_use_tasks()
 
     asyncio.run(run())
     assert len(calls) == 1
@@ -250,9 +265,9 @@ def test_inconclusive_automatic_check_is_unknown_and_not_retried(isolated_db, mo
 
     async def run():
         await _call(params)
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
         await _call(params)
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(run())
     assert calls == [False, True, False]
@@ -286,7 +301,7 @@ def test_user_choice_wins_over_automatic_check(isolated_db, monkeypatch, when):
             await asyncio.wait_for(started.wait(), 3)
             await image.set_image_input(_SID, "chosen", "no")
             finish.set()
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(run())
     assert calls == ([False] if when == "before" else [False, True])
@@ -316,7 +331,7 @@ def test_a_committed_check_notifies_the_catalog_once(isolated_db, monkeypatch):
 
     async def run():
         await _call(params)
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(run())
     assert _row(isolated_db, "chosen")[1]["result"] == "yes"
@@ -338,7 +353,7 @@ def test_an_answered_model_costs_no_write_transaction_and_no_probe(isolated_db, 
 
     async def first():
         await _call(params)
-        await asyncio.gather(*list(image._PENDING))
+        await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(first())
     assert calls == [False, True]  # the first reply claimed, probed once and answered
@@ -355,7 +370,7 @@ def test_an_answered_model_costs_no_write_transaction_and_no_probe(isolated_db, 
     async def later():
         for _ in range(3):
             await _call(params)
-            await asyncio.gather(*list(image._PENDING))
+            await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(later())
     assert calls.count(True) == 1  # still exactly one probe, ever
@@ -408,7 +423,7 @@ def test_an_interrupted_check_stays_unknown_and_is_never_retried(isolated_db, mo
     async def run():
         for _ in range(2):
             await _call(params)
-            await asyncio.gather(*list(image._PENDING))
+            await asyncio.gather(*_first_use_tasks())
 
     asyncio.run(run())
     assert calls == [False, True, False]  # the abort is never retried automatically

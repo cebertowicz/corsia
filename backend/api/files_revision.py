@@ -13,30 +13,32 @@ from fastapi import APIRouter, HTTPException
 
 from api.files_roots import scope_bases
 from doceditor.document_scope import MAX_TEXT_BYTES, path_write_allowed, revision as _revision, stat_revision
-from infra.auth import authenticate, may_access_artifact
+from infra.auth import authenticate_async, may_access_artifact
 from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
-from core.workspace_context_sources import is_read_only_context_path
+from core.system_projection import is_system_projection_path
 from registry import models as registry_models
 from registry import service as registry_service
 from registry.file_types import image_media_type
 from registry.path_access import path_allowed
 from registry.doc_freshness import artifact_freshness
-from registry.document_supervisor import is_multi_person
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
 
-def _writable(path: Path, bases: list[Path], *, db=None) -> bool:
+def _writable(path: Path, bases: list[Path]) -> bool:
     """Whether the doc API would accept a write here.
 
-    Mirrors the two refusals ``PUT /content`` enforces: read-only context files
-    stay read-only via this API, and everything must sit inside a write-allowed
-    scope root. Reporting it on read lets the editor open a tab as ``readonly``
-    instead of discovering it only when the first autosave fails.
+    Mirrors the refusals ``PUT /content`` applies to the person's editor: the generated
+    System projection is never saved through this API, and everything must sit inside a
+    write-allowed scope root. Reporting it on read lets the editor open a tab as ``readonly``
+    instead of discovering it only when the first autosave fails. Not mirrored: an agent's
+    in-process call (``corsia_api``) is also refused on a workspace context file at save
+    time, so for that caller this can read ``True`` where the save fails with
+    ``context_read_only``.
     """
-    if is_read_only_context_path(path, config.WORKSPACE, db=db):
+    if is_system_projection_path(path, config.WORKSPACE):
         return False
     return path_write_allowed(path, bases)
 
@@ -60,12 +62,13 @@ async def revision(
     artifact still resolves elsewhere, the caller is told the new path so the
     tab relocates instead of going unavailable. A document that is genuinely
     gone reports ``exists: false`` rather than 404, so the tab can show its
-    explicit unavailable state instead of a transport error.
+    explicit unavailable state instead of a transport error. ``gone`` then says
+    whether text already open there may stay on screen (``_gone``).
 
     An image's revision comes from its size and modification time and its bytes are never read;
     a text document's is the sha256 of its bytes, hashed after the database connection is released.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -75,7 +78,7 @@ async def revision(
             bases = scope_bases(project_id, db)
             found = _find_candidate(path, artifact_id, user["id"], bases, db)
             if found is None:
-                return _unavailable()
+                return _unavailable(_gone(path, artifact_id, user["id"], bases, db))
             candidate, art = found
             resolved_artifact_id = (art or {}).get("id")
             st = candidate.stat()
@@ -91,11 +94,19 @@ async def revision(
                 "revision": stat_revision(st) if media_type else None,
                 "media_type": media_type,
                 "size": st.st_size,
-                "writable": _writable(candidate, bases, db=db),
+                "writable": _writable(candidate, bases),
                 "artifact_id": resolved_artifact_id,
                 "artifact": art,
-                "freshness": artifact_freshness(art, candidate, db=db, multi_person=is_multi_person(db)),
+                "freshness": artifact_freshness(art, candidate, db=db, for_person=True, user_id=user["id"]),
+                "gone": None,
             }
+        finally:
+            db.close()
+
+    def _vanished():
+        db = get_db()
+        try:
+            return _unavailable(_gone(path, artifact_id, user["id"], scope_bases(project_id, db), db))
         finally:
             db.close()
 
@@ -104,7 +115,7 @@ async def revision(
         try:
             located["revision"] = await run_off_db(_text_revision, Path(located["path"]))
         except OSError:
-            return _unavailable()
+            return await run_in_db(_vanished)
     return located
 
 
@@ -138,12 +149,36 @@ def _text_revision(path: Path) -> str:
     return _revision(path.read_bytes())
 
 
-def _unavailable() -> dict:
+def _gone(path: str, artifact_id: str | None, user_id: str, bases: list[Path], db) -> str | None:
+    """Why a tab's path holds no file: ``missing`` (deleted or moved outside CORSIA), ``moved`` (by CORSIA), else None.
+
+    None whenever a file is still there, because a save could then reach it, and whenever the reader may not
+    open the document, so the answer is the one an unknown document gets.
+    """
+    try:
+        candidate = Path(path).expanduser().resolve()
+    except OSError:
+        return None
+    if candidate.exists() or not path_allowed(candidate, bases, db=db):
+        return None
+    if artifact_id:
+        art = registry_models.get_artifact(artifact_id, db=db)
+        if art is None or not may_access_artifact(art["parent_thread_id"], user_id, db=db):
+            return None
+        # Outside this scope's roots, or _find_candidate would have relocated the tab there.
+        if art["state"] == "active" and art.get("path") and Path(art["path"]).is_file():
+            return "moved"
+    left = registry_service.find_file_identity(str(candidate), db=db)
+    promoted = left is not None and registry_models.retired_cause(left["id"], db=db) == "promoted"
+    return "moved" if promoted else "missing"
+
+
+def _unavailable(gone: str | None) -> dict:
     """Canonical response for a previously open document that is no longer usable."""
     return {
         "exists": False, "path": None, "revision": None, "media_type": None,
         "size": None, "writable": False, "artifact_id": None,
-        "artifact": None, "freshness": None,
+        "artifact": None, "freshness": None, "gone": gone,
     }
 
 

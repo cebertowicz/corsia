@@ -54,7 +54,7 @@ def _accounts(choices, *, db):
 
 
 def _batch(ids, *, db) -> dict[str, AccountReadiness]:
-    from connections.account_policy import account_reason, turn_account
+    from connections.account_policy import account_reason, scoped_turn_account
     from connections.account_rollover import NOT_PERMITTED
     from connections.vendor_accounts import AccountError
 
@@ -68,10 +68,10 @@ def _batch(ids, *, db) -> dict[str, AccountReadiness]:
             # (rollover moves a limited claim elsewhere), so only a project denial follows the move
             # here; every other reason is what this head waits on, and the held-input notice names
             # its recovery from this read.
-            choice = turn_account(target['harness'], thread_id=thread_id, db=db)
+            args = dict(thread_id=thread_id, project=target['project_id'], account_id=None, db=db)
+            choice = scoped_turn_account(target['harness'], model=None, advisory=True, **args)
             if choice[1] == NOT_PERMITTED:
-                choice = turn_account(target['harness'], thread_id=thread_id,
-                                      model=str(target['model'] or '').strip(), db=db)
+                choice = scoped_turn_account(target['harness'], model=str(target['model'] or '').strip(), **args)
             choices[thread_id] = choice
         except AccountError:
             # A deleted selected account is absent evidence, not a readiness result.

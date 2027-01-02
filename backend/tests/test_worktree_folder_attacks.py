@@ -8,6 +8,7 @@ import pytest
 
 from infra.project_repo_policy import RepoPolicy
 from tools import shell_guard
+from tools import repo_sandbox_profile
 from tests.test_worktree_folder_sandbox import (  # noqa: F401
     ConfinementBreach, protect_base, repository_sandbox, repo_name, unchanged,
 )
@@ -20,8 +21,8 @@ from tests.test_worktree_folder_sandbox import (  # noqa: F401
 def test_worktree_pointer_pattern_matches_only_its_repository(tmp_path, monkeypatch, name, sibling):
     repo = tmp_path.resolve() / name
     policy = RepoPolicy("project", "repo", repo, "main", True)
-    monkeypatch.setattr(shell_guard, "_has_verified_worktree", lambda *_: False)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "_has_verified_worktree", lambda *_: False)
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
     text = shell_guard.pinned_repo_sandbox_profile("printf probe", str(repo), policies=[policy])
     rule = next(line for line in text.splitlines() if "/[^/]+/[.][Gg][Ii][Tt]" in line)
     # Python model of (require-all (subpath S) (regex R)); L3 proves Seatbelt.
@@ -169,8 +170,8 @@ def test_folder_rules_only_for_enforceable_repositories(tmp_path, monkeypatch, k
         enforcement_error="broken" if kind == "error" else None,
         source_binding_valid=kind != "unbound",
     )
-    monkeypatch.setattr(shell_guard, "_has_verified_worktree", lambda *_: False)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "_has_verified_worktree", lambda *_: False)
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
     text = shell_guard.pinned_repo_sandbox_profile("printf probe", str(repo), policies=[policy])
     folder_allow = f'(allow file-read* file-write* (subpath "{repo / ".worktrees"}"))'
     if kind == "protected":
@@ -226,7 +227,7 @@ def test_unprotected_pinned_repo_keeps_per_worktree_pointer_denies(tmp_path, mon
 
     repo = _linked_fixture(tmp_path)
     policy = RepoPolicy("project", "repo", repo, "main", False)
-    monkeypatch.setattr(shell_guard, "list_unsupported_pinned_repos", lambda _: [])
+    monkeypatch.setattr(repo_sandbox_profile, "list_unsupported_pinned_repos", lambda _: [])
     text = shell_guard.pinned_repo_sandbox_profile(
         "printf probe", str(repo), policies=[policy], grant_policies=[policy],
     )

@@ -11,6 +11,7 @@
 	import MeasurementCost from './MeasurementCost.svelte';
 	import MeasurementKpiRow from './MeasurementKpiRow.svelte';
 	import MeasurementWorkflows from './MeasurementWorkflows.svelte';
+	import MeasurementCorrectedMistakes from './MeasurementCorrectedMistakes.svelte';
 
 	let { onClose = null }: {
 		/** The doorway that opened this surface; Close returns to exactly that origin (PL-2). */
@@ -96,6 +97,10 @@
 		void loadMeasurementWhereToLook();
 	});
 
+	/** Why Cost does not compare its two windows, or null when it does, for the same scope and grain the Models table shows; undefined until Cost has answered. */
+	const costNotCompared = $derived($measurementCost.data && $measurementCost.scopeKey === $measurementModels.scopeKey && $measurementCost.grain === $measurementModels.grain
+		? $measurementCost.data.notCompared : undefined);
+
 	function agentProjects(): Map<string, string | null> {
 		return new Map($threads.filter(isNavAgent).map((agent) => [agent.id, agent.project_id ?? null]));
 	}
@@ -142,11 +147,12 @@
 	{/if}
 
 	<section aria-label="Cost"><MeasurementCost state={$measurementCost} onRetry={() => void loadMeasurementCost()} scoped={!isAllWork} onOpenAllWork={() => measurementScope.set({ project: 'all', agent: null })}>
-		<section aria-label="Models comparison"><MeasurementModels state={$measurementModels} /></section>
+		<section aria-label="Models comparison"><MeasurementModels state={$measurementModels} notCompared={costNotCompared} /></section>
 	</MeasurementCost></section>
 
 	{#if !noActivity}
 	<MeasurementOutcomeRates attention={panelState('attention')} asks={panelState('asks')} firstTry={panelState('first-try')} onRetry={(panel) => void loadMeasurementPanel(panel)} />
+	{/if}{#if scopeReady}<MeasurementCorrectedMistakes />{/if}{#if !noActivity}
 	<MeasurementKeptPanels outcomes={panelState('outcomes')} alignment={panelState('alignment')} asks={panelState('asks')} rejections={panelState('rejections')} tokens={panelState('tokens')} onRetry={(panel) => void loadMeasurementPanel(panel)} />
 	{/if}
 
@@ -173,5 +179,12 @@
 	}
 	.measurement-page :global(h3) { font-weight: 700; }
 	/* r2.7's bounded page: at most 1200px, centred; the host's gutter is at least the cards' 14px padding, and sections sit that gutter apart. */
-	.measurement-page { display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 1200px; margin: 0 auto; } @media (max-width: 768px) { .measurement-page { gap: 14px; } } .header { display: flex; justify-content: flex-end; align-items: flex-start; gap: 16px; flex-wrap: wrap; } p { margin: 0; } .scope-label { color: var(--text-secondary); font-size: var(--text-footnote); } p { color: var(--text-secondary); font-size: var(--text-subhead); margin-top: 4px; } .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .seg { display: inline-flex; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); } .seg button { min-height: 32px; padding: 5px 14px; border: none; background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); cursor: pointer; } .seg button.on { background: var(--text-primary); color: var(--bg-primary); } .agent-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); padding: 4px 8px; font-size: var(--text-footnote); } .agent-chip button { border: none; background: none; color: var(--text-secondary); font-size: var(--text-callout); line-height: 1; cursor: pointer; } .close-page { padding: 5px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: var(--text-footnote); cursor: pointer; } .close-page:hover { background: var(--bg-hover); color: var(--text-primary); } .headlines-pending { margin-top: 0; } @media (max-width: 768px) { .controls { width: 100%; } } /* On a phone the Scope label pushes the picker off the page edge, so its panel anchors to the controls row instead and stays inside the viewport. */ @media (max-width: 768px) { .controls { position: relative; } .controls :global(.scope-picker) { position: static; } }
+	/* Positioned, so the charts' screen-reader text is laid out inside the page. Without it that text gave the app's frame thousands of
+	   pixels of hidden height, and anything that scrolls to an element could push the header and sidebar out of the window. */
+	.measurement-page { position: relative; display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: 1200px; margin: 0 auto; } @media (max-width: 768px) { .measurement-page { gap: 14px; } } .header { display: flex; justify-content: flex-end; align-items: flex-start; gap: 16px; flex-wrap: wrap; } p { margin: 0; } .scope-label { color: var(--text-secondary); font-size: var(--text-footnote); } p { color: var(--text-secondary); font-size: var(--text-subhead); margin-top: 4px; } .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .seg { display: inline-flex; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); } .seg button { min-height: var(--space-7); padding: 5px 14px; border: none; background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: var(--text-subhead); cursor: pointer; } .seg button.on { background: var(--text-primary); color: var(--bg-primary); } .agent-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--text-primary); background: var(--bg-secondary); border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); padding: 4px 8px; font-size: var(--text-footnote); } .agent-chip button { border: none; background: none; color: var(--text-secondary); font-size: var(--text-callout); line-height: 1; cursor: pointer; } .close-page { padding: 5px 11px; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: var(--text-footnote); cursor: pointer; } .close-page:hover { background: var(--bg-hover); color: var(--text-primary); } .headlines-pending { margin-top: 0; } @media (max-width: 768px) { .controls { width: 100%; } } /* On a phone the Scope label pushes the picker off the page edge, so its panel anchors to the controls row instead and stays inside the viewport. */ @media (max-width: 768px) { .controls { position: relative; } .controls :global(.scope-picker) { position: static; } }
+	/* The design system's focus mark: every control on this page draws the shared 2px accent outline
+	   under keyboard focus, not the browser's default ring (#3957). Controls inside a bordered group
+	   inset their outline; standalone controls draw it outside, as the rest of the app does. */
+	.seg button:focus-visible, .agent-chip button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+	.close-page:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

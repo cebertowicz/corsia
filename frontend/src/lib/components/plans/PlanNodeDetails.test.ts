@@ -52,7 +52,7 @@ describe('selected child account details', () => {
 	it.each([
 		['signed out', `${held} Its account is not ready: it is signed out. Sign in to the permitted account through the account controls.`],
 		['unread', `${held} Its account readiness could not be read. Inspect the held work before taking action.`],
-		['claim pending', `${held} Its account is ready; the input is waiting for its claim to resume.`],
+		['claim pending', `${held} Its account is signed in; the input is waiting for its claim to resume.`],
 	])('renders the full %s advisory reason when the execution reason is absent', (_state, reason) => {
 		const status = render(selectedChild(reason));
 		expect(status.querySelector('.word')?.textContent).toBe('Waiting');
@@ -103,5 +103,31 @@ describe('selected child account details', () => {
 		expect(host.querySelector('.waiting-on')?.textContent).toBe(
 			'Waiting on this: Publish the release, Notify the team',
 		);
+	});
+});
+
+describe('a Later member’s reason', () => {
+	const LONG = 'Waiting on the design review of the mapping rules, the security sign-off for the new bucket, '
+		+ 'and the pilot customer’s confirmation that the legacy encoding can be dropped.';
+
+	it('reads whole below the status for a member with no date', () => {
+		render(operatorNode({ later: true, later_reason: LONG }));
+		expect(host.querySelector('.later-reason')?.textContent).toBe(`Later: ${LONG}`);
+	});
+
+	it('reads whole for a dated member as well, whose row subline carries only its date', () => {
+		const due = new Date(Date.now() + 48 * 3_600_000).toISOString();
+		render(operatorNode({ later: true, scheduled_until: due, later_reason: LONG }));
+		expect(host.querySelector('.later-reason')?.textContent).toBe(`Later: ${LONG}`);
+	});
+
+	it('is not raised for work that is not Later', () => {
+		render(operatorNode({ later: false, later_reason: LONG }));
+		expect(host.querySelector('.later-reason')).toBeNull();
+	});
+
+	it('is left out when the agent gave no reason', () => {
+		render(operatorNode({ later: true, later_reason: null }));
+		expect(host.querySelector('.later-reason')).toBeNull();
 	});
 });

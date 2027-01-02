@@ -14,6 +14,3 @@ class ProcessOwnerTestContract:
 
     def configure_transition_callback(self, _callback) -> None:
         return None
-
-    def configure_long_running_capacity_callback(self, _callback) -> None:
-        return None

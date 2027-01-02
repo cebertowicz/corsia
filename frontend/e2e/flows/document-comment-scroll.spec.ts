@@ -1,14 +1,14 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN, watchSessionSubscriptions } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN, watchThreadSubscriptions } from '../support/corsia';
 import { closeComments, openResolved, resolvedList, expectCommentsShown, openComments } from '../support/commentDrawer';
 
 test('@flow:document-comment-save preserves the visible editor viewport', async ({ page, request }, testInfo) => {
 	test.setTimeout(60_000);
 	if (testInfo.project.name === 'chromium-mobile') await page.setViewportSize({ width: 393, height: 852 });
 	const title = `comment-scroll-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = TEST_TOKEN;
 	const rootsResponse = await request.get(`/api/files/tree?token=${encodeURIComponent(token)}`);
 	expect(rootsResponse.ok()).toBeTruthy();
@@ -45,7 +45,7 @@ test('@flow:document-comment-save preserves the visible editor viewport', async 
 			threads: { [threadId]: { tabs: [{ instanceId: 'scroll-tab', artifactId: null, path: docPath, title, loadedRevision: null, latestRevision: null, status: 'loading' }], activeTabId: 'scroll-tab', visible: true, activeSurface: 'artifact' } }, splitWidth: 420,
 		}));
 	}, { threadId, docPath, title });
-	const subscriptions = watchSessionSubscriptions(page);
+	const subscriptions = watchThreadSubscriptions(page);
 	// Do not let the generic login helper select a new empty thread: this flow
 	// must open the synthetic document's owning thread through the normal list.
 	await loginByUrl(page, { waitForComposer: false });
@@ -151,24 +151,27 @@ test('@flow:document-comment-save preserves the visible editor viewport', async 
 		? route.fulfill({ status: 500, body: 'synthetic comment failure' })
 		: route.fallback());
 	await page.getByRole('button', { name: 'Comment', exact: true }).last().click();
-	await expect(page.getByText("Couldn't post the comment — try again")).toBeVisible();
+	// The composer is on screen as the save fails, so it says why there, and no toast says it again.
+	await expect(page.locator('.composer [role="alert"]').filter({ hasText: 'Couldn’t post the comment. Your draft is kept. Try again.' })).toBeVisible();
+	await expect(page.locator('.toast').filter({ hasText: /Couldn.t post the comment/ })).toHaveCount(0);
 	await page.unroute(commentsUrl);
 	const failed = await readerPosition();
 	expect(Math.abs(failed.line! - before.line!), `failed save moved the target line from y=${before.line} to y=${failed.line}`).toBeLessThanOrEqual(1);
 	await expect(page.getByPlaceholder('Comment, or @ to tag an agent'), 'a failed save must keep the draft').toHaveValue('Preserve this viewport.');
+	// The box that says why offers Retry in place of Comment.
+	const retry = page.getByRole('button', { name: 'Retry', exact: true }).last();
 	if ((page.viewportSize()?.width ?? 0) <= 768) {
-		const retry = page.getByRole('button', { name: 'Comment', exact: true }).last();
 		await expect(retry).toBeVisible();
 		expect(await retry.evaluate((button) => {
 			const rect = button.getBoundingClientRect();
 			return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === button;
-		}), 'the failure toast must not cover Comment').toBe(true);
+		}), 'nothing covers Retry').toBe(true);
 	}
-	await page.getByRole('button', { name: 'Comment', exact: true }).last().click();
+	await retry.click();
 	const submitted = await readerPosition();
 	await expect(page.getByText('Preserve this viewport.')).toBeVisible();
 	await expect(targetLine.locator('.cm-comment-anchor'), 'the saved comment must anchor on the selected line').toHaveCount(1);
-	await expect(page.getByText("Couldn't post the comment — try again"), 'a successful retry must leave no stale failure toast').toHaveCount(0);
+	await expect(page.getByText('Couldn’t post the comment. Your draft is kept. Try again.'), 'a successful retry must leave no stale failure line or toast').toHaveCount(0);
 	const after = await readerPosition();
 	await testInfo.attach(`comment-save-stages-${testInfo.project.name}`, { body: JSON.stringify({ before, composerOpen, failed, submitted, after }, null, 2), contentType: 'application/json' });
 	await testInfo.attach(`comment-save-${testInfo.project.name}`, { body: await page.screenshot(), contentType: 'image/png' });

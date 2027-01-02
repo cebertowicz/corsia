@@ -273,6 +273,45 @@ def test_only_the_last_row_sharing_a_harness_id_is_a_warm_boundary(isolated_db) 
         assert warm is not None and warm.provider_message_id == "msg_01Group"
 
 
+@pytest.mark.asyncio
+async def test_pool_warm_boundary_matches_in_process(isolated_db, monkeypatch) -> None:
+    from dataclasses import asdict
+    from core.fork_render import _capture_durable_boundary, _durable_warm_boundary
+    from infra import agent_pool, agent_pool_route
+
+    thread_id = "pool-boundary"
+    message_id = _seed_settled_turn(isolated_db, thread_id, "codex/test", "codex", "item-id")
+    db = sqlite3.connect(str(isolated_db))
+    try:
+        seq = db.execute("SELECT seq FROM messages WHERE id=?", (message_id,)).fetchone()[0]
+    finally:
+        db.close()
+    cut = SimpleNamespace(seq=seq, message_id=message_id)
+    expected = _durable_warm_boundary(thread_id, cut, "codex")
+    monkeypatch.setattr(agent_pool_route, "_use_pool", True)
+    monkeypatch.setattr(agent_pool_route, "pool_limit", lambda: 1)
+    environment = agent_pool._environment
+    monkeypatch.setattr(agent_pool, "_environment", lambda: {
+        **environment(), "CORSIA_ALLOW_HOME_WORKSPACE_IN_CI": "1",
+    })
+    call = agent_pool_route.call
+
+    async def require_helper(*args, **kwargs):
+        answer = await call(*args, **kwargs)
+        assert answer is not agent_pool_route.FALLBACK
+        return answer
+
+    monkeypatch.setattr(agent_pool_route, "call", require_helper)
+    try:
+        actual = await _capture_durable_boundary(thread_id, cut, "codex")
+        assert actual == expected
+        assert json.dumps(asdict(actual), ensure_ascii=False).encode() == json.dumps(
+            asdict(expected), ensure_ascii=False,
+        ).encode()
+    finally:
+        await agent_pool.shutdown()
+
+
 def _codex_rollout(sessions: Path, item_id: str) -> Path:
     """A rollout in codex-cli 0.155.1's shape: the item id is on both records."""
     token_count = {"type": "event_msg", "payload": {"type": "token_count", "info": {

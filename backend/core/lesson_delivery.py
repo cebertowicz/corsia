@@ -24,7 +24,7 @@ from typing import Literal
 from loguru import logger
 
 from core.lesson_files import has_section
-from core.lesson_index import NON_SYSTEM_DESCRIPTION_LIMIT, line_for
+from core.lesson_index import line_for
 from core.skill_registry_types import SkillRow
 from core.skill_validation import is_skill_file
 from core.token_estimation import _text_tokens
@@ -111,7 +111,7 @@ def delivery_for_trial(trial, path: Path, data: bytes, binding: StepBinding | No
         target = target or str(path.resolve())
         return TrialDelivery(
             lesson.id, trial.behavioral_sha256, path.resolve(), data, target,
-            line_for(trial.name, trial.description[:NON_SYSTEM_DESCRIPTION_LIMIT], path, trial=True),
+            line_for(trial.name, trial.description, path, trial=True),
         )
     payload = (
         f"[Trial section for {target}; adds {metadata.get('target_section')}; "
@@ -132,20 +132,26 @@ def trial_lesson(trial: TrialDelivery) -> dict[str, str]:
     }
 
 
-def _context_paths(db: sqlite3.Connection, thread_id: str) -> set[str]:
-    """Files from the latest dispatched manifest, including a completed turn.
+def latest_manifest_id(db: sqlite3.Connection, thread_id: str) -> str | None:
+    """The list one of the thread's latest dispatched Turns delivered, if any.
 
     A task can start outside an active turn; loaded_targets only reads a running
     turn and would miss that prior context (test_context_paths_read_the_threads_latest_manifest).
     """
-    from core.correction_learning import manifest_paths
-
     row = db.execute(
         """SELECT context_manifest_id FROM active_turns
            WHERE thread_id=? AND context_manifest_id IS NOT NULL ORDER BY started_at DESC LIMIT 1""",
         (thread_id,),
     ).fetchone()
-    return set() if row is None else set(manifest_paths(db, row[0]))
+    return None if row is None else row[0]
+
+
+def _context_paths(db: sqlite3.Connection, thread_id: str) -> set[str]:
+    """Files from the latest dispatched manifest, including a completed turn."""
+    from core.correction_learning import manifest_paths
+
+    manifest_id = latest_manifest_id(db, thread_id)
+    return set() if manifest_id is None else set(manifest_paths(db, manifest_id))
 
 
 def target_omission(trial: TrialDelivery, text: str | None = None) -> str | None:
@@ -270,13 +276,15 @@ def _insert(
 
 def start_trials(
     db: sqlite3.Connection, *, thread_id: str, node_id: str,
-    checkpoint_generation_id: str | None = None,
+    checkpoint_generation_id: str | None = None, extra=None,
 ) -> list[dict[str, str]]:
     """Record this task's receipts in one transaction, then return its with half.
 
     A receipt already recorded for this task keeps its variant, so a restart
     returns the same text. If the draw cannot be recorded, every trial is
     recorded as omitted instead and the failure is raised: no text is returned.
+
+    ``extra(delivered)`` may return one more write for the draw's transaction (see core.step_standards).
     """
     from infra.database import write_transaction
 
@@ -299,6 +307,7 @@ def start_trials(
             delivered.append(trial_lesson(trial))
     if not pending:
         return delivered
+    also = extra(delivered) if extra is not None else None
 
     def unrecorded(tx) -> list[tuple[TrialDelivery, Variant | None]]:
         # Re-read under the write lock: an overlapping start of this task may have recorded first.
@@ -313,6 +322,8 @@ def start_trials(
                     tx, thread_id=thread_id, node_id=node_id, trial=trial, variant=variant,
                     checkpoint_generation_id=checkpoint_generation_id,
                 )
+            if also is not None:
+                also(tx)
     except Exception:
         with write_transaction(db, scope="trial_omission") as tx:
             for trial, _variant in unrecorded(tx):
@@ -325,34 +336,22 @@ def start_trials(
     return delivered
 
 
-def attach_plan_result(db, result: object, thread_id: str, direct_node: bool) -> None:
-    """Attach trials to the task actually selected by a plan mutation."""
-    from plans.public import TASK_STARTED_HOWS
-
-    result = getattr(result, "result", result)
-    if not isinstance(result, dict):
-        return
-    node = result.get("node") if direct_node else None
-    after = result.get("next")
-    selected = after.get("selected") if isinstance(after, dict) else None
-    node_id = (str(node["id"]) if isinstance(node, dict) and node.get("kind") == "task" and node.get("id")
-               else str(selected["id"]) if isinstance(selected, dict) and selected.get("how") in TASK_STARTED_HOWS
-               else None)
-    if node_id:
-        attach_at_start(db, result, thread_id=thread_id, node_id=node_id)
-
-
 def _attach(
     db: sqlite3.Connection, facts: dict, receives, *, thread_id: str, node_id: str,
     checkpoint_generation_id: str | None = None,
 ) -> None:
-    """Add the task's trials to ``facts`` if ``receives()``; a failure never fails the plan call."""
+    """Add the task's trials (and its step's standards) to ``facts`` if ``receives()``; a failure never fails the plan call."""
+    from core.step_standards_attach import run_with_standards
+
     try:
         if not receives():
             return
-        trials = start_trials(
-            db, thread_id=thread_id, node_id=node_id,
-            checkpoint_generation_id=checkpoint_generation_id,
+        trials = run_with_standards(
+            db, facts, thread_id=thread_id, node_id=node_id,
+            draw=lambda extra: start_trials(
+                db, thread_id=thread_id, node_id=node_id,
+                checkpoint_generation_id=checkpoint_generation_id, extra=extra,
+            ),
         )
     except Exception:  # noqa: BLE001 - trial guidance never fails a plan mutation
         logger.exception("trial delivery failed for task {}", node_id)

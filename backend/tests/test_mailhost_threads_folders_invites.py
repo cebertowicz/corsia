@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from email import message_from_bytes, policy
 
 import pytest
+from icalendar import Calendar
 from mailhost_helpers import authority, conductor, env, servers  # noqa: F401  (fixtures)
 from test_mailhost_send import _draft, _send, host, make_host  # noqa: F401  (fixtures and helpers)
 
@@ -52,7 +54,7 @@ async def test_a_reply_threads_under_the_message_defaults_to_reply_to_and_prefix
     saved = await _draft(host, to=[], cc=[], subject="Lunch plans", reply_to_message_id=_id(host))
     document = (host.workspace / saved["path"]).read_text()
     assert "To: team@example.com" in document and "Subject: Re: Lunch plans" in document
-    assert not (await _send(host, saved)).startswith("Error")
+    assert await _send(host, saved) == {"state": "sent"}
     [(recipients, data)] = host.built.smtp.sent
     assert recipients == ["team@example.com"]
     copies = [_parsed(raw) for folder, raw in host.built.imap.appended if folder == "Sent"]
@@ -102,7 +104,7 @@ async def test_a_reply_with_no_recipient_anywhere_is_refused(make_host) -> None:
 async def test_a_host_that_advertises_its_sent_folder_gets_the_copy_there(make_host) -> None:
     host = await make_host(imap={"folders": {"INBOX": "", "Drafts": "\\Drafts", "Sent Messages": "\\Sent"}})
     saved = await _draft(host)
-    assert not (await _send(host, saved)).startswith("Error")
+    assert await _send(host, saved) == {"state": "sent"}
     assert [folder for folder, _ in host.built.imap.appended] == ["Drafts", "Sent Messages"]
 
 
@@ -120,14 +122,13 @@ async def test_a_host_that_shows_no_such_folder_still_sends_and_still_saves_the_
     with caplog.at_level(logging.WARNING):
         saved = await _draft(host)
         out = await _send(host, saved)
-    assert not out.startswith("Error") and len(host.built.smtp.sent) == 1 and host.built.imap.appended == []
+    assert out == {"state": "sent"} and len(host.built.smtp.sent) == 1 and host.built.imap.appended == []
     assert "shows no sent folder" in caplog.text and "shows no drafts folder" in caplog.text
 
 
-async def _invite(host, **tuning) -> dict:
+async def _invite(host, start: str = "2026-10-27T10:00:00-07:00", end: str = "2026-10-27T11:00:00-07:00") -> dict:
     drafted = json.loads(await CalendarDraftInviteTool().execute(
-        _thread_id=host.thread, account_id=host.account_id, title="Planning", start="2026-10-27T10:00:00-07:00",
-        end="2026-10-27T11:00:00-07:00", attendees=["pat@example.com", "lee@example.com"], description="Quarterly plan",
+        _thread_id=host.thread, account_id=host.account_id, title="Planning", start=start, end=end, attendees=["pat@example.com", "lee@example.com"], description="Quarterly plan",
     ))
     sent = await CalendarSendInviteTool().execute(_thread_id=host.thread, draft_id=drafted["draft_id"], revision=drafted["revision"])
     assert not sent.startswith("Error"), sent
@@ -152,6 +153,27 @@ async def test_an_invite_is_also_stored_on_the_organizers_calendar_with_the_same
     mailed = _unfolded(_parsed(data).get_body(preferencelist=("calendar",)).get_content())
     assert recipients == ["pat@example.com", "lee@example.com"] and f"UID:{uid}" in mailed and "METHOD:REQUEST" in mailed
     assert "note" not in result
+
+
+@pytest.mark.parametrize(("start", "end"), [
+    ("2026-10-31T09:00:00-07:00", "2026-10-31T10:00:00-07:00"),
+    ("2026-11-01T01:30:00-07:00", "2026-11-01T01:30:00-08:00"),  # Across the end of daylight time.
+    ("2026-11-02T09:00:00-08:00", "2026-11-02T10:00:00-08:00"),
+    ("2026-10-15T09:00:00+05:30", "2026-10-15T09:30:00+05:30"),
+    ("2026-10-15T09:00:00+00:00", "2026-10-15T10:00:00+00:00"),
+])
+@pytest.mark.asyncio
+async def test_both_copies_of_an_invite_name_the_exact_moment(host, start, end) -> None:
+    await _invite(host, start, end)
+    [(_, stored)] = host.built.caldav.puts
+    [(_, data)] = host.built.smtp.sent
+    mailed = _parsed(data).get_body(preferencelist=("calendar",)).get_content()
+    for copy in (stored, mailed):
+        [event] = Calendar.from_ical(copy).walk("VEVENT")
+        for name, meant in (("DTSTART", start), ("DTEND", end)):
+            read_back = event.decoded(name)
+            assert read_back.utcoffset() is not None, f"{name} lost its offset"
+            assert read_back == datetime.fromisoformat(meant)
 
 
 @pytest.mark.asyncio

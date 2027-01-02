@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from api import measurement_agent_kpis as agent_kpis
+from core.agent_kpi_eval import KpiRead
 from infra.database import get_db
 from infra.measure_registry import WorkflowOwner
 from tests.test_agent_kpi_api import definition, fact
@@ -61,13 +61,13 @@ async def test_kpis_true_returns_each_synced_kpi_current_and_last_complete_week(
 async def test_kpis_read_only_the_two_periods_they_return(owner, monkeypatch) -> None:
     seed_kpis(owner)
     starts = set()
-    real = agent_kpis.evaluate
+    real = KpiRead.value
 
-    def spy(spec, events, start, *args, **kwargs):
-        starts.add(start.date().isoformat())
-        return real(spec, events, start, *args, **kwargs)
+    def spy(self, index, *args, **kwargs):
+        starts.add(self._windows[index][0].date().isoformat())
+        return real(self, index, *args, **kwargs)
 
-    monkeypatch.setattr(agent_kpis, "evaluate", spy)
+    monkeypatch.setattr(KpiRead, "value", spy)
     await MeasureStatusTool().execute(_thread_id="owner", kpis=True)
     assert starts == {"2026-01-12", "2026-01-19"}
 
@@ -130,8 +130,9 @@ async def test_a_stored_kpi_the_evaluator_cannot_compute_reads_as_not_tracked_an
     shown = json.loads(await MeasureStatusTool().execute(_thread_id="owner", kpis=True))
     rows = {row["name"]: row for row in shown["kpis"]}
     then = " in the measures file, then run measure_sync"
-    reasons = {"bad": 'formula "mean" is not one of count, ratio, rate_per_run, share, percentile; use one of them' + then,
-               "none": "has no formula; add one of count, ratio, rate_per_run, share, percentile as its formula" + then,
+    reasons = {"bad": 'formula "mean" is not one of count, ratio, rate_per_run, share, percentile, level; use one of them' + then,
+               "none": ("has no formula; add one of count, ratio, rate_per_run, share, percentile, level "
+                        "as its formula" + then),
                "half": "formula ratio needs den; add it" + then,
                "nonum": "formula count needs num; add it" + then,
                "flatnum": "formula count needs num; add it" + then}

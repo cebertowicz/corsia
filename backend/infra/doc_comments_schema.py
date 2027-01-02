@@ -1,12 +1,19 @@
 """Schema fragment for anchored document comments and suggestions."""
 
-from infra.doc_feedback_schema import DOC_FEEDBACK_SCHEMA_SQL
+from infra.doc_feedback_schema import BATCH_DELIVERED_NODE_INDEX_SQL, DOC_FEEDBACK_SCHEMA_SQL, PAGE_CLAIMS_SCHEMA_SQL
 from infra.doc_review_schema import DOC_REVIEW_SCHEMA_SQL
-from infra.migration_111_to_112_image_regions import REGION_NUMBER_INDEX_SQL
+from infra.suggestion_history_schema import SUGGESTION_HISTORY_SCHEMA_SQL
+
+#: One number per region on an image of a document.
+REGION_NUMBER_INDEX_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_doc_comments_region_number "
+    "ON doc_comments(artifact_id, COALESCE(image_src, ''), region_number) "
+    "WHERE region_number IS NOT NULL"
+)
 
 #: User comments by time: the corrections scan reads its window's pending comments
 #: newest first (``jobs.corrections_scanning``) without reading every comment ever
-#: written. Its own constant so step 127 creates it from this one definition.
+#: written.
 USER_COMMENTS_BY_TIME_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_user_created
         ON doc_comments(created_at, id) WHERE author_kind='user';
@@ -17,6 +24,45 @@ USER_COMMENTS_BY_TIME_INDEX_SQL = """
 REPLIES_BY_PARENT_INDEX_SQL = """
     CREATE INDEX IF NOT EXISTS idx_doc_comments_parent
         ON doc_comments(parent_id) WHERE parent_id IS NOT NULL;
+"""
+
+#: The exact document text each comment's anchor was measured against, kept once per
+#: distinct text. An anchor is offsets into this text, so a rewrite that deletes the
+#: commented line can be re-measured against what was actually there instead of being
+#: re-matched against the new text, which is how a comment used to land on a neighbour.
+#: `digest` is sha256 of `text` and only narrows the lookup: the writer compares the
+#: bytes before reusing a row, and different bytes sharing a digest keep separate rows
+#: (doceditor.comment_snapshots.intern), so it is indexed, never unique.
+DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_snapshots (
+        id INTEGER PRIMARY KEY,
+        digest BLOB NOT NULL,
+        text BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS snapshots_digest ON doc_comment_snapshots(digest);
+"""
+
+#: Anchors by their snapshot: listing a document resolves every anchor through its
+#: snapshot, and collection asks which snapshots no anchor references any more.
+ANCHORS_BY_SNAPSHOT_INDEX_SQL = """
+    CREATE INDEX IF NOT EXISTS idx_doc_comments_snapshot
+        ON doc_comments(snapshot_id) WHERE snapshot_id IS NOT NULL;
+"""
+
+#: Where a comment sits once people typed over the words it was made on (doceditor.typed_places). The comment's own
+#: row keeps those words and wins wherever they can be placed, so typing them back finds the comment again.
+#: ``snapshot_id`` is the document text these offsets count from.
+TYPED_PLACES_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS doc_comment_typed_places (
+        comment_id TEXT PRIMARY KEY REFERENCES doc_comments(id) ON DELETE CASCADE,
+        snapshot_id INTEGER NOT NULL REFERENCES doc_comment_snapshots(id),
+        from_off INTEGER NOT NULL,
+        to_off INTEGER NOT NULL,
+        anchor_text TEXT NOT NULL,
+        anchor_prefix TEXT,
+        anchor_suffix TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_doc_comment_typed_places_snapshot ON doc_comment_typed_places(snapshot_id);
 """
 
 DOC_COMMENTS_SCHEMA_SQL = """
@@ -64,14 +110,22 @@ DOC_COMMENTS_SCHEMA_SQL = """
         -- (doceditor.comment_create_db). Never an agent tag, which stays a doc_comment_tags row.
         tagged_user_id TEXT,
         -- 1 while everyone's agreement is what resolved the thread; any other change to `resolved` clears it.
-        closed_by_agreement INTEGER NOT NULL DEFAULT 0
+        closed_by_agreement INTEGER NOT NULL DEFAULT 0,
+        -- The document text these offsets count from (doceditor.comment_snapshots).
+        -- NULL for comments written before snapshots were kept, which are placed as before.
+        snapshot_id INTEGER REFERENCES doc_comment_snapshots(id),
+        -- How many times someone moved this comment to other words. A save or a page that took the
+        -- comment's place before the last of them never puts it back (doceditor.live_publisher).
+        -- Kept last, because an upgrade appends it here and a fresh schema and a migrated
+        -- database are compared column by column in order.
+        anchor_moves INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_doc_comments_artifact
         ON doc_comments(artifact_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_doc_comments_decision_event
         ON doc_comments(decision_event_id)
         WHERE decision_event_id IS NOT NULL;
-""" + f"    {REGION_NUMBER_INDEX_SQL};\n" + USER_COMMENTS_BY_TIME_INDEX_SQL + REPLIES_BY_PARENT_INDEX_SQL
+""" + f"    {REGION_NUMBER_INDEX_SQL};\n" + USER_COMMENTS_BY_TIME_INDEX_SQL + REPLIES_BY_PARENT_INDEX_SQL + ANCHORS_BY_SNAPSHOT_INDEX_SQL
 
 # Feedback batches reference doc_comments, so they follow it.
 # Tag and recipient state also follow their referenced comments.
@@ -146,5 +200,7 @@ COMMENT_IDENTITY_MOVES_SQL = """
         PRIMARY KEY (table_name, row_id)
     );
 """
-DOCUMENT_SCHEMA_SQL = (DOC_COMMENTS_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
-                       + COMMENT_RECIPIENT_SCHEMA_SQL + WRITER_LINE_SCHEMA_SQL + COMMENT_IDENTITY_MOVES_SQL)
+# Snapshots come first: doc_comments references them.
+DOCUMENT_SCHEMA_SQL = (DOC_COMMENT_SNAPSHOTS_SCHEMA_SQL + DOC_COMMENTS_SCHEMA_SQL + TYPED_PLACES_SCHEMA_SQL + DOC_FEEDBACK_SCHEMA_SQL + DOC_REVIEW_SCHEMA_SQL
+                       + COMMENT_RECIPIENT_SCHEMA_SQL + WRITER_LINE_SCHEMA_SQL + COMMENT_IDENTITY_MOVES_SQL
+                       + SUGGESTION_HISTORY_SCHEMA_SQL + PAGE_CLAIMS_SCHEMA_SQL + BATCH_DELIVERED_NODE_INDEX_SQL + ";\n")

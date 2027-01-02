@@ -3,6 +3,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
 import { docScrollMargin, docTheme } from './theme';
+import { PORTRAIT_CAP_PX, PORTRAIT_CAP_SVH } from './markdown-image-portrait';
 
 function mountedCss(): string {
 	const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])];
@@ -11,6 +12,14 @@ function mountedCss(): string {
 }
 
 describe('document editor theme', () => {
+	it('holds a portrait image to the height the two shared cap numbers give, and no other image', () => {
+		const view = new EditorView({ state: EditorState.create({ doc: 'body', extensions: [docTheme] }), parent: document.body });
+		const css = mountedCss().replace(/\s+/g, ' ');
+		view.destroy();
+		expect(css).toMatch(new RegExp(`\\.cm-md-image-portrait img ?\\{[^}]*max-height: ?min\\(${PORTRAIT_CAP_SVH}svh, ${PORTRAIT_CAP_PX}px\\)`));
+		expect(css).not.toMatch(/\.cm-md-image img ?\{[^}]*max-height/);
+	});
+
 	it('turns transitions off inside the editor under reduced motion', () => {
 		// CodeMirror measures in the task it writes in; a transition on every
 		// property, however short, leaves the old geometry in the layout.
@@ -28,6 +37,17 @@ describe('document editor theme', () => {
 		view.destroy();
 		expect(css).toMatch(/@media \(max-width: 768px\) ?\{[^@]*\.cm-scroller, [^{]*\.cm-md-table table ?\{ ?font-size: var\(--text-input\)/);
 		expect(css).not.toMatch(/@media[^{]*\{ ?font-size/);
+	});
+
+	it('keeps room for the narrow floating offer but uses ordinary table padding on touch', () => {
+		const view = new EditorView({ state: EditorState.create({ doc: 'body', extensions: [docTheme] }), parent: document.body });
+		const css = mountedCss().replace(/\s+/g, ' ');
+		view.destroy();
+		const narrow = css.match(/@media \(max-width: 768px\) ?\{[^@]*?\.cm-md-table ?\{ ?padding-bottom: ([^;}]+)/);
+		const coarse = css.match(/@media \(pointer: coarse\) ?\{[^@]*?\.cm-md-table ?\{ ?padding-bottom: ([^;}]+)/);
+		expect(narrow?.[1]).toBe('calc(var(--touch-target) + 0.6em)');
+		expect(coarse?.[1]).toBe('0.6em');
+		expect(coarse!.index).toBeGreaterThan(narrow!.index!);
 	});
 
 	it('paints the selection from the accent selection role, never a share chosen here, and keeps the matched-text wash faint', () => {

@@ -123,9 +123,9 @@ def test_drain_status_names_the_exact_active_turn_blocker(
     from infra.database import get_db
     from infra.input_admission import accept_thread_input
     from infra.thread_inputs import start_idle_turn
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    thread_id = mk_session("blocked-thread")
+    thread_id = mk_thread("blocked-thread")
     db = get_db()
     try:
         db.execute(
@@ -180,10 +180,10 @@ def test_drain_status_blocking_turns_scoped_to_requesting_user(
     from infra.database import get_db
     from infra.input_admission import accept_thread_input
     from infra.thread_inputs import start_idle_turn
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    own_thread = mk_session("own-thread")
-    other_thread = mk_session("other-thread")
+    own_thread = mk_thread("own-thread")
+    other_thread = mk_thread("other-thread")
     db = get_db()
     try:
         db.execute(
@@ -341,7 +341,7 @@ async def test_inherited_admission_expires_before_unrelated_work_finishes(
     monkeypatch,
 ) -> None:
     from infra import drain, state
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
     from infra.send_service import send_thread_input
     from infra.send_types import InboxQueuedInput
 
@@ -349,7 +349,7 @@ async def test_inherited_admission_expires_before_unrelated_work_finishes(
     monkeypatch.setattr(drain, "_turn_admissions", 0)
     state._drain = None
     release_child = asyncio.Event()
-    thread_id = mk_session("held-send-inherited")
+    thread_id = mk_thread("held-send-inherited")
 
     async def _attempt_send_after_owner_finishes() -> object:
         await release_child.wait()
@@ -395,12 +395,12 @@ async def test_shared_send_queues_during_restart_hold(
     from infra import drain, state
     from infra.send_service import send_thread_input
     from infra.send_types import InboxQueuedInput
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
     _seed_restart_hold(monkeypatch)
     monkeypatch.setattr(drain, "_turn_admissions", 0)
     _seed_drain_projection()
-    thread_id = mk_session("held-send-shared")
+    thread_id = mk_thread("held-send-shared")
     try:
         result = await send_thread_input(
             thread_id,

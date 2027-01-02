@@ -6,23 +6,28 @@ from dataclasses import asdict
 from typing import Any
 
 import plans.admission as admission
+import plans.ask_due as ask_due
 import plans.boundary_after as after
+import plans.boundary_delegation as boundary_delegation
 import plans.boundary_edges as boundary_edges
 import plans.boundary_fields as fields
 import plans.bulk_fields as bulk_fields
 import plans.bulk_nodes as bulk_nodes
+import plans.errors as errors
+import plans.handoff_brief as handoff_brief
 import plans.later_fields as later_fields
 import plans.lifecycle as lifecycle
 import plans.user_settle as user_settle
 import plans.user_step_settle as user_step_settle
 import plans.mutations as mutations
 import plans.pause_authority as pause_authority
+import plans.plan_cap as plan_cap
 import plans.rejection as rejection
 import plans.service as service
 import plans.triage_lines as triage_lines
 import plans.user_steering as user_steering
 import plans.watch_operations as watch_operations
-from prompts import plan_tools as text, plan_wakes as wakes
+from prompts import plan_tools as text
 
 #: The refusal for finishing active work with nothing to rest the verdict on.
 FINISHED_WORK_NEEDS_EVIDENCE = (
@@ -63,23 +68,24 @@ def _dispatch_admission(operation: str, params: dict[str, Any], actor, common: d
     ``activate`` and ``start`` are interchangeable here: admission picks the
     move the node's own state needs. A task assigned to the user is the user's
     to complete: an agent's activate or start leaves it untouched and reports
-    ``USER_ASSIGNED_CONFLICT``. When another task holds the slot the reply
-    carries a notice saying the task did not start and how to start it.
+    ``USER_ASSIGNED_CONFLICT``. The plan owner's start that passes ready
+    work ranked above it is refused (``triage_lines.out_of_order``). When
+    another task holds the slot the reply carries a notice saying the task did
+    not start and how to start it.
     """
 
     node = service._node_row(common["db"], params["node_id"])
     if actor.kind == "thread" and node["assignee"] == "user":
         conflict = dict(USER_ASSIGNED_CONFLICT)
         return admission.result(node["id"], db=common["db"], conflict=conflict)
-    jump = triage_lines.jump_for_start(
+    out_of_order = triage_lines.out_of_order(
         common["db"], node, actor_id=actor.thread_id if actor.kind == "thread" else None,
     )
-    reply = admission.make_current(
-        params["node_id"], **fields.expected(params), **common,
-        payload=None if jump is None else jump.payload,
-    )
-    if jump is not None and reply["admission"].get("selection") is not None:
-        reply["jumped"] = jump.line
+    if out_of_order is not None:
+        raise service.PlanError(out_of_order)
+    was_selected = admission.attempts.open_attempt(common["db"], node["id"]) is not None
+    reply = admission.make_current(params["node_id"], **fields.expected(params), **common)
+    reply.update(handoff_brief.started_hint(common["db"], node, reply, was_selected=was_selected))
     conflict = reply["admission"].get("conflict") or {}
     holder = conflict.get("selected_node_id")
     if holder and holder != node["id"]:
@@ -103,12 +109,17 @@ _SETTLEMENT_OPERATIONS = frozenset(
 
 
 def _reorder(params: dict[str, Any], common: dict) -> dict:
-    """Move one node; its siblings keep their revisions (service.touch_node)."""
+    """Move one node; its siblings keep their revisions; a foreign move tells the owner."""
+    from plans import plan_top
     from plans.boundary import node_projection
 
+    before = plan_top.last_move_id(common["db"], params["node_id"])
     moved = mutations.reorder_node(
         params["node_id"], fields.integer(params, "order_key"),
         **fields.expected(params), **common,
+    )
+    plan_top.tell_owner_moved(
+        common["db"], params["node_id"], actor_id=common["actor_id"], before=before,
     )
     return {"node": node_projection(moved)}
 
@@ -132,11 +143,14 @@ def _dispatch_structure(plan_id, operation, params, common, db, workflow, actor)
                 node.id, fields.text(params, "depends_on_node_id"),
                 causing_executor=acting, **common,
             )
-        line = (
-            triage_lines.add_line(db, service._plan_row(db, plan_id), node.id, actor_id=acting)
-            if operation == "add" else None
+        from plans import plan_top
+
+        placing = plan_top.placing_reply(
+            db, service._plan_row(db, plan_id), node.id, actor=actor, inserted=operation == "insert",
+            moved=plan_cap.spill(db, plan_id, actor_id=common["actor_id"]),
         )
-        return workflow_fields.added(db, node, line, workflow_steps, causing_executor=acting)
+        plan_top.tell_owner_added(db, node.id, actor_id=common["actor_id"])
+        return workflow_fields.added(db, node, placing, workflow_steps, causing_executor=acting)
     if operation == "edit":
         changed = fields.edit_fields(params)
         if "later" not in changed:
@@ -160,24 +174,6 @@ def _dispatch_structure(plan_id, operation, params, common, db, workflow, actor)
         affected_nodes=params.get("affected_nodes"), intent=params.get("intent"),
         **fields.expected(params), **common,
     )
-
-
-def _replace_worker(node_id: str, params: dict, common: dict) -> dict:
-    """Replace a step's worker; name the old worker's own workers left running."""
-
-    result = mutations.replace_spawned_thread(
-        node_id, fields.text(params, "spawned_thread_id"),
-        **fields.expected(params), **common,
-    )
-    reply: dict = {"node": asdict(result.node)}
-    if result.replaced is not None:
-        reply["replaced_worker"] = result.replaced
-        notice = wakes.REPLACE_OLD_WORKER.format(thread=result.replaced)
-        if result.stranded:
-            reply["stranded_workers"] = result.stranded
-            notice += wakes.REPLACE_STRANDED.format(threads=", ".join(result.stranded))
-        reply["notice"] = notice
-    return reply
 
 
 def _mark_done(params: dict[str, Any], actor, common: dict, db) -> dict:
@@ -229,16 +225,17 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
     acting = actor.thread_id if actor.kind == "thread" else None
     from plans import workflow_fields
     workflow_fields.refuse_unready_close(db, node_id, operation, by_agent=actor.kind == "thread")
+    if acting:
+        from plans import feedback_join
+        feedback_join.refuse_unanswered_finish(db, node_id, operation)
+    from plans import review_settle
+    review_settle.check_verdict(db, node_id, acting, params.get("verdict"), operation=operation)
     if operation == "mark_done":
         return _mark_done(params, actor, common, db)
     if operation == "request_review":
         mutations.request_review(
-            node_id,
-            evidence=fields.text(params, "evidence"),
-            artifact_ids=params.get("artifact_ids"),
-            owner_thread_id=acting,
-            **fields.expected(params),
-            **common,
+            node_id, evidence=fields.text(params, "evidence"), artifact_ids=params.get("artifact_ids"),
+            owner_thread_id=acting, verdict=params.get("verdict"), **fields.expected(params), **common,
         )
         return after.after_close(
             node_id, "review_requested", params, common, executor=acting,
@@ -250,22 +247,17 @@ def _dispatch_settlement(operation: str, params: dict[str, Any], actor, common, 
         mutations.fail_node(node_id, **fields.expected(params), **common)
         return after.after_close(node_id, "failed", params, common, executor=acting)
     if operation == "close_node":
-        from plans import closure
+        from plans import run_end
         workflow_fields.refuse_required_skip(db, node_id)
-        closure.close_node(
-            node_id, reason=fields.text(params, "reason"),
-            **fields.expected(params), **common,
-        )
+        reason = fields.text(params, "reason")
+        _closed, below = run_end.close_run(node_id, reason, common, **fields.expected(params))
         return after.after_close(
-            node_id, service.CLOSED, params, common, executor=acting,
+            node_id, service.CLOSED, params, common, executor=acting, closed_below=below,
         )
-    if operation == "attach_spawned_thread":
-        return mutations.attach_spawned_thread(
-            node_id, fields.text(params, "spawned_thread_id"),
-            **fields.expected(params), **common,
-        )
-    if operation == "replace_spawned_thread":
-        return _replace_worker(node_id, params, common)
+    if operation in boundary_delegation.WORKER_OPERATIONS:
+        # Attaching hands a review over and replacing stands a new reviewer in, so
+        # both are where a script-settled step names the version to check.
+        return boundary_delegation.dispatch(operation, node_id, params, common, db)
 
     fields.require_passed_verification(params)
     from plans import archival, review_usage
@@ -342,7 +334,23 @@ def dispatch(
     pause or resume of a task takes the same path an agent's does;
     ``user_steering`` only fills and checks it first, moves the worker's plan
     instead for a delegated task, and tells the owner after.
+
+    A raise that puts an ask on the person also stores its asker's ``due`` and ends its
+    result with where the ask now sits (``plans.ask_due``), in the same write.
     """
+    asked = ask_due.take(db, operation, params, actor)
+    if asked is not None and asked.only:  # a date-only edit writes no node, but a stale revision still refuses
+        if params.get("expected_revision") is not None:
+            node = db.execute("SELECT id, revision FROM plan_nodes WHERE id=?", (params["node_id"],)).fetchone()
+            if node is not None:
+                errors.require_node_revision(node, params["expected_revision"])
+        result: Any = admission.result(params["node_id"], db=db)
+    else:
+        result = _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps)
+    return ask_due.placed(db, plan_id, operation, params, result, asked, reader=actor.thread_id)
+
+
+def _dispatch(plan_id, operation, params, actor, provenance, db, workflow_version, workflow_steps):
     common = {"actor_id": actor.audit_id, "provenance": provenance, "db": db}
     workflow = (workflow_version, workflow_steps)
     if actor.kind != "user" or operation not in user_steering.STEERING_OPERATIONS:

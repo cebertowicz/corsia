@@ -3,12 +3,13 @@
 	import { tick } from 'svelte';
 	import { loadProjects, projects } from '$lib/stores/projects';
 	import { Button, Modal } from '$lib/components/ui';
-	import { ALL_PROJECTS_REACH, ConnectAppError, connectedAppStateLine, createConnectedApp, needsTokenBody, type ConnectedApp } from '$lib/api/connectedApps';
+	import { ALL_PROJECTS_REACH, ConnectAppError, connectedAppStateLine, createConnectedApp, needsTokenBody, removeConnectedApp, type ConnectedApp } from '$lib/api/connectedApps';
 	import { SIGN_IN_LEDE } from '$lib/appSignIn';
 	import { requestCorsiaMessage } from '$lib/corsiaRequest';
 	import { requestAppKey } from '$lib/stores/settingsNavigation';
 
-	let { onClose, onConnected, onSignIn }: { onClose: () => void; onConnected: (app: ConnectedApp) => void; onSignIn: (app: ConnectedApp) => void } = $props();
+	/** The list behind this dialog follows each app a try saves (`onSaved`, failed ones too) and each one a retry removes (`onRemoved`). */
+	let { onClose, onSaved, onRemoved, onSignIn }: { onClose: () => void; onSaved: (app: ConnectedApp) => void; onRemoved: (id: string) => void; onSignIn: (app: ConnectedApp) => void } = $props();
 	type AppKind = 'local' | 'web' | 'google' | 'mailhost';
 	type Step = 'what' | 'setup' | 'where' | 'result';
 	let step = $state<Step>('what');
@@ -24,6 +25,8 @@
 	let recovery = $state('');
 	let setupInput = $state<HTMLInputElement | undefined>(undefined);
 	let result = $state<ConnectedApp | null>(null);
+	/** The app a failed try left saved. Its name stays taken, so the next try removes it first. */
+	let failedTry: string | null = null;
 
 	void loadProjects();
 
@@ -42,13 +45,13 @@
 	function connectFailure(failureClass: string): { line: string; recovery: string } {
 		const app = name.trim() || 'This app';
 		switch (failureClass) {
-			case 'cannot_start': return { line: "Couldn't connect: app didn't start", recovery: "The app didn't start on this computer. Go back and compare What it runs with the app's setup instructions, then try again. If it still won't start, it may need something that isn't installed on your computer; its setup instructions say what." };
-			case 'runtime_download_failed': return { line: "Couldn't connect: download failed", recovery: "CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download." };
+			case 'cannot_start': return { line: "Couldn’t connect: app didn't start", recovery: "The app didn't start on this computer. Go back and compare What it runs with the app's setup instructions, then try again. If it still won't start, it may need something that isn't installed on your computer; its setup instructions say what." };
+			case 'runtime_download_failed': return { line: "Couldn’t connect: download failed", recovery: "CORSIA couldn't download what this app needs to run on this computer. Check that you're connected to the internet, then try again. If it keeps happening, your network may be blocking the download." };
 			case 'timed_out': return kind === 'local'
-				? { line: "Couldn't connect: no response", recovery: "The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what." }
-				: { line: "Couldn't connect: no response", recovery: `${app} didn't respond within 10 seconds. Try again; if it keeps happening, ${app} may be down.` };
-			case 'protocol_error': return { line: "Couldn't connect: not compatible", recovery: `${app} answered, but not in a way CORSIA understands. It may not be made for AI agents, or it may need an update. Check with its maker for an update.` };
-			case 'name_collision': return { line: "Couldn't connect: clashes with another app", recovery: `CORSIA can't tell this app apart from another connected app. Go back and choose a different name, then try again.` };
+				? { line: "Couldn’t connect: no response", recovery: "The app didn't respond within 10 seconds. Go back and compare What it runs with the app's setup instructions, then try again. It may also need something that isn't installed on your computer; its setup instructions say what." }
+				: { line: "Couldn’t connect: no response", recovery: `${app} didn't respond within 10 seconds. Try again; if it keeps happening, ${app} may be down.` };
+			case 'protocol_error': return { line: "Couldn’t connect: not compatible", recovery: `${app} answered, but not in a way CORSIA understands. It may not be made for AI agents, or it may need an update. Check with its maker for an update.` };
+			case 'name_collision': return { line: "Couldn’t connect: clashes with another app", recovery: `CORSIA can't tell this app apart from another connected app. Go back and choose a different name, then try again.` };
 			default: return { line: 'Couldn’t connect. Press Retry.', recovery: '' };
 		}
 	}
@@ -125,19 +128,25 @@
 		submitting = true;
 		error = '';
 		try {
+			if (failedTry) {
+				await removeConnectedApp(failedTry);
+				onRemoved(failedTry);
+				failedTry = null;
+			}
 			const created = await createConnectedApp({
 				name: name.trim(),
 				config: kind === 'local' ? { command: command.trim() } : { url: address.trim() },
 				reach,
 			});
+			onSaved(created);
 			if (created.state === 'failed') {
+				failedTry = created.id;
 				const failure = connectFailure(created.failure_class ?? '');
 				error = failure.line;
 				recovery = failure.recovery;
 				return;
 			}
 			result = created;
-			onConnected(created);
 			step = 'result';
 		} catch (cause) {
 			const failure = cause instanceof ConnectAppError ? connectFailure(cause.failureClass) : { line: 'Couldn’t connect. Press Retry.', recovery: '' };
@@ -181,7 +190,7 @@
 			</section>
 		{:else if step === 'where'}
 			<section aria-labelledby="connect-app-where">
-				<h2 class="step-heading" id="connect-app-where">Where it works</h2>
+				<h2 class="step-heading" id="connect-app-where">Access</h2>
 				<div class="choices">
 					<label class="choice"><input type="radio" name="reach" checked={mode === 'all'} onchange={useAllProjects} /><span><strong>All projects</strong><small>Includes new projects and Outside projects</small></span></label>
 					<label class="choice"><input type="radio" name="reach" checked={mode === 'selected'} onchange={useIndividualProjects} /><span><strong>Select individually</strong></span></label>
@@ -239,7 +248,7 @@
 	.field input:focus { outline: none; border-color: var(--accent); }
 	.checklist { display: grid; gap: var(--space-2); padding-left: var(--space-6); color: var(--text-secondary); }
 	.checklist label { display: flex; align-items: flex-start; gap: var(--space-2); }
-	.error { margin: 0; color: var(--red); font-size: var(--text-footnote); }
+	.error { margin: 0; color: var(--red-text); font-size: var(--text-footnote); }
 	.recovery { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); }
 	.actions { display: flex; gap: var(--space-2); margin-left: auto; }
 </style>

@@ -12,7 +12,7 @@ import MessageList from './MessageList.svelte';
  * believes the user has scrolled away from the live edge.
  */
 
-const THREAD_ID = 'scroll-intent-session';
+const THREAD_ID = 'scroll-intent-thread';
 const VIEWPORT = 500;
 const CONTENT = 5000;
 
@@ -190,6 +190,55 @@ describe('the first-run opening live edge', () => {
 
 		expect(el.scrollTop).toBe(CONTENT);
 	});
+
+	/**
+	 * A fresh install's first chat: the opening types out, the transcript lands on
+	 * its first line and holds there until the reveal ends. The person's first send
+	 * must then bring their message and the reply into view; before this was fixed
+	 * the landing never released, so every send's pin was swallowed and no
+	 * scroll-to-bottom control showed until the person scrolled by hand.
+	 */
+	it('releases the opening landing when the reveal ends, so the first send follows', async () => {
+		const realScrollIntoView = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = function () { (this.closest('.messages') as HTMLElement).scrollTop = 0; };
+		try {
+			const opening = { id: 'opening', thread_id: THREAD_ID, role: 'assistant', content: 'Hi. A long opening.', seq: 1,
+				created_at: '2026-08-01T00:00:00Z', metadata: { first_run_opening: true } };
+			messages.set([{ ...opening, typewriterPos: 3 }] as never);
+			const list = renderList();
+			const el = scroller();
+			// While it types, the opening alone fits the viewport.
+			let height = VIEWPORT;
+			Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => height });
+			await tick();
+			runFrames();
+			runFrames();
+			expect(el.scrollTop).toBe(0);
+			expect(followingLiveEdge()).toBe(true);
+
+			// The reveal ends and the rows it held back show below the fold.
+			messages.set([
+				opening,
+				{ id: 'reply', thread_id: THREAD_ID, role: 'assistant', content: 'Ready.', seq: 2, created_at: '2026-08-01T00:00:30Z' },
+			] as never);
+			height = CONTENT;
+			flushSync();
+			runFrames();
+			// No scroll event fires, yet the control to the latest shows.
+			expect(followingLiveEdge()).toBe(false);
+
+			// The composer's send asks for the live edge.
+			list.scrollToBottom();
+			await tick();
+			flushSync();
+			runFrames();
+
+			expect(el.scrollTop).toBe(CONTENT);
+			expect(followingLiveEdge()).toBe(true);
+		} finally {
+			Element.prototype.scrollIntoView = realScrollIntoView;
+		}
+	});
 });
 
 describe('the shared bottom action', () => {
@@ -262,25 +311,21 @@ describe('the composer growing is not a user scroll', () => {
 		};
 	}
 
-	function installAttentionRail(height: number): HTMLElement {
-		const rail = document.createElement('div');
-		rail.className = 'chat-attention-stack';
-		Object.defineProperty(rail, 'getBoundingClientRect', {
-			configurable: true, value: () => ({ height }) as DOMRect,
-		});
-		host.appendChild(rail);
-		return rail;
+	/** The room the action rail publishes on the panel; mutation observers report it a microtask later. */
+	async function railPublishes(height: number): Promise<void> {
+		host.style.setProperty('--chat-attention-occupied-height', `${height}px`);
+		await Promise.resolve();
+		runFrames();
 	}
 
 	let realRO: typeof ResizeObserver;
 	let floater: HTMLElement;
-	let attentionRail: HTMLElement;
 
 	beforeEach(() => { realRO = globalThis.ResizeObserver; });
 	afterEach(() => {
 		globalThis.ResizeObserver = realRO;
 		floater?.remove();
-		attentionRail?.remove();
+		host?.style.removeProperty('--chat-attention-occupied-height');
 	});
 
 	it('re-pins the live edge when the queued-chip region appears', async () => {
@@ -333,17 +378,34 @@ describe('the composer growing is not a user scroll', () => {
 		expect(writes).toEqual([]);
 	});
 
-	it('re-pins only a live transcript when the measured action rail grows', () => {
-		attentionRail = installAttentionRail(44);
-		const { fire } = mountWithFloater();
+	it('re-pins a live transcript when the action rail publishes more room', async () => {
+		await railPublishes(44);
+		mountWithFloater();
 		const writes = recordScrollWrites(scroller());
 
-		Object.defineProperty(attentionRail, 'getBoundingClientRect', {
-			configurable: true, value: () => ({ height: 96 }) as DOMRect,
-		});
-		fire();
-		runFrames();
+		await railPublishes(96);
 
 		expect(writes.at(-1)).toBe(CONTENT);
+	});
+
+	it('leaves a reader who scrolled up in place when the action rail publishes more room', async () => {
+		await railPublishes(44);
+		mountWithFloater();
+		userScrollsTo(scroller(), 0);
+		const writes = recordScrollWrites(scroller());
+
+		await railPublishes(96);
+
+		expect(writes).toEqual([]);
+	});
+
+	it('takes the rail\'s first number as where it starts, and the same number again as no change', async () => {
+		mountWithFloater();
+		const writes = recordScrollWrites(scroller());
+
+		await railPublishes(44);
+		await railPublishes(44);
+
+		expect(writes).toEqual([]);
 	});
 });

@@ -16,7 +16,7 @@ beforeEach(() => {
 	token.set('test-token');
 	vi.stubGlobal('fetch', vi.fn(async () => ({
 		ok: true,
-		json: async () => ({ definitions: [], instances: [], providers: [], models: [] }),
+		json: async () => ({ definitions: [], instances: [], providers: [], models: [], keys: [] }),
 	})));
 	host = document.createElement('div');
 	document.body.appendChild(host);
@@ -47,6 +47,15 @@ describe('SettingsView navigation', () => {
 			flushSync();
 			expect(host.querySelector('.settings-content')?.children.length, id).toBeGreaterThan(0);
 		}
+	});
+
+	it('shows Credentials for the existing keys section', () => {
+		requestSettingsSection('keys');
+		component = mount(SettingsView, { target: host, props: { systemStatus: {} } });
+		flushSync();
+
+		expect(host.querySelector('.desktop-nav [data-settings-section="keys"]')?.textContent).toBe('Credentials');
+		expect(host.querySelector('.section-host > h2.page-title')?.textContent).toBe('Credentials');
 	});
 
 	it('draws the Connected apps title as the page title, as Skills does', () => {

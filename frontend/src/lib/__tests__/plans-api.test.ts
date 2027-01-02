@@ -1,27 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { token as sessionToken } from '$lib/stores/sessionToken';
 import {
-	readActivityWorkspace,
-	readActivityProject,
 	readOperatorWorkspace,
 	readOperatorProject,
 	readOperatorThread,
 	readOperatorChild,
 	mutatePlanLifecycle,
 } from '$lib/api/plans';
-import type { ActivityIndexEnvelope, OperatorEnvelope } from '$lib/api/plans';
+import type { OperatorEnvelope } from '$lib/api/plans';
 
 const TOKEN = '[REDACTED]';
-
-const ACTIVITY_ENVELOPE: ActivityIndexEnvelope = {
-	contract_version: 1,
-	representation: 'activity_scope_index',
-	as_of: '2026-08-01T00:00:00+00:00',
-	target: { kind: 'workspace_scope', id: 'workspace', label: 'Workspace' },
-	revision_token: 'activity-r1',
-	plans: [],
-	attention: { awaiting_count: 0 },
-};
 
 const ENVELOPE: OperatorEnvelope = {
 	contract_version: 2,
@@ -84,27 +72,19 @@ describe('plan lifecycle mutations', () => {
 			message: 'The server had a problem handling this request.',
 		});
 	});
-});
 
-describe('compact Activity reads', () => {
-	it('uses dedicated workspace/project routes and its own decoder', async () => {
-		mockFetch(200, ACTIVITY_ENVELOPE, { ETag: '"activity-1"' });
-		expect(await readActivityWorkspace()).toEqual({
-			status: 'fresh', payload: ACTIVITY_ENVELOPE, etag: '"activity-1"',
+	it('carries the reference a server failure was logged under, and still not its detail', async () => {
+		mockFetch(500, { detail: 'Something went wrong in CORSIA. Try again.', reference: 'K7Q2MX' });
+		expect(await mutatePlanLifecycle('p', 'resume', 2, 'resume:p:2')).toEqual({
+			status: 'error',
+			message: 'The server had a problem handling this request.',
+			reference: 'K7Q2MX',
 		});
-		expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/plans/activity/scopes/workspace');
-
-		mockFetch(200, ACTIVITY_ENVELOPE, { ETag: '"activity-2"' });
-		await readActivityProject('project/weird id', '"activity-1"');
-		const [url, opts] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
-		expect(url).toBe('/api/plans/activity/scopes/projects/project%2Fweird%20id');
-		expect((opts.headers as Record<string, string>)['If-None-Match']).toBe('"activity-1"');
-	});
-
-	it('rejects the full operator representation on the compact route', async () => {
-		mockFetch(200, ENVELOPE, { ETag: '"operator"' });
-		expect(await readActivityWorkspace()).toEqual({
-			status: 'error', message: 'The server sent an unreadable reply.',
+		// A refusal is not a failure of the server's own: nothing was logged under a reference, and none is passed on.
+		mockFetch(422, { detail: 'refused', reference: 'K7Q2MX' });
+		expect(await mutatePlanLifecycle('p', 'resume', 2, 'resume:p:2')).toEqual({
+			status: 'error',
+			message: 'Unable to load this scope (HTTP 422).',
 		});
 	});
 });

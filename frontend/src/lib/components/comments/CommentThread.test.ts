@@ -5,6 +5,12 @@ import type { CommentThreadData } from './CommentThreadData';
 import CommentComposer from './CommentComposer.svelte';
 import { agentColor } from '$lib/docPresence';
 import { formatDateTime } from '$lib/time';
+import { keptCommentDrafts } from '$lib/stores/keptCommentDrafts.svelte';
+import { user } from '$lib/stores/auth';
+import { createMentionSelection } from './mentionSelection';
+import { toasts } from '$lib/stores/toast';
+import { get } from 'svelte/store';
+import { POST_FAILED } from '$lib/docViewerOperations';
 
 const hexToRgb = (hex: string) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
 let host: HTMLElement;
@@ -18,6 +24,8 @@ function render(comment: CommentThreadData, readOnly = false, extra: Record<stri
 	component = mount(CommentThread, { target: host, props: { comment, readOnly, onReply, onResolve, onAgree, ...extra } });
 	flushSync(); return { onReply, onResolve, onAgree };
 }
+/** The reply Send: the shared Button primitive, found by its name. */
+const SEND = 'button[aria-label="Send reply"]';
 const reply = { author: 'agent-1', authorKind: 'agent' as const, text: 'Could we keep the old wording?', at: 'later' };
 function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
 	input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); flushSync();
@@ -42,18 +50,41 @@ describe('CommentThread', () => {
 		const { onReply } = render(thread());
 		const input = host.querySelector<HTMLInputElement>('.ct-input')!;
 		type(input, '  looks right  ');
-		button('.ct-send').click();
+		button(SEND).click();
 		await vi.waitFor(() => expect(input.value).toBe(''));
 		expect(onReply).toHaveBeenCalledWith('c1', 'looks right', [], []);
+	});
+
+	it('counts its reply field as the box that says why a reply failed while it is mounted, under the reply\'s key', () => {
+		render(thread(), false, { replyKey: 'reply-key' });
+		host.querySelector<HTMLElement>('[data-reply-composer]')!.getBoundingClientRect = () => new DOMRect(20, 100, 300, 80);
+		expect(keptCommentDrafts.onScreen('reply-key')).toBe(true);
+		unmount(component!); component = null;
+		expect(keptCommentDrafts.onScreen('reply-key')).toBe(false);
+	});
+
+	describe('the line under the reply field', () => {
+		it('names the agents the reply wakes, and says so when there are none', () => {
+			render(thread({ replyGoesTo: [{ id: 'a1', name: 'Docs lane' }, { id: 'a2', name: 'Release lane' }] }));
+			expect(host.querySelector('.rl')?.textContent).toContain('Goes to');
+			expect(Array.from(host.querySelectorAll('.rl-name'), (name) => name.textContent)).toEqual(['Docs lane', 'Release lane']);
+			unmount(component!); host.remove();
+			render(thread({ replyGoesTo: [] }));
+			expect(host.querySelector('.rl')?.textContent).toContain('No agent gets this reply.');
+		});
+		it('is absent where the caller does not know who gets a reply', () => {
+			render(thread());
+			expect(host.querySelector('.rl')).toBeNull();
+		});
 	});
 
 	it('keeps focus in the reply field when a clicked Send goes away after posting', async () => {
 		render(thread());
 		const input = host.querySelector<HTMLTextAreaElement>('.ct-input')!;
 		type(input, 'looks right');
-		button('.ct-send').focus();
-		button('.ct-send').click();
-		await vi.waitFor(() => expect(host.querySelector('.ct-send')).toBeNull());
+		button(SEND).focus();
+		button(SEND).click();
+		await vi.waitFor(() => expect(host.querySelector(SEND)).toBeNull());
 		expect(document.activeElement).toBe(input);
 	});
 
@@ -99,12 +130,32 @@ describe('CommentThread', () => {
 		render(thread(), false, { onReply, chatSurface: true });
 		const input = host.querySelector<HTMLInputElement>('.ct-input')!;
 		type(input, 'first');
-		button('.ct-send').click();
+		button(SEND).click();
 		await vi.waitFor(() => expect(onReply).toHaveBeenCalledWith('c1', 'first', [], []));
 		type(input, 'second thought');
 		finish();
-		await vi.waitFor(() => expect(button('.ct-send').getAttribute('aria-busy')).toBe('false'));
+		await vi.waitFor(() => expect(button(SEND).getAttribute('aria-busy')).toBeNull());
 		expect(input.value).toBe('second thought');
+	});
+
+	it('draws reply Send with the shared small primary button, and shows a busy Send while the reply goes', async () => {
+		let finish!: () => void;
+		const onReply = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+		render(thread(), false, { onReply, chatSurface: true });
+		const input = host.querySelector<HTMLInputElement>('.ct-input')!;
+		type(input, 'hello');
+		const send = button(SEND);
+		expect([...send.classList]).toEqual(expect.arrayContaining(['btn', 'primary', 'sm']));
+		expect(send.querySelector('svg')).not.toBeNull();
+		send.click();
+		await vi.waitFor(() => expect(button(SEND).getAttribute('aria-busy')).toBe('true'));
+		expect(button(SEND).disabled).toBe(true);
+		expect(button(SEND).querySelector('.spinner')).not.toBeNull();
+		expect(button(SEND).querySelector('svg')).toBeNull();
+		type(input, 'and more');
+		finish();
+		await vi.waitFor(() => expect(button(SEND).getAttribute('aria-busy')).toBeNull());
+		expect(button(SEND).querySelector('svg')).not.toBeNull();
 	});
 
 	it('restores a reply selection across remounts and saves a click-placed caret', async () => {
@@ -130,7 +181,7 @@ describe('CommentThread', () => {
 		type(input, 'ship it');
 		input.setSelectionRange(1, 4);
 		input.dispatchEvent(new Event('select', { bubbles: true }));
-		button('.ct-send').click();
+		button(SEND).click();
 		await vi.waitFor(() => expect(onReply).toHaveBeenCalledWith('c1', 'ship it', [], []));
 		await vi.waitFor(() => expect(onReplySelection).toHaveBeenLastCalledWith(null));
 	});
@@ -239,6 +290,32 @@ describe('CommentThread', () => {
 		expect(host.textContent).not.toContain('reply 4');
 		(host.querySelector('.ct') as HTMLElement).click(); flushSync();
 		await vi.waitFor(() => expect(onViewed).toHaveBeenCalledWith('c1', 'r6'), { timeout: 3000 });
+	});
+
+	it('pressing Show earlier replies in a capped sheet holds the sheet at the height it has', () => {
+		const replies = Array.from({ length: 6 }, (_, index) => ({ ...reply, id: `r${index}`, text: `reply ${index}`, createdAt: `2026-10-16T18:0${index}:00Z` }));
+		render(thread({ replies }));
+		const panel = document.createElement('div');
+		panel.className = 'drawer-panel';
+		panel.style.setProperty('--drawer-text-cap', '700px');
+		panel.getBoundingClientRect = () => ({ height: 443, width: 393, top: 409, bottom: 852, left: 0, right: 393, x: 0, y: 409, toJSON: () => ({}) });
+		host.before(panel); panel.append(host);
+		button('.ct-earlier').click(); flushSync();
+		expect(host.textContent).toContain('reply 0');
+		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe('443px');
+	});
+
+	it('the chat sheet does not hold its height when Show earlier replies is pressed', () => {
+		const replies = Array.from({ length: 6 }, (_, index) => ({ ...reply, id: `r${index}`, text: `reply ${index}`, createdAt: `2026-10-16T18:0${index}:00Z` }));
+		render(thread({ replies }), false, { chatSurface: true, opened: true });
+		const panel = document.createElement('div');
+		panel.className = 'drawer-panel';
+		panel.style.setProperty('--drawer-text-cap', '700px');
+		panel.getBoundingClientRect = () => ({ height: 443, width: 393, top: 409, bottom: 852, left: 0, right: 393, x: 0, y: 409, toJSON: () => ({}) });
+		host.before(panel); panel.append(host);
+		button('.ct-earlier').click(); flushSync();
+		expect(host.textContent).toContain('reply 0');
+		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe('700px');
 	});
 
 	it('expanding earlier replies does not focus the thread', () => {
@@ -514,7 +591,7 @@ describe('CommentThread', () => {
 		expect(host.querySelector('.ct-replies')?.textContent).toContain('Could we keep the old wording?');
 		const input = host.querySelector<HTMLInputElement>('.ct-input')!;
 		type(input, ' fine by me ');
-		button('.ct-send').click();
+		button(SEND).click();
 		await vi.waitFor(() => expect(input.value).toBe(''));
 		expect(onReply).toHaveBeenCalledWith('c1', 'fine by me', [], []);
 		expect(host.querySelector('.ct-act.ack')).toBeNull();
@@ -565,6 +642,53 @@ describe('CommentThread', () => {
 	it('shows the refusal it is given, as an alert', () => {
 		render(thread({ replacement: 'new text' }), false, { decisionError: 'The text changed on the server' });
 		expect(host.querySelector('[role="alert"]')?.textContent).toBe('The text changed on the server');
+	});
+
+	it.each([false, true])('shows a reply’s failure under its field in the card’s error style (resolved: %s)', (resolved) => {
+		render(thread({ resolved }), false, { replyError: 'Couldn’t post the comment. Your draft is kept. Try again.' });
+		if (resolved) (host.querySelector('.ct-res-head') as HTMLElement).click();
+		flushSync();
+		const line = host.querySelector('[role="alert"]');
+		expect(line?.previousElementSibling?.querySelector('textarea'), 'the line sits right under the reply field').not.toBeNull();
+		expect(line?.textContent).toBe('Couldn’t post the comment. Your draft is kept. Try again.');
+		expect(line?.classList.contains('ct-reply-error')).toBe(true);
+	});
+
+	it('says under the reply field, in its failure line, that this device does not keep the reply, until a change is kept', () => {
+		user.set({ id: 'person-1', name: 'person-1' });
+		try {
+			render(thread(), false, { replyKey: 'reply-key' });
+			expect(host.querySelector('[role="alert"]')).toBeNull();
+			const huge = 'x'.repeat(200_001);
+			keptCommentDrafts.keepReply('reply-key', huge, createMentionSelection(huge));
+			flushSync();
+			const line = host.querySelector('[role="alert"]');
+			expect(line?.textContent).toBe('Too long to keep on this device. Post it or copy it before you close CORSIA.');
+			expect(line?.classList.contains('ct-reply-error')).toBe(true);
+			keptCommentDrafts.keepReply('reply-key', 'short', createMentionSelection('short'));
+			flushSync();
+			expect(host.querySelector('[role="alert"]')).toBeNull();
+		} finally {
+			for (const toast of get(toasts)) toasts.dismiss(toast.id);
+			keptCommentDrafts.reset(); user.set(null); localStorage.clear();
+		}
+	});
+
+	it('never says a reply is kept beside the line saying this device does not keep it', () => {
+		user.set({ id: 'person-1', name: 'person-1' });
+		try {
+			render(thread(), false, { replyKey: 'reply-key', replyError: POST_FAILED });
+			const huge = 'x'.repeat(200_001);
+			keptCommentDrafts.keepReply('reply-key', huge, createMentionSelection(huge));
+			flushSync();
+			expect(host.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t post the comment. Try again. Too long to keep on this device. Post it or copy it before you close CORSIA.');
+			keptCommentDrafts.keepReply('reply-key', 'short', createMentionSelection('short'));
+			flushSync();
+			expect(host.querySelector('[role="alert"]')?.textContent).toBe(POST_FAILED);
+		} finally {
+			for (const toast of get(toasts)) toasts.dismiss(toast.id);
+			keptCommentDrafts.reset(); user.set(null); localStorage.clear();
+		}
 	});
 
 	it('marks a rejected suggestion with a cross and an accepted one with a check', () => {
@@ -689,7 +813,7 @@ describe('a decided suggestion that has replies', () => {
 		const { onResolve, onReply } = render(accepted(), false, { showReply: true });
 		await vi.waitFor(() => expect(host.querySelector('.ct-input')).not.toBeNull());
 		type(host.querySelector<HTMLInputElement>('.ct-input')!, 'Thanks');
-		button('.ct-send').click();
+		button(SEND).click();
 		await vi.waitFor(() => expect(onReply).toHaveBeenCalledWith('c1', 'Thanks', [], []));
 		button('.ct-act.resolve').click();
 		expect(onResolve).toHaveBeenCalledWith('c1', true);

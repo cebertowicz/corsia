@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from core.lesson_files import raw_sha256, read_trial
+from core.lesson_files import raw_sha256
 from core.lesson_trials import lesson_block, offer_refusal
 from core.skill_registry_types import SkillRow
 from core.skill_scanning import omitted_row
@@ -53,8 +53,6 @@ HELD_PREFIX = "trial lesson not offered: "
 TRIAL_MARK = " (trial, unproven)"
 #: Follows a workflow skill's name, on its full line and its names-only entry.
 WORKFLOW_MARK = " (workflow)"
-#: Maximum description length for non-System index lines.
-NON_SYSTEM_DESCRIPTION_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -69,13 +67,10 @@ class LessonPartition:
 
 def index_line(row: SkillRow) -> str:
     """The one line a skill contributes to the delivered index."""
-    description = row.description
-    if row.scope != "system":
-        description = description[:NON_SYSTEM_DESCRIPTION_LIMIT]
     trial = lesson_block(row.metadata) is not None
     if not trial and skill_root(row.name, row.path) is not None:
-        return f"- {row.name}{WORKFLOW_MARK if is_workflow(row) else ''}: {description}"
-    return line_for(row.name, description, row.path, trial=trial, workflow=is_workflow(row))
+        return f"- {row.name}{WORKFLOW_MARK if is_workflow(row) else ''}: {row.description}"
+    return line_for(row.name, row.description, row.path, trial=trial, workflow=is_workflow(row))
 
 
 def is_workflow(row: SkillRow) -> bool:

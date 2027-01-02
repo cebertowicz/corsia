@@ -84,7 +84,7 @@ def _user_feedback_write(
                 author_id=feedback_batches.USER_AUTHOR_ID,
                 artifact_id=artifact_id,
             )
-            remaining = feedback_batches.open_counts_for_document(connection, artifact_id)
+            remaining = feedback_state.open_counts_for_document(connection, artifact_id)
         # sent_count is what this call delivered: 0 when another sender won first or the batch ended undelivered.
         # The counts are what remains.
         return {"woken": woken, "undelivered_batches": undelivered, **outcome, **remaining}

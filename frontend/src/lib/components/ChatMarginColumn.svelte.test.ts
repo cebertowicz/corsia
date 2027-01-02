@@ -7,7 +7,7 @@ import ChatMarginColumn from './ChatMarginColumn.svelte';
 import ChatCommentThreads from './ChatCommentThreads.svelte';
 import { chatCommentDrafts } from '$lib/chatCommentDrafts.svelte';
 
-vi.mock('$lib/stores/attentionDock.svelte', () => ({ reload: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('$lib/stores/attentionQueueState.svelte', () => ({ reload: vi.fn().mockResolvedValue(undefined) }));
 
 let host: HTMLElement;
 let scroller: HTMLElement;
@@ -99,7 +99,7 @@ it('lists only this thread\'s comments and rides the transcript it is given', ()
 	host.querySelectorAll<HTMLElement>('[data-margin-card]')[0].querySelector<HTMLTextAreaElement>('textarea')!.value = 'Please change it';
 	host.querySelectorAll<HTMLElement>('[data-margin-card]')[0].querySelector<HTMLTextAreaElement>('textarea')!.dispatchEvent(new Event('input', { bubbles: true }));
 	flushSync();
-	host.querySelectorAll<HTMLElement>('[data-margin-card]')[0].querySelector<HTMLElement>('[data-send-reply]')!.click();
+	host.querySelectorAll<HTMLElement>('[data-margin-card]')[0].querySelector<HTMLElement>('button[aria-label="Send reply"]')!.click();
 	flushSync();
 	expect(sent).toHaveLength(1);
 	expect(sent[0]).toMatchObject({ messageId: 'm1', quote: 'runs at 2 AM', note: 'Please change it', root_user_message_id: 's1', root_cid: 'c1' });
@@ -165,7 +165,7 @@ it('says why a card\'s reply is refused when its message has no place in history
 	card.querySelector<HTMLTextAreaElement>('textarea')!.value = 'Please change it';
 	card.querySelector<HTMLTextAreaElement>('textarea')!.dispatchEvent(new Event('input', { bubbles: true }));
 	flushSync();
-	card.querySelector<HTMLElement>('[data-send-reply]')!.click();
+	card.querySelector<HTMLElement>('button[aria-label="Send reply"]')!.click();
 	await tick();
 	flushSync();
 	expect(sent).toHaveLength(0);
@@ -197,4 +197,64 @@ it('keeps an unsent reply when the canvas narrows and the same thread opens in i
 	flushSync();
 	expect(popover.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('The one in the closet');
 	chatCommentDrafts.set('lost', '');
+});
+
+it('picks a card on a press on its body, and never on a press on a link in it or one that ends a text selection', () => {
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+	vi.spyOn(window, 'requestAnimationFrame').mockImplementation((step) => { step(0); return 1; });
+	transcript(); thread();
+	messages.update((rows) => rows.map((row) => ({ ...row, chat_comments: row.chat_comments?.map((item) => item.id === 'kept' ? { ...item, note: 'See [the guide](https://example.com/guide) first.' } : item) })) as never);
+	const picks: string[] = [];
+	component = mount(ChatMarginColumn, { target: host, props: { threadId: 'thread', scroller, selectedId: null, onSelect: (id: string) => picks.push(id), onSendReply: vi.fn() } });
+	flushSync();
+	const card = scroller.querySelector<HTMLElement>('[data-margin-card="kept"] .chat-margin-card')!;
+	const link = card.querySelector<HTMLAnchorElement>('a')!;
+	expect(link).not.toBeNull();
+	link.addEventListener('click', (event) => event.preventDefault());
+	link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+	link.click();
+	expect(picks).toEqual([]);
+	// A press that ends a text selection on the card picks nothing either.
+	const selection = window.getSelection()!;
+	const range = document.createRange();
+	range.selectNodeContents(card.querySelector('.ct')!);
+	selection.removeAllRanges(); selection.addRange(range);
+	card.querySelector<HTMLElement>('.ct')!.click();
+	expect(picks).toEqual([]);
+	selection.removeAllRanges();
+	card.querySelector<HTMLElement>('.ct')!.click();
+	expect(picks).toEqual(['kept']);
+});
+
+it('picks nothing for a drag that selects text on a card, though the press focused the card before the selection existed', () => {
+	vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+	vi.spyOn(window, 'requestAnimationFrame').mockImplementation((step) => { step(0); return 1; });
+	transcript(); thread();
+	const picks: string[] = [];
+	component = mount(ChatMarginColumn, { target: host, props: { threadId: 'thread', scroller, selectedId: null, onSelect: (id: string) => picks.push(id), onSendReply: vi.fn() } });
+	flushSync();
+	const card = scroller.querySelector<HTMLElement>('[data-margin-card="kept"] .chat-margin-card')!;
+	const focusable = card.querySelector<HTMLElement>('.chat-comment-thread')!;
+	const selection = window.getSelection()!;
+	selection.removeAllRanges();
+	// Down: the focusable thread takes focus while nothing is selected yet. The drag selects; the release ends it.
+	card.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+	focusable.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+	const range = document.createRange();
+	range.selectNodeContents(card.querySelector('.ct')!);
+	selection.addRange(range);
+	card.dispatchEvent(new Event('pointerup', { bubbles: true }));
+	card.querySelector<HTMLElement>('.ct')!.click();
+	expect(picks).toEqual([]);
+	selection.removeAllRanges();
+	focusable.blur();
+	// A plain press that selects nothing picks the card on its release.
+	card.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+	focusable.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+	expect(picks).toEqual([]);
+	card.dispatchEvent(new Event('pointerup', { bubbles: true }));
+	expect(picks).toEqual(['kept']);
+	// Focus from the keyboard picks at once.
+	focusable.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+	expect(picks).toEqual(['kept', 'kept']);
 });

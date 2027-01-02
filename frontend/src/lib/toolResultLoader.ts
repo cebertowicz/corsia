@@ -51,7 +51,7 @@ export async function loadDeferredToolResult(
 		updateToolCall(threadId, messageId, toolCallId, (call) => ({
 			...call,
 			result_state: 'failed' satisfies ToolResultState,
-			result_error: 'Could not load output.',
+			result_error: 'Couldn’t load output.',
 		}));
 	}
 }

@@ -48,6 +48,6 @@ With the disposable environment and Python from [Testing and review](testing.md)
 PYTHONPATH=backend .venv/bin/python -m pytest -q backend/tests/test_agent_tool_surface.py::test_external_harness_surface_is_direct_and_cataloged backend/tests/test_workspace_git_tools.py
 ```
 
-The second file tests the existing example; replace it with your tool's tests as well. These checks do not prove every tool-specific permission or integration path. This guide was checked against the existing examples and tests; adding a new tool end to end using it has not been verified.
+The second file tests the existing example; replace it with your tool's tests as well. These checks do not prove every tool-specific permission or integration path.
 
 Checked against the code at `7e567f087`.

@@ -6,6 +6,7 @@ from pathlib import Path
 from pytest import MonkeyPatch
 
 from tools import host_path_policy, shell_guard
+from tools import repo_sandbox_profile
 from tools.host_path_policy import ProtectedHostPathPolicy
 from infra.project_repo_policy import RepoPolicy
 
@@ -29,16 +30,19 @@ def render_baseline(monkeypatch: MonkeyPatch) -> dict[str, str]:
     monkeypatch.setattr(shell_guard, '_safehouse_executable', lambda: Path('/golden/bin/safehouse'))
     # Prevent platform-specific symlink resolution of system executables.
     monkeypatch.setattr(shell_guard, '_canonical_paths', lambda paths: list(dict.fromkeys(paths)))
-    monkeypatch.setattr(shell_guard, '_sandbox_path', lambda path: shell_guard.sandbox_literal(path))
-    monkeypatch.setattr(shell_guard, '_has_verified_worktree', lambda *_: False)
-    monkeypatch.setattr(shell_guard, '_verified_worktrees', lambda *_: [])
-    monkeypatch.setattr(shell_guard, 'list_unsupported_pinned_repos', lambda _: [])
+    monkeypatch.setattr(shell_guard, '_sandbox_path', lambda path: repo_sandbox_profile.sandbox_literal(path))
+    monkeypatch.setattr(repo_sandbox_profile, '_sandbox_path', lambda path: repo_sandbox_profile.sandbox_literal(path))
+    # The made-up folders count as there.
+    monkeypatch.setattr(repo_sandbox_profile, '_is_folder', lambda _: True)
+    monkeypatch.setattr(repo_sandbox_profile, '_has_verified_worktree', lambda *_: False)
+    monkeypatch.setattr(repo_sandbox_profile, '_verified_worktrees', lambda *_: [])
+    monkeypatch.setattr(repo_sandbox_profile, 'list_unsupported_pinned_repos', lambda _: [])
     monkeypatch.setattr(shell_guard, 'unix_socket_sandbox_rules', lambda _: '(deny network-bind (literal "/golden/socket"))')
     monkeypatch.setattr(shell_guard, 'agent_account_deny_rule', lambda *_: None)
     monkeypatch.setattr(
         shell_guard, 'current_protected_host_path_policy',
         # The caller's fence is pinned in test_project_fence_renders; the golden stays fence-free.
-        lambda thread_id=None, **kwargs: ProtectedHostPathPolicy(home, Path('/golden/state'), **kwargs),
+        lambda thread_id=None, shell_instruction_denies=False, **kwargs: ProtectedHostPathPolicy(home, Path('/golden/state'), **kwargs),
     )
     policy = RepoPolicy('project', 'repo', repo, 'main', True)
     path_policy = ProtectedHostPathPolicy(

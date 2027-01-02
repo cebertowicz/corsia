@@ -43,6 +43,77 @@ def _media_projection(*items: tuple[str, str, bytes]) -> ValidatedMediaProjectio
     return ValidatedMediaProjection(images, tuple(image.sha256 for image in images))
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returncode", [0, -9, 1])
+async def test_feed_dead_process_without_reader_error_keeps_existing_error(returncode):
+    from types import SimpleNamespace
+    from subagents.cc_stream import CCStreamSession
+
+    session = CCStreamSession(binary="claude", session_id="dead")
+    session._proc = SimpleNamespace(stdin=object(), returncode=returncode)
+    with pytest.raises(RuntimeError, match=rf"feed to dead CC process \(returncode={returncode}\)"):
+        await session.feed("hello")
+
+
+@pytest.mark.asyncio
+async def test_dead_session_retains_reader_error_across_feeds_but_new_session_does_not():
+    from types import SimpleNamespace
+    from subagents.cc_stream import CCStreamSession
+
+    session = CCStreamSession(binary="claude", session_id="dead")
+    session._proc = SimpleNamespace(stdin=object(), returncode=-9)
+    session._reader_error = RuntimeError("bridge refused")
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="bridge refused"):
+            await session.feed("hello")
+    fresh = CCStreamSession(binary="claude", session_id="fresh")
+    fresh._proc = SimpleNamespace(stdin=object(), returncode=-9)
+    with pytest.raises(RuntimeError, match="feed to dead CC process"):
+        await fresh.feed("hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("closing", "told_to_stop", "expected"),
+    [
+        (True, True, "cancelled"),     # this process ended it, and nothing was written
+        (True, False, "exited"),       # closing for no shutdown's reason
+        (False, True, "exited"),       # dead, and not ended by this process
+    ],
+    ids=["shutdown", "closed-other-way", "dead-not-closing"],
+)
+async def test_a_dead_session_is_refused_as_a_cancellation_only_at_a_shutdown(
+    monkeypatch, closing, told_to_stop, expected,
+):
+    """The dead-process refusal a shutdown meets (#5359).
+
+    ``require_frame_write`` refuses a closing session before a feed reaches here, so this is the
+    process's own exit meeting a feed already past it. At a shutdown nothing was written and no
+    exit is coming to wait for, so the input is a cancellation; any other way it is the dead
+    process's failure, unchanged.
+    """
+    from types import SimpleNamespace
+
+    import infra.app_loop as app_loop
+    from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite
+    from subagents.cc_stream import CCStreamSession
+    from subagents.cc_stream_control import require_running
+
+    monkeypatch.setattr(app_loop, "_ENDING", None)
+    if told_to_stop:
+        monkeypatch.setattr(app_loop, "_LOOP", asyncio.get_running_loop())
+        app_loop.begin_shutdown()
+        assert app_loop.shutting_down()
+
+    session = CCStreamSession(binary="claude", session_id="dead")
+    session._proc = SimpleNamespace(stdin=object(), returncode=-9)
+    session._closing = closing
+    with pytest.raises(
+        asyncio.CancelledError if expected == "cancelled" else CCProcessExitedBeforeWrite
+    ):
+        require_running(session)
+
+
 class TestBuildCmd:
     def _session(self, **kw):
         from subagents.cc_stream import CCStreamSession
@@ -774,6 +845,39 @@ class TestReaderRobustness:
 
         assert "CORSIA CC bridge error: OperationalError: database is locked [SQLITE_BUSY_SNAPSHOT]" in exits[0]
 
+    @pytest.mark.asyncio
+    async def test_reader_crash_is_named_when_the_cli_also_wrote_stderr(self, fake_claude, monkeypatch):
+        """#3658: a CLI warning must not replace the crash that ended the Turn; both are kept."""
+        import asyncio
+
+        from core.stop_causes import is_corsia_fault
+        from infra.write_admission import ADMISSION_TIMEOUT, _synthetic_refusal
+        from subagents.cc_stream import CCStreamSession
+
+        exits: list[str] = []
+        exited = asyncio.Event()
+
+        async def on_event(ev):
+            raise _synthetic_refusal("database is locked: write admission waited 30s", ADMISSION_TIMEOUT)
+
+        async def on_exit(code, stderr):
+            exits.append(stderr)
+            exited.set()
+
+        async def read_stderr():
+            return "a warning the CLI printed\n"
+
+        sess = CCStreamSession(binary=fake_claude, session_id="s",
+                               on_event=on_event, on_exit=on_exit)
+        monkeypatch.setattr(sess, "_read_stderr", read_stderr)
+        await sess.start()
+        await asyncio.wait_for(exited.wait(), timeout=15)
+
+        warning, last = exits[0].split("\n")
+        assert warning == "a warning the CLI printed"
+        assert last.startswith("CORSIA CC bridge error: OperationalError: database is locked")
+        assert is_corsia_fault(exits[0])
+
 
 class TestExitCausality:
     @pytest.mark.asyncio
@@ -939,6 +1043,57 @@ class TestExitCausality:
         await terminate_task
         assert reader_drained.is_set()
         assert session.returncode == 0
+
+    @pytest.mark.asyncio
+    async def test_close_after_exit_outlasts_a_reader_slower_than_the_drain_limit(
+        self, fake_claude,
+    ):
+        """The process is gone at the limit: there is nothing to kill, only its reader to join."""
+        from subagents.cc_stream import CCStreamSession
+
+        exit_reported = asyncio.Event()
+        limit_passed = asyncio.Event()
+        exits: list[tuple[int | None, str]] = []
+
+        async def on_exit(code: int | None, stderr: str) -> None:
+            exit_reported.set()
+            await limit_passed.wait()
+            exits.append((code, stderr))
+
+        session = CCStreamSession(binary=fake_claude, session_id="slow-exit", on_exit=on_exit)
+        await session.start()
+        session._proc.stdin.close()  # end of input: the process exits by itself
+        # Hang ceilings here and below, not speed bounds: this whole test took at most
+        # 0.17 s on Python 3.11 at host load about 50 (three runs, Dec 27). 15 s still
+        # fails a hang before CI's 60 s faulthandler dump. The 0.01 s passed to close() in
+        # these two tests stands in for its 30 s drain limit, so the limit passes at once.
+        await asyncio.wait_for(exit_reported.wait(), 15)
+        assert session.returncode == 0
+
+        drain, drains = session._drain_reader, []
+
+        async def drain_again_after_the_limit() -> None:
+            drains.append(None)
+            if len(drains) == 2:
+                limit_passed.set()
+            await drain()
+
+        session._drain_reader = drain_again_after_the_limit
+        assert await asyncio.wait_for(session.close(timeout=0.01), 15) == 0
+        assert exits == [(0, "")]
+
+    @pytest.mark.asyncio
+    async def test_close_kills_a_process_still_running_at_the_drain_limit(self, tmp_path):
+        from subagents.cc_stream import CCStreamSession
+
+        deaf = tmp_path / "deaf_claude"
+        deaf.write_text(f"#!{sys.executable}\nimport signal\nsignal.pause()\n")
+        deaf.chmod(deaf.stat().st_mode | stat.S_IEXEC)
+        session = CCStreamSession(binary=str(deaf), session_id="deaf")
+        await session.start()
+
+        # Hang ceiling: the whole test took at most 0.04 s under the same conditions.
+        assert await asyncio.wait_for(session.close(timeout=0.01), 15) == -9
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

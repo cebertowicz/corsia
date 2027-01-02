@@ -1,7 +1,7 @@
 """What one provider contributes to the shared connected-account lifecycle.
 
 Rows, reach, visibility, state, credentials storage, audit, Sign out, Remove
-and Where it works are provider-neutral (``connections.connected_accounts``
+and Access are provider-neutral (``connections.connected_accounts``
 and ``connections.account_actions``). A provider supplies only these facts and
 hooks; its OAuth, identity parsing and API clients stay in its own package.
 """

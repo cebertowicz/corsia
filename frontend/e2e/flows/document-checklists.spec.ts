@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
-import { expectQuietSave, observeSaveCue } from '../support/docSaveCue';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { expectQuietSave, observeSaveCue, proveSaveCue, routeDocumentSaves } from '../support/docSaveCue';
+import { enterDocumentEdit } from '../support/documentReading';
 
 async function openChecklist(
 	page: Page,
@@ -11,7 +12,7 @@ async function openChecklist(
 ) {
 	const stamp = Date.now();
 	const title = `checklist-${stamp}`;
-	const sessionId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const token = encodeURIComponent(TEST_TOKEN);
 	const treeResponse = await request.get(`/api/files/tree?token=${token}`);
 	expect(treeResponse.ok()).toBeTruthy();
@@ -23,7 +24,7 @@ async function openChecklist(
 	const docPath = path.join(workspaceRoot, fileName);
 
 	const seed = await request.put(`/api/files/content?token=${token}`, {
-		data: { path: docPath, text, project_id: null, thread_id: sessionId, create: true },
+		data: { path: docPath, text, project_id: null, thread_id: threadId, create: true },
 	});
 	expect(seed.ok(), `seed failed: ${seed.status()} ${await seed.text()}`).toBeTruthy();
 
@@ -49,7 +50,7 @@ async function openChecklist(
 				splitWidth: 420,
 			}));
 		},
-		{ threadId: sessionId, artifactPath: docPath, artifactTitle: fileName },
+		{ threadId, artifactPath: docPath, artifactTitle: fileName },
 	);
 
 	await loginByUrl(page);
@@ -59,7 +60,7 @@ async function openChecklist(
 	await page.getByText(title).first().click();
 	const editor = page.locator('.cm-content');
 	await expect(editor).toBeVisible();
-	return { docPath, editor, sessionId, title, token };
+	return { docPath, editor, threadId, title, token };
 }
 
 async function replaceEditor(page: Page, editor: ReturnType<Page['locator']>, text: string) {
@@ -69,10 +70,17 @@ async function replaceEditor(page: Page, editor: ReturnType<Page['locator']>, te
 }
 
 test.describe('@flow:document-checklists @surface:documents GFM document checklist interactions', () => {
-	test('renders, toggles, continues, saves, reloads, and keyboard-toggles GFM tasks', async ({ page, request }) => {
+	test('renders, toggles, continues, saves, reloads, and keyboard-toggles GFM tasks', async ({ page, request, context }) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'Desktop assertions use the split artifact leaf.');
 
+		const link = await routeDocumentSaves(context);
 		const fixture = await openChecklist(page, request, '- [ ] active\n- [x] done\n1. ordered\n');
+		// Prove the selector in a slow save, then reset samples before the quiet episode.
+		await proveSaveCue(page, link, async () => {
+			await fixture.editor.click();
+			await page.keyboard.press('ControlOrMeta+End');
+			await page.keyboard.type(' ');
+		});
 		await observeSaveCue(page);
 		const active = page.getByRole('checkbox', { name: 'Mark task complete: active' });
 		const done = page.getByRole('checkbox', { name: 'Mark task incomplete: done' });
@@ -114,7 +122,7 @@ test.describe('@flow:document-checklists @surface:documents GFM document checkli
 		await page.keyboard.press('ControlOrMeta+S');
 		await expect.poll(async () => {
 			const savedResponse = await request.get(
-				`/api/files/content?token=${fixture.token}&path=${encodeURIComponent(fixture.docPath)}&thread_id=${fixture.sessionId}`,
+				`/api/files/content?token=${fixture.token}&path=${encodeURIComponent(fixture.docPath)}&thread_id=${fixture.threadId}`,
 			);
 			expect(savedResponse.ok()).toBeTruthy();
 			return (await savedResponse.json()).text;
@@ -134,11 +142,20 @@ test.describe('@flow:document-checklists @surface:documents GFM document checkli
 		await expect(page.getByRole('checkbox', { name: 'Mark task complete: checked' })).not.toBeChecked();
 	});
 
-	test('toggles a task by tap at mobile width', async ({ page, request }) => {
+	test('a tap toggles a task only after Edit at mobile width; Reading leaves it unchanged', async ({ page, request }) => {
 		test.skip((page.viewportSize()?.width ?? 0) > 1024, 'Mobile-specific tap assertion.');
 
 		await openChecklist(page, request, '- [ ] mobile item\n');
 		const checkbox = page.getByRole('checkbox', { name: 'Mark task complete: mobile item' });
+		const control = page.locator('.cm-md-task-control');
+		// A touch opening is Reading: nothing changes the document until Edit, so the box is disabled and a tap on it does nothing.
+		await expect(page.getByRole('button', { name: 'Done', exact: true })).toHaveCount(0);
+		await expect(checkbox).toBeDisabled();
+		await control.tap();
+		await expect(checkbox).not.toBeChecked();
+		await expect(page.getByRole('checkbox', { name: 'Mark task incomplete: mobile item' })).toHaveCount(0);
+		await enterDocumentEdit(page);
+		await expect(checkbox).toBeEnabled();
 		await checkbox.tap();
 		await expect(page.getByRole('checkbox', { name: 'Mark task incomplete: mobile item' })).toBeChecked();
 	});

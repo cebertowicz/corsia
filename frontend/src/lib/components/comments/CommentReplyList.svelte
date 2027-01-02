@@ -8,6 +8,7 @@
 	import CommentMarkdownBody from './CommentMarkdownBody.svelte';
 	import NewMarker from './NewMarker.svelte';
 	import MiddleName from '$lib/components/MiddleName.svelte';
+	import { holdSheetHeight } from '$lib/sheetClearance';
 
 	export type CommentReplyData = {
 		id?: string;
@@ -23,12 +24,14 @@
 		createdAt?: string;
 	};
 
-	let { replies, newReplyIds = new Set<string>(), collapseReplyIds = newReplyIds, view = 'recent', onOpen, onNewestReplyRendered }: {
+	let { replies, newReplyIds = new Set<string>(), collapseReplyIds = newReplyIds, view = 'recent', keepSheetHeight = false, onOpen, onNewestReplyRendered }: {
 		replies: CommentReplyData[];
 		newReplyIds?: ReadonlySet<string>;
 		collapseReplyIds?: ReadonlySet<string>;
 		/** `recent`: up to 5 whole, a longer thread from its earliest unread (or its last 2) with Show earlier; `all`: every reply; `summary`: up to 5 whole, a longer thread a row saying how many, then its unread replies, or the newest when none is. */
 		view?: 'recent' | 'all' | 'summary';
+		/** The document comment sheet keeps its height when Show earlier replies is pressed; the chat sheet does not. */
+		keepSheetHeight?: boolean;
 		/** The summary row opens the whole thread; without it the row shows every reply in place. */
 		onOpen?: () => void;
 		onNewestReplyRendered?: (element: HTMLElement | undefined) => void;
@@ -72,7 +75,7 @@
 	{#if summary}
 		<button class="ct-earlier ct-open-thread" onclick={(e) => { e.stopPropagation(); if (onOpen) onOpen(); else expanded = true; }}>{`${replies.length} replies${unreadCount ? ` · ${unreadCount} new` : ''}`}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6" /></svg></button>
 	{:else if hiddenCount}
-		<button class="ct-earlier" onclick={(e) => { e.stopPropagation(); expanded = true; }}>Show {hiddenCount} earlier {hiddenCount === 1 ? 'reply' : 'replies'}</button>
+		<button class="ct-earlier" onclick={(e) => { e.stopPropagation(); if (keepSheetHeight) holdSheetHeight(e.currentTarget.closest<HTMLElement>('.drawer-panel')); expanded = true; }}>Show {hiddenCount} earlier {hiddenCount === 1 ? 'reply' : 'replies'}</button>
 	{/if}
 	{#each replies.slice(visibleFrom) as reply, offset (reply.id ?? `${reply.author}:${offset}`)}
 		{@const index = visibleFrom + offset}
@@ -98,7 +101,7 @@
 	.ct-reply { display: flex; flex-direction: column; gap: var(--space-1); }
 	/* One line, as the thread's own row: the name truncates in the middle; the time and New keep their width. */
 	.ct-msg-meta { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-	.ct-msg-author { display: flex; min-width: 0; font-size: var(--text-caption); font-weight: var(--fw-semibold); color: var(--text-secondary); white-space: nowrap; }
+	.ct-msg-author { display: flex; min-width: 0; font-size: var(--text-footnote); font-weight: var(--fw-semibold); color: var(--text-secondary); white-space: nowrap; }
 	.ct-at { flex: none; font-size: var(--text-caption); color: var(--text-tertiary); white-space: nowrap; }
 	.ct-msg-meta > :global(.ct-new) { flex: none; white-space: nowrap; }
 

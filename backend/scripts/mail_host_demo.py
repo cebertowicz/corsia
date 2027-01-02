@@ -33,6 +33,9 @@ os.environ["SSL_CERT_FILE"] = str(AUTHORITY.ca_file)  # trusted by this process 
 
 import infra.config as config  # noqa: E402
 import infra.database as database  # noqa: E402
+from infra.log_locals import drop_traceback_locals  # noqa: E402
+
+drop_traceback_locals()  # tracebacks without frame values, like the server (infra.log_locals)
 
 ADDRESS = "demo@mail.example"
 APP_PASSWORD = "demo-app-password-0123456789ab"
@@ -117,7 +120,7 @@ async def main(thread: str) -> int:
     same = before == store.read(account_id, db=db)[0]
     say(f"second call: same account {again['account_id'] == account_id}, already existed {again['already_existed']}, servers unchanged {same}")
 
-    # 3. The person pastes the app password in Settings > Keys; the check runs from that write.
+    # 3. The person pastes the app password in Settings > Credentials; the check runs from that write.
     await run_in_db(key_store.set_value, added["key_name"], APP_PASSWORD)
     await check.start_after_key_write(added["key_name"])
     say("person set the key; the row shows Checking")

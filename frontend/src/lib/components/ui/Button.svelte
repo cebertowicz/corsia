@@ -4,7 +4,7 @@
 	interface Props {
 		/**
 		 * `pill` and `chip` are approved setup-only variants. Their colours use the semantic accent roles.
-		 * Do not expand their usage beyond setup without a Product Experience decision. Each remains one
+		 * Do not expand their usage beyond setup without a design decision. Each remains one
 		 * rule block below, so a future decision changes this file alone.
 		 */
 		variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'pill' | 'chip';
@@ -40,6 +40,7 @@
 	class="btn {variant} {size}"
 	class:loading
 	disabled={isDisabled}
+	aria-busy={loading ? 'true' : undefined}
 	aria-label={ariaLabel}
 	{...(description ? { 'aria-description': description } : {})}
 	aria-disabled={ariaDisabled ? 'true' : undefined}
@@ -67,17 +68,24 @@
 		border: 1px solid;
 	}
 	.btn:disabled { opacity: 0.5; cursor: not-allowed; }
-	.btn:not(:disabled):active { transform: scale(0.98); }
+	/* The aria-disabled test sits in :where() so the rule's specificity stays what consumers' overrides
+	   (DocFeedbackControls' Send) were written to beat. */
+	.btn:not(:disabled):where(:not([aria-disabled='true'])):active { transform: scale(0.98); }
 	.btn.loading { cursor: wait; }
+	/* The shared focus mark every other control draws, on the button itself, so no consumer has to
+	   repeat the rule for its own buttons (#3957). Instant, like every other focus mark: the button's
+	   own transition would otherwise animate the outline in from the browser default. */
+	.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; transition: none; }
 	.btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
-	@media (prefers-reduced-motion: reduce) { .btn:not(:disabled):active { transform: none; } }
-	@media (max-width: 768px) {
+	@media (prefers-reduced-motion: reduce) { .btn:not(:disabled):where(:not([aria-disabled='true'])):active { transform: none; } }
+	@media (max-width: 768px), (pointer: coarse) {
 		.btn::after { content: ''; position: absolute; border-radius: inherit; }
-		.btn.md::after { inset: -6px; }
-		.btn.sm::after { inset: -8px; }
+		/* The inset counts from inside the 1px border, so the area is height - 2 + 2 * inset: sm 28 - 2 + 18 = 44, md 32 - 2 + 14 = 44. */
+		.btn.md::after { inset: -7px; }
+		.btn.sm::after { inset: -9px; }
 	}
 
-	.btn.md { height: 32px; padding: 0 13px; font-size: var(--text-subhead); }
+	.btn.md { height: 32px; padding: 0 var(--button-pad-x-md); font-size: var(--text-subhead); }
 	.btn.sm { height: 28px; padding: 0 var(--button-pad-x-sm); font-size: var(--text-footnote); }
 
 	.btn.secondary {

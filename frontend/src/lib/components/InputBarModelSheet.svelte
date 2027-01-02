@@ -82,7 +82,7 @@
 	async function retryLocal(kind: LocalPickerRetry) {
 		const result = await retryLocalSetup(kind);
 		if (!result.ok) {
-			toasts.show(result.neverLocalHost ? result.message ?? "Couldn't set up the local model." : kind === 'settings' ? result.message ?? "Couldn't retry the local model download. Try again." : "Couldn't set up the local model.", 'error');
+			toasts.show(result.neverLocalHost ? result.message ?? "Couldn’t set up the local model." : kind === 'settings' ? result.message ?? "Couldn’t retry the local model download. Try again." : "Couldn’t set up the local model.", 'error');
 		}
 	}
 
@@ -145,7 +145,7 @@
 		} catch (error) {
 			if (target) cancelFirstRunOpening(target);
 			toasts.show(
-				error instanceof Error ? error.message : "Couldn't switch model",
+				error instanceof Error ? error.message : "Couldn’t switch model",
 				'error',
 			);
 		} finally {
@@ -166,7 +166,7 @@
 				{#each groups as group (group.key)}
 					{@const vendor = vendorRows(group.key, sel.models, $vendorAccounts)}
 					{@const policy = $policyFor(activeThread?.project_id, group.key)}
-					{@const accountRows = pickerAccounts(group.key, sel.models, $vendorAccounts, policy, sel.modelId)}
+					{@const accountRows = pickerAccounts(group.key, sel.models, $vendorAccounts, sel.modelId)}
 					{@const accountBacked = group.rows.some((model) => model.runs_on !== undefined)}
 					{@const open = isOpen(group, accountRows.length > 0)}
 					{@const usable = group.state === 'ready'}
@@ -320,7 +320,7 @@
 	/* Only a failed switch keeps words; a pending one is the SwitchingIcon. */
 	.switch-marker.failed {
 		font-size: var(--text-caption);
-		color: var(--red);
+		color: var(--red-text);
 	}
 
 	/* The sheet's own width belongs to the shared .action-sheet (InputBar.css): a scoped

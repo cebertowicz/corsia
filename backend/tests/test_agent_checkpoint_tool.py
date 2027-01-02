@@ -191,7 +191,9 @@ async def test_manual_cold_too_large_is_a_typed_409(
     def too_large(*_args):
         raise ColdFoldInputTooLarge("protected checkpoint input leaves no writer room")
 
-    monkeypatch.setattr(checkpoints, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth_stub)
     monkeypatch.setattr(checkpoints, "_owned_active", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(db_async, "run_in_db", run_inline)
     monkeypatch.setattr(
@@ -280,7 +282,7 @@ async def test_agent_tool_keeps_warm_capture_refusal_message(isolated_db, monkey
         "boundary", _thread_id=THREAD,
     )
 
-    assert result == "The provider session cannot be folded right now. Try after your next turn."
+    assert result == "The provider session cannot be checkpointed right now. Try after your next turn."
     assert emitted[0][0][1:3] == ("refused", "warm_capture_refused")
 
 

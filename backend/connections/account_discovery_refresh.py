@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from connections.account_discovery_commit import commit_discovery_bundle, record_discovery_failure
 from connections.account_discovery_types import StagedDiscovery
+from infra.database import get_db
 from infra.db_async import run_in_db
 
 log = logging.getLogger(__name__)
@@ -20,6 +21,17 @@ def _version_environment(context):
     env = profile.clean_env()
     env[profile.home_variable] = context.source_home
     return env
+
+
+def _registered_claude_names(*, db=None):
+    """Every Claude Code (selector, display name) this install has registered, for any account."""
+    connection = db or get_db()
+    try:
+        return [(str(row[0]), str(row[1] or '')) for row in connection.execute(
+            "SELECT provider_model_id, display_name FROM models WHERE harness='claude-code' ORDER BY id")]
+    finally:
+        if db is None:
+            connection.close()
 
 
 async def refresh_account_once(provider, *, context, binary, harness_version, adapter, db_call, version_read, db):
@@ -59,7 +71,8 @@ async def refresh_account_once(provider, *, context, binary, harness_version, ad
                     'display_name': row.get('display_name') or key.partition('/')[2]}
                     for key, row in prior.items()]
                 await add_accepted_unlisted(staged.payload, previous,
-                    lambda selector: _discover_claude_context(binary, selector, context=context))
+                    lambda selector: _discover_claude_context(binary, selector, context=context),
+                    await db_call(_registered_claude_names, db=db))
             rows = normalize(staged.payload, harness_version=version,
                              timestamp=datetime.now(timezone.utc).isoformat())
         except Exception:

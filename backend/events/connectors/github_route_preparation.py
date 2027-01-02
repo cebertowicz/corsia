@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import threading
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,7 @@ class PreparedRoute:
 
     result: RouteResult | None = None
     thread_id: str | None = None
+    thread_row: Any = None
     identity: Any = None
     summary: str | None = None
     details: dict[str, Any] | None = None
@@ -106,6 +108,7 @@ def _prepare_route(
 ) -> None:
     """Perform each canonical write in the original noninterleaved stage order."""
     from events import router
+    from events.connectors import github_pr_notice
     from events.connectors.github_rules import apply_routed_rules
     from events.github_mapper import label_wakes_nobody
     from events.identity import PrResolutionError
@@ -149,7 +152,7 @@ def _prepare_route(
         return
     facts = scope.envelope.facts if scope and scope.envelope else None
     summary, details = router._summarize(internal_event, payload, external_id, facts)
-    chip = router._chip_line(payload, external_id, summary)
+    chip = _chip_line(payload, external_id, summary)
     router._record_passive_change(
         routing_state=routing_state, wake_thread_id=thread_id,
         internal_event=internal_event, external_id=external_id,
@@ -157,10 +160,33 @@ def _prepare_route(
     )
     prepared.thread_id, prepared.identity = thread_id, identity
     prepared.summary, prepared.details, prepared.chip = summary, details, chip
-    prepared.notice = router.github_pr_notice.notice_for_routed_event(thread_id, identity)
+    prepared.notice = github_pr_notice.notice_for_routed_event(thread_id, identity)
     # Routing has decided; agent-written rules add recipients or drop or annotate this one.
     apply_routed_rules(prepared, internal_event, payload, selected_pr, routing_state, wake_reason,
                        scope, target_filter)
+
+
+@functools.wraps(_prepare_route)
+def _prepare_route_with_thread_row(unit, internal_event, payload, identity, selected_pr, scope, delivery_id):
+    """Prepare the route, then read the target chat's row on this same pool job.
+
+    The read here keeps a routed delivery free of a read of its own: the
+    delivery runs from its entry to the admission submit without suspending,
+    so two deliveries to one chat keep their order. ``functools.wraps`` keeps
+    the job's name for the pool readable, as ``infra/turn_claim.py`` does.
+    """
+    _prepare_route(unit, internal_event, payload, identity, selected_pr, scope, delivery_id)
+    if unit.prepared.result is None and unit.prepared.thread_id is not None:
+        from loguru import logger
+        from infra.queries import get_thread
+
+        try:
+            unit.prepared.thread_row = get_thread(unit.prepared.thread_id)
+        except Exception as exc:  # noqa: BLE001
+            # A failed read leaves the row None: delivery reads the row itself
+            # and refuses an unavailable chat, inside route_event's try/finally,
+            # so an undelivered notice is still released.
+            logger.warning("event-routing: thread row read failed during preparation: {}", type(exc).__name__)
 
 
 async def release_notice_off_loop(thread_id: str, identity: Any) -> None:
@@ -210,7 +236,7 @@ async def prepare_route_ordered(
     async with _preparation_gate():
         unit = _Preparation()
         preparation = asyncio.create_task(run_in_db(
-            _prepare_route, unit, internal_event, payload, identity, selected_pr, scope, delivery_id,
+            _prepare_route_with_thread_row, unit, internal_event, payload, identity, selected_pr, scope, delivery_id,
         ))
         cancellation = None
         try:

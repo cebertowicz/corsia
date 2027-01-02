@@ -213,6 +213,50 @@ def test_update_baseline_needs_a_reason_and_grandfathers_over_ceiling_routes(tmp
     assert written["reason"] == "initial" and written["grandfathered"] == ["/slow"]
 
 
+def test_a_re_record_keeps_only_routes_already_grandfathered_and_still_over(tmp_path, capsys):
+    target = tmp_path / "baseline.json"
+    first = baseline_for({"/a": cost(), "/slow": cost(900_000), "/fixed": cost(900_000)})
+    first["ceilings"] = {**first["ceilings"], "steps": 600_000}
+    target.write_text(json.dumps(first))
+    current = tmp_path / "current.json"
+    now = result({"/a": cost(700_000), "/slow": cost(950_000), "/fixed": cost(550_000), "/new": cost(statements=501)})
+    current.write_text(json.dumps(now))
+
+    assert cli.main(["update-baseline", "--current", str(current), "--baseline", str(target), "--reason", "again"]) == 0
+
+    written = json.loads(target.read_text())
+    assert written["grandfathered"] == ["/slow"]
+    assert written["ceilings"]["steps"] == 600_000
+    assert written["routes"]["/a"]["steps"] == 700_000
+    assert "the gate still fails: /a, /new." in capsys.readouterr().out
+    assert kinds(ratchet.compare(now, written)) == [("/a", "ceiling", "steps"), ("/new", "ceiling", "statements")]
+
+
+def test_a_route_grandfathered_by_hand_stays_so_on_the_next_re_record(tmp_path, capsys):
+    target = tmp_path / "baseline.json"
+    edited = {**baseline_for({"/a": cost()}), "grandfathered": ["/new"]}
+    target.write_text(json.dumps(edited))
+    current = tmp_path / "current.json"
+    now = result({"/a": cost(), "/new": cost(900_000)})
+    current.write_text(json.dumps(now))
+
+    assert cli.main(["update-baseline", "--current", str(current), "--baseline", str(target), "--reason", "again"]) == 0
+
+    written = json.loads(target.read_text())
+    assert written["grandfathered"] == ["/new"]
+    assert "still fails" not in capsys.readouterr().out
+    assert ratchet.compare(now, written).status == "pass"
+
+
+@pytest.mark.parametrize("now, shown", [(cost(900_000), True), (cost(400_000), False)])
+def test_the_report_says_a_re_record_does_not_clear_a_ceiling(now, shown):
+    base = baseline_for({"/a": cost(100_000)})
+    current = result({"/a": now})
+    text = report.render(current, ratchet.compare(current, base), base, report_only=False, base_label="the baseline")
+    assert "update-baseline" in text
+    assert ("Re-recording does not clear a ceiling" in text) is shown
+
+
 @pytest.mark.parametrize("enforce, expected", [(False, 0), (True, 1)])
 def test_compare_is_report_only_unless_enforced(tmp_path, enforce, expected):
     base = tmp_path / "baseline.json"

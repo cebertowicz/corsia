@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from events import report_payload
-from events.connectors.measurement import MOVEMENT_DIGEST_EVENT
+from events.connectors.measurement import AGENT_SCOPE_PREFIX, MOVEMENT_DIGEST_EVENT
 from events.platform import PlatformDelivery
 from events.report_delivery import deliver_direct_report_sync, deliver_measurement_report_sync
 from infra.db_async import run_in_db_unless_owned
@@ -73,9 +73,6 @@ CHANGE_KINDS = ("instruction", "skill", "workflow", "model", "roster")
 
 class MalformedMovementReport(ValueError):
     """A report that does not meet the payload contract; nothing is delivered."""
-
-
-AGENT_SCOPE_PREFIX = "agent:"
 
 
 def agent_scope_thread(scope: str) -> str | None:
@@ -215,7 +212,7 @@ def _filter_local_only_paths(report: MovementReport, db: sqlite3.Connection) -> 
     """Remove other Local only projects' paths before any event consumer sees them."""
     from infra import config
     from llm.locality import cloud_off_project_ids
-    from tools.project_fence import Fence, _project_roots
+    from tools.project_fence import fence_for_project
 
     cloud_off = cloud_off_project_ids(db=db)
     if not cloud_off:
@@ -230,7 +227,7 @@ def _filter_local_only_paths(report: MovementReport, db: sqlite3.Connection) -> 
     if not fenced:
         return report
     workspace = Path(config.WORKSPACE)
-    roots = Fence(tuple(_project_roots(workspace, db, lambda project, local: local and project != own)))
+    roots = fence_for_project(workspace, db, own)
 
     def visible(change: PrecedingChange) -> bool:
         path = Path(change.ref).expanduser()

@@ -3,6 +3,7 @@
 	import MeasurementBarChart from './MeasurementBarChart.svelte';
 	import { SIZE_SERIES, grainChart, hoursPerOutcome, minutesPerOutcome } from './measurementSize';
 	import { periodChange, sizeView, type RateWindow } from './measurementPeriodView';
+	import Button from './ui/Button.svelte';
 
 	let { state, onRetry }: { state: PanelState; onRetry: () => void } = $props();
 
@@ -33,7 +34,6 @@
 	const size = $derived(latest?.size ?? null);
 	const current = $derived(view.current);
 	const rate = $derived(current.value);
-	const nowText = $derived(view.periods.length ? view.nowText : '');
 	const chart = $derived(grainChart(state.period, view.points, state.averagePeriods));
 	/** "+206% vs Sep 21 to Sep 27"; with no previous window, or one the series covers only in part, it reads new. */
 	const vsPrevious = (figure: (w: RateWindow) => number | null, withPreviousN = false) => periodChange(view, withPreviousN, figure);
@@ -57,11 +57,11 @@
 <section class="card sizing-headline" aria-labelledby="sizing-title">
 	<div class="sh"><h3 id="sizing-title">Work per hour of your attention</h3></div>
 	{#if state.loading && !state.rows.length}<div class="skeleton" aria-label="Loading size estimate"></div>
-	{:else if state.error && !state.rows.length}<div class="panel-error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></div>
+	{:else if state.error && !state.rows.length}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 	{:else if !latest || !size}<p class="empty">No completed weeks in this range.</p>
 	{:else}
 		{#if view.periods.length}
-			<p class="stat"><b>{rate === null ? '–' : rate.toFixed(0)}</b> h of work per hour you spend, {nowText}, n&nbsp;{group(current.n)}, {vsPrevious((w) => w.value, true)}</p>
+			<p class="stat"><b>{rate === null ? '–' : rate.toFixed(0)}</b> h of work per hour you spend, {view.nowText}, n&nbsp;{group(current.n)}, {vsPrevious((w) => w.value, true)}</p>
 		{:else}
 			<p class="stat"><b>–</b> h of work per hour you spend</p>
 		{/if}
@@ -76,22 +76,23 @@
 				caption={`Estimated hours of work delivered divided by your engaged hours; source: size-rated accepted outcomes and your time active in CORSIA; higher is better. n is size-rated accepted outcomes per ${chart.unit}.`}
 				minN={20}
 				minNText="fewer than 20 outcomes"
+				missingText={`No active time recorded that ${chart.unit}`}
 				ariaLabel={`Hours of work per hour you spend, ${chart.rangeText}`}
 				tickFormat={(value, decimals) => value.toFixed(decimals)}
 				valueFormat={(value) => value.toFixed(0)}
 			/>
 		{/if}
-		<p class="nf fine">Hours of work use class midpoints ({midpoints || 'XS to XXL'}). {group(excluded)} of {group(current.size?.outcomes ?? 0)} accepted outcomes in {nowText} have no usable size rating and are left out of hours, never counted as zero. Windows with fewer than 20 size-rated outcomes read low n and are not a baseline.</p>
+		<p class="nf fine">Hours of work use class midpoints ({midpoints || 'XS to XXL'}). {group(excluded)} of {group(current.size?.outcomes ?? 0)} accepted outcomes in {view.nowText} have no usable size rating and are left out of hours, never counted as zero. Windows with fewer than 20 size-rated outcomes read low n and are not a baseline.</p>
 		{#if comparability}<p class="nf comparability">{comparability}</p>{/if}
 		<div class="why">
-			<h4>Why it moved, size-rated outcomes only, {nowText}</h4>
+			<h4>Why it moved, size-rated outcomes only, {view.nowText}</h4>
 			<div class="whyrow">
 				<div class="kpi sm"><div class="kl">Hours of work per size-rated outcome</div><div class="kv">{oneDecimal(hoursPerOutcome(current.size))}</div><div class="kc">{vsPrevious((w) => hoursPerOutcome(w.size))}</div></div>
 				<div class="kpi sm"><div class="kl">Your minutes per size-rated outcome</div><div class="kv">{oneDecimal(minutesPerOutcome(current.size))}</div><div class="kc">{vsPrevious((w) => minutesPerOutcome(w.size))}</div></div>
 			</div>
 			<p class="nf fine">Work per hour you spend = hours per size-rated outcome divided by your minutes per size-rated outcome, times 60. n is {group(current.n)} size-rated outcomes.</p>
 		</div>
-		{#if state.error}<div class="panel-error" role="alert">{state.error}<button onclick={onRetry}>Retry</button></div>
+		{#if state.error}<p class="error-text" role="alert">{state.error} <Button variant="ghost" size="sm" onclick={onRetry}>Retry</Button></p>
 		{:else if state.loading}<p class="nf refreshing" aria-live="polite">Refreshing…</p>{/if}
 	{/if}
 </section>
@@ -115,7 +116,5 @@
 	.kc { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 	.skeleton { height: 48px; border-radius: var(--radius-xs); background: var(--bg-hover); }
 	.empty { color: var(--text-secondary); font-size: 13px; }
-	.panel-error { color: var(--red-text); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-	.panel-error button { border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--bg-primary); color: var(--text-primary); padding: 4px 8px; cursor: pointer; }
 	@media (min-width: 900px) { .whyrow { grid-template-columns: 1fr 1fr; } }
 </style>

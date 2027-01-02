@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
+#: A field's text that says a task needs it, whatever the operation.
+_REQUIRED_ON = re.compile(r"Required\b.*? on (?:every task|a task|work)")
 
 _MUTATION_REQUIRED = {
     "add": {"title", "acceptance_criteria"},
@@ -181,6 +185,13 @@ def test_plan_decision_rationale_publishes_its_purpose_and_limit():
     assert rationale["description"].startswith("Why you recommend it")
 
 
+def test_plan_decision_options_publish_name_by_label():
+    from tools.plans import PlanDecisionTool
+
+    options = PlanDecisionTool().parameters["properties"]["params"]["properties"]["options"]
+    assert "name an option by its label" in options["description"]
+
+
 @pytest.mark.parametrize("operation", sorted(_MUTATION_REQUIRED))
 def test_plan_update_schema_accepts_operation_shape_and_rejects_cross_fields(operation):
     from tools.plans import PlanUpdateTool
@@ -238,7 +249,9 @@ def test_plan_update_schema_accepts_operation_shape_and_rejects_cross_fields(ope
 #: with the whole parameter vocabulary each accepts. The named next task carries
 #: no revision evidence of its own, so `next_node_id` is the one addition.
 _CLOSING_FIELDS = {
-    "request_review": {"node_id", "evidence", "artifact_ids", "expected_revision", "next_node_id"},
+    "request_review": {
+        "node_id", "evidence", "artifact_ids", "verdict", "expected_revision", "next_node_id",
+    },
     "mark_done": {
         "node_id", "evidence", "verification_result", "expected_revision", "next_node_id",
     },
@@ -262,7 +275,7 @@ _CLOSING_FIELDS = {
     "pause_node": {"node_id", "reason", "expected_revision", "next_node_id"},
     "block_node": {
         "node_id", "reason_key", "reason", "owner_kind", "owner_id",
-        "condition", "ask_artifact_id", "expected_revision", "next_node_id",
+        "condition", "ask_artifact_id", "expected_revision", "next_node_id", "due", "clear_due",
     },
     "arm_watch": {
         "node_id", "condition", "artifact_id", "expected_event", "reason",
@@ -394,7 +407,33 @@ def test_add_defaults_kind_and_activate_advertises_its_requirement():
 # two more bulk bodies inside that budget: the rule is trim, never raise, so `edit` and
 # `close_node` bought their shape lines by putting every bulk verb in one "one: …; many: …"
 # idiom, and by shortening the nested `affected_nodes` revision note to its own words.
-_PUBLISHED_BYTES = {"plan_update": 9_620, "plan_decision": 3_100}
+# plan_update 9,620 -> 9,680 (+60): `request_review` takes a reviewer's `verdict`, which
+# settles a review step. The field is a bare enum: only a reviewer handed a review step
+# uses it, so its instruction rides in that reviewer's hand-over brief, not in every turn.
+# plan_decision 3,100 -> 3,200: `options` says to name an option by its label in context, tradeoff
+# and rationale, because the person's screen shows labels only and agents wrote "A ... B ...".
+# plan_decision 3,200 -> 3,650 (measured 3,627): the description says when a choice is not a
+# card (background the options depend on, or a layout to see); in an old-vs-new test on a small
+# local model, the old text sent both kinds of choice as cards and the new text sent them as
+# briefs. It also corrects "the parent tier reviews before raise", which was wrong for an agent
+# with no parent: that agent calls parent_review itself.
+# plan_update 9,680 -> 10,160 (schema 9,650 -> 10,156 bytes, measured Dec 6): add and insert
+# publish `no_workflow_reason` (its approved text, word for word) and a short `deliverable`, because a task of an hour or
+# more (or sized unknown) outside a run is refused without them (`tools.add_needs_workflow`); an
+# agent told of them up front answers in the first call instead of paying a refused one.
+# plan_update 10,160 -> 10,210 (schema 10,156 -> 10,203 bytes, measured Dec 8): attach_spawned_thread
+# and replace_spawned_thread publish `version` ({"type":"string","minLength":1}), because a review step
+# whose settle is a script is refused at hand-over without the version its script is to check; the
+# hand-over's refusal names it, and an agent told of the field answers in the first call.
+# plan_update 10,210 -> 11,245 and plan_decision 3,650 -> 4,505 (schemas 11,237 and 4,497 bytes,
+# measured Dec 18): `due` and `clear_due` publish the Later pile's approved text at the field,
+# because an agent never told of them can't date an ask it puts on the person. The approved design
+# listed this cost; trimming would remove the text the asker cases ran on.
+# plan_update 11,245 -> 11,743 (schema 11,237 -> 11,743 bytes, measured Dec 25, #3929): split, the two
+# follow-up operations and add_correction spell out every key they take and name those that read as
+# required but are refused, and `intent` says its length limit; an agent learned all three only from
+# refused calls. Shorter wordings were tried first, and agents still sent calls that were refused.
+_PUBLISHED_BYTES = {"plan_update": 11_743, "plan_decision": 4_505}
 
 
 def test_the_operation_text_names_each_neighboring_settlement_choice():
@@ -426,6 +465,38 @@ def test_the_operation_text_steers_replaced_work_to_close_and_handover_to_follow
     assert "sent back, not failed" in lines["reject"]
     assert "accept_with_follow_up" in lines["reject"]
     assert "not failed" in lines["close_node"] and "archives" not in lines["close_node"]
+
+
+@pytest.mark.parametrize(
+    "operation", ["split", "add_follow_up", "accept_with_follow_up", "add_correction"],
+)
+def test_an_operation_that_creates_a_task_from_another_says_every_key_it_takes(operation):
+    """#3929: agents sent these operations keys that only ``add`` takes, and were refused."""
+    from plans import boundary_fields
+    from tools.plans import PlanUpdateTool
+
+    lines = PlanUpdateTool().parameters["properties"]["operation"]["description"].splitlines()
+    [line] = [line for line in lines if operation in line.split(":", 1)[0].lstrip("- ").split(", ")]
+    required, optional, closing = line.split(": ", 1)[1].split("; ")[:3]
+    # Spelled out, node_id and expected_revision included: beside "only", a "+" left them out of the call.
+    assert required.startswith("only ")
+    assert set(required.removeprefix("only ").split(", ")) == boundary_fields.OPERATION_REQUIRED_FIELDS[operation]
+    named = set(optional.removeprefix("optional: ").split(", "))
+    assert named == boundary_fields.OPERATION_FIELDS[operation] - boundary_fields.OPERATION_REQUIRED_FIELDS[operation]
+    # Each key whose own text says "Required on" a task, unless this operation takes it.
+    fields = PlanUpdateTool().parameters["properties"]["params"]["properties"]
+    read_as_required = {key for key, field in fields.items() if _REQUIRED_ON.search(field.get("description", ""))}
+    assert {"no_workflow_reason", "deliverable", "size"} <= read_as_required
+    refused = re.match(r"never ([a-z_]+(?: or [a-z_]+)*)", closing).group(1).split(" or ")
+    assert set(refused) == read_as_required - boundary_fields.OPERATION_FIELDS[operation]
+
+
+def test_intent_publishes_the_limit_the_runtime_enforces():
+    from plans.intent_creation import MAX_INTENT_CHARS
+    from tools.plans import PlanUpdateTool
+
+    intent = PlanUpdateTool().parameters["properties"]["params"]["properties"]["intent"]
+    assert intent["description"] == f"At most {MAX_INTENT_CHARS} characters."
 
 
 @pytest.mark.parametrize("name", sorted(_PUBLISHED_BYTES))

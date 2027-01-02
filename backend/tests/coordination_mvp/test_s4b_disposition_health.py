@@ -15,7 +15,7 @@ from events import health_sink
 from events.disposition import WAKE, delivery_disposition, disposition
 from events.resolve import resolve_delivery_failure, resolve_targets
 from tests.coordination_mvp.fixtures import DELIVERY_DISPOSITIONS, FORBIDDEN_DELIVERY_CLASSES
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 @pytest.fixture(autouse=True)
@@ -69,13 +69,13 @@ class TestCombinedTaxonomy:
 
 class TestHealthSink:
     def test_resolves_first_live_owner(self, isolated_db):
-        live = mk_session("live-owner")
+        live = mk_thread("live-owner")
         assert health_sink.resolve_live_health_owner([live]) == live
 
     def test_reresolves_past_archived_to_next_live(self, isolated_db):
         from infra.database import get_db
-        dead = mk_session("dead-owner")
-        live = mk_session("live-owner")
+        dead = mk_thread("dead-owner")
+        live = mk_thread("live-owner")
         db = get_db()
         db.execute(
             "UPDATE threads SET lifecycle_state='archived', "
@@ -87,7 +87,7 @@ class TestHealthSink:
 
     def test_all_dead_terminates_at_non_archivable_sentinel(self, isolated_db):
         from infra.database import get_db
-        dead = mk_session("dead-owner")
+        dead = mk_thread("dead-owner")
         db = get_db()
         db.execute(
             "UPDATE threads SET lifecycle_state='archived', "
@@ -105,7 +105,7 @@ class TestHealthSink:
 
 class TestDeliveryFailureDistinctFromDeadLetter:
     def test_delivery_failure_routes_to_live_owner(self, isolated_db):
-        owner = mk_session("owner")
+        owner = mk_thread("owner")
         target = resolve_delivery_failure(owner, reason="watch_expired")
         assert target.resolution == "delivery_failure"
         assert target.thread == owner

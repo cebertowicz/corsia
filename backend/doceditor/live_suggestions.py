@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from doceditor.document_scope import UI_THREAD, revision
-from doceditor.live_lane import Operation
+from doceditor.live_lane import Operation, LaneRefused
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_tools import find_live
 
@@ -52,13 +52,14 @@ async def accept_live(artifact, project_id, rows, actor_thread_id, *, user_id=No
     actor = WriteActor(actor_thread_id or UI_THREAD, project_id, direct_user=actor_thread_id is None, user_id=user_id,
                        suggestion_accept=suggestion_accept)
     from doceditor.document_save import DocumentSaveError
-    from doceditor.live_lane import LaneRefused
+    from doceditor.document_save_errors import missing_document_refused
     from doceditor.live_store import StoreRefused
     from registry.shared_write_errors import DurableWritePolicyError
     try:
-        result = await entry.lane.submit(Operation("accept", actor=actor,
-            suggestions=tuple(json.dumps(row) for row in rows), single_suggestion=single))
-        result.require_landed()
+        with missing_document_refused(live.path):
+            result = await entry.lane.submit(Operation("accept", actor=actor,
+                suggestions=tuple(json.dumps(row) for row in rows), single_suggestion=single))
+            result.require_landed()
     except (LaneRefused, StoreRefused) as exc:
         raise CommentActionError("save_refused", str(exc)) from exc
     except DurableWritePolicyError as exc:

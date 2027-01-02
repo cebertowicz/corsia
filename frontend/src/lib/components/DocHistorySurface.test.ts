@@ -165,7 +165,7 @@ describe('document history', () => {
 		vi.mocked(fetchHistory).mockClear();
 		versions = [{ ...versions[0], id: 'outside', author: 'Unknown editor', reason: null }, ...versions];
 		await press();
-		expect(host.textContent).toContain('Couldn’t restore this version because the document has newer changes. Check the current document, then try again.');
+		expect(host.textContent).toContain('Couldn’t restore this version because this document has newer changes. Check the current document, then try again.');
 		// The document and the list are still reloading: Retry would send a restore against the old text.
 		expect(buttons('Retry')).toHaveLength(0);
 		reloaded(); await flush();
@@ -268,6 +268,28 @@ describe('document history', () => {
 		vi.mocked(fetchVersionText).mockResolvedValue(Array.from({ length: 401 }, () => 'line').join('\n'));
 		render(); await flush(); await open(1);
 		expect(host.textContent).toContain('Changes are too long to show.');
+	});
+	it('leaves an Escape that another layer already used, then goes back, then closes', async () => {
+		const onClose = vi.fn();
+		render({ onClose }); await flush(); await open(1);
+		const escape = async () => {
+			document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+			await flush();
+		};
+		const taken = (event: Event) => event.preventDefault();
+		document.addEventListener('keydown', taken);
+		await escape();
+		document.removeEventListener('keydown', taken);
+		expect(rows()).toHaveLength(0);
+		await escape();
+		expect(rows()).toHaveLength(4);
+		expect(onClose).not.toHaveBeenCalled();
+		document.addEventListener('keydown', taken);
+		await escape();
+		document.removeEventListener('keydown', taken);
+		expect(onClose).not.toHaveBeenCalled();
+		await escape();
+		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 	it('goes back before closing the phone sheet on Escape', async () => {
 		const onClose = vi.fn();

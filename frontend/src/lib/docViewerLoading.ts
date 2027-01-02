@@ -1,3 +1,4 @@
+import { get } from 'svelte/store';
 import { fetchContent, fetchRevision, type DocContent } from '$lib/api/docs';
 import type { DocumentFreshness } from '$lib/docFreshness';
 import type { DocOwnership } from '$lib/api/docOwnership';
@@ -5,8 +6,9 @@ import type { EmailDraftInfo } from '$lib/emailDraft';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { DocOpenError, docOpenRefusal, liveUnavailable, SNAPSHOT_REFUSAL_MESSAGE, type DocOpenRefusal, type LiveUnavailable } from '$lib/docOpenRefusal';
 import { withDraftArtifactId, enrichDraftTarget, existingDraft, flushDraft, type DocSaveDraft } from '$lib/stores/docSaveQueue';
-import { commentDraftScope, discardCommentDraft } from '$lib/stores/commentDraft';
-import { openLiveDocument } from '$lib/stores/liveDocuments';
+import { commentDraftScope, dropCommentDraft } from '$lib/stores/commentDraft';
+import { liveDocumentBindings, openLiveDocument } from '$lib/stores/liveDocuments';
+import { isMissing } from '$lib/docViewerFailure';
 import type { LiveDocumentSession } from '$lib/stores/liveDocumentSession';
 import type { TabLoadSignal } from '$lib/artifactTabs';
 
@@ -22,6 +24,8 @@ export interface ViewerContent {
 	liveUnavailable?: LiveUnavailable | null;
 	/** The file has recorded versions to show in History. */
 	history?: boolean;
+	/** CORSIA keeps this file's versions, whether or not the open found one. */
+	historyPath?: string | null;
 	/** Set when the file's draft record makes it an email draft; absent when the load had no content response to read. */
 	emailDraft?: EmailDraftInfo | null;
 }
@@ -29,7 +33,7 @@ export interface ViewerContent {
 export function viewerContent(response: DocContent, fallbackArtifactId: string | null): ViewerContent {
 	return { text: response.text, artifactId: response.artifact?.id ?? fallbackArtifactId, writable: response.writable !== false,
 		freshness: response.freshness, ownership: response.ownership, revision: response.revision ?? null, live: null, liveUnavailable: liveUnavailable(response),
-		history: response.history === true, emailDraft: response.email_draft ?? null };
+		history: response.history === true, historyPath: response.history_path ?? null, emailDraft: response.email_draft ?? null };
 }
 interface LoadOptions {
 	target: DocViewerTarget;
@@ -39,7 +43,7 @@ interface LoadOptions {
 	onUnavailable: () => void;
 }
 
-/** Product Experience approved this body for a refused tab showing the file snapshot. */
+/** The design owner approved this body for a refused tab showing the file snapshot. */
 export { SNAPSHOT_REFUSAL_MESSAGE } from '$lib/docOpenRefusal';
 /** A disconnected tab keeps the snapshot disclosure truthful while saying it will reopen. */
 export const NOT_CONNECTED_SNAPSHOT_REFUSAL_MESSAGE = "This tab shows the last saved version of the file. Changes from this browser that weren't saved yet aren't shown here. It reopens when the connection returns.";
@@ -75,7 +79,7 @@ export function leavePreviousTarget(previous: DocViewerTarget | null, next: DocV
 	// the background rather than awaiting it here.
 	if (previous && previous.instanceId !== next.instanceId) {
 		void flushDraft(previous);
-		discardCommentDraft(commentDraftScope(previous));
+		dropCommentDraft(commentDraftScope(previous));
 	}
 	return next;
 }
@@ -112,33 +116,46 @@ async function load(options: LoadOptions): Promise<void> {
 		// admission; a document_live refusal leaves this draft available to copy.
 		const revision = await fetchRevision(target.path, target.projectId, draft.target.artifactId);
 		if (!isCurrent()) return;
-		if (!revision.exists) { options.onUnavailable(); return; }
+		if (!revision.exists && !revision.gone) { options.onUnavailable(); return; }
 		if (revision.artifact_id) enrichDraftTarget(target, revision.artifact_id);
-		if (!revision.writable || !await flushDraft(target)) {
+		// With no file at the path the save is refused, and that refusal tells the person where it went, beside their text.
+		const writable = revision.writable || !revision.exists;
+		if (!writable || !await flushDraft(target)) {
 			if (isCurrent()) options.onReady({ text: existingDraft(target)?.editText ?? draft.editText,
-				artifactId: revision.artifact_id ?? draft.target.artifactId, writable: revision.writable,
+				artifactId: revision.artifact_id ?? draft.target.artifactId, writable,
 				freshness: revision.freshness, revision: null, live: null });
 			return;
 		}
 	}
 	if (!isCurrent()) return;
 	const effective = withDraftArtifactId(target);
-	const response = await fetchContent(effective.path, {
-		projectId: effective.projectId, threadId: effective.threadId, liveOpen: true,
-	});
+	let response: DocContent;
+	try {
+		response = await fetchContent(effective.path, {
+			projectId: effective.projectId, threadId: effective.threadId, liveOpen: true,
+		});
+	} catch (error) {
+		// A live document open in this tab keeps its text under the file-gone line, which a move by CORSIA never shows.
+		const held = get(liveDocumentBindings)[target.instanceId];
+		if (!held || !isMissing(error)) throw error;
+		if ((await fetchRevision(target.path, target.projectId, held.artifactId)).gone !== 'missing') throw error;
+		if (isCurrent()) options.onReady({ text: held.text.toString(), artifactId: held.artifactId, writable: held.writable,
+			freshness: null, revision: null, live: held });
+		return;
+	}
 	if (!isCurrent()) return;
 	options.onSnapshot(existingDraft(target)?.editText ?? response.text);
-	const live = await openLiveDocument(effective, response.artifact?.id);
+	const live = await openLiveDocument(effective, response.artifact?.id, response.writable !== false);
 	if (!isCurrent()) return;
 	if (live && typeof live !== 'string') {
 		options.onReady({ text: live.text.toString(), artifactId: live.artifactId, writable: live.writable,
-			freshness: response.freshness, ownership: response.ownership, revision: null, live, history: response.history === true, emailDraft: response.email_draft ?? null });
+			freshness: response.freshness, ownership: response.ownership, revision: null, live, history: response.history === true, historyPath: response.history_path ?? null, emailDraft: response.email_draft ?? null });
 		// A device copy replayed on reopen changes the document without an edit, so no autosave ever asks for the
 		// file write: request it only when that replay left the file behind the live text. A replay that matches the
 		// file is already written, so closing the tab owes no flush for it.
 		if (live.writable && live.durability.unwritten) {
 			if (live.text.toString() !== response.text) void flushDraft(effective);
-			else live.durability.written(live.durability.snapshot().localGeneration);
+			else live.durability.matchesFile();
 		}
 		return;
 	}

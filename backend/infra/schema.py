@@ -1,11 +1,13 @@
 """SQLite schema DDL used by database initialization."""
 from infra.accounts_schema import ACCOUNTS_SCHEMA_SQL
 from infra.action_drafts_schema import ACTION_DRAFTS_SCHEMA_SQL
+from infra.activity_draft_ack_schema import ACTIVITY_DRAFT_ACK_SCHEMA_SQL
 from infra.email_screens_schema import EMAIL_SCREENS_SCHEMA_SQL
 from infra.fact_extraction_schema import FACT_EXTRACTION_SCHEMA_SQL
 from infra.event_rule_schema import EVENT_RULE_SCHEMA_SQL
 from infra.event_watch_schema import EXPECTED_EVENT_WATCH_SCHEMA_SQL
 from infra.artifact_identity_schema import ARTIFACT_IDENTITY_SCHEMA_SQL
+from infra.artifact_registration_schema import ARTIFACT_REGISTRATION_SCHEMA_SQL
 from infra.bulletin_schema import BULLETIN_SCHEMA_SQL
 from infra.connection_schema import CONNECTION_SCHEMA_SQL
 from infra.connected_accounts_schema import CONNECTED_ACCOUNTS_SCHEMA_SQL
@@ -17,16 +19,19 @@ from infra.doc_comments_schema import DOCUMENT_SCHEMA_SQL
 from infra.continuation_schema import CONTINUATION_SCHEMA_SQL
 from infra.continuity_schema import CONTINUITY_SCHEMA_SQL
 from infra.continuity_staging import STAGING_SCHEMA_SQL
+from infra.dead_letter_schema import DEAD_LETTER_SCHEMA_SQL
 from infra.delivery_foundation_schema import DELIVERY_FOUNDATION_SCHEMA_SQL
 from infra.artifact_relocation_schema import ARTIFACT_RELOCATION_SCHEMA_SQL
 from infra.held_replies_schema import HELD_REPLIES_SCHEMA_SQL
 from infra.host_access_schema import HOST_ACCESS_LEASE_SCHEMA_SQL
 from infra.key_store_schema import KEY_STORE_SCHEMA_SQL
+from infra.keep_schema import KEEP_SCHEMA_SQL, KEEP_INVALIDATION_TRIGGERS
 from infra.learning_schema import LEARNING_INDEX_SQL
 from infra.lesson_placement_check_schema import LESSON_PLACEMENT_CHECK_SCHEMA_SQL
 from infra.managed_process_schema import MANAGED_PROCESS_SCHEMA_SQL
 from infra.measurement_schema import MEASUREMENT_BREAKS_SCHEMA_SQL, MEASUREMENT_INDEX_SQL
 from infra.message_schema import MESSAGE_SCHEMA_SQL
+from infra.model_profiles_schema import MODEL_PROFILES_SCHEMA_SQL
 from infra.outcome_events_schema import OUTCOME_EVENTS_SCHEMA_SQL
 from infra.plan_liveness_schema import PLAN_LIVENESS_SCHEMA_SQL
 from infra.plan_schema import STRUCTURED_PLAN_SCHEMA_SQL
@@ -34,12 +39,13 @@ from infra.presence_schema import PRESENCE_SCHEMA_SQL
 from infra.project_policy_schema import PROJECT_INFERENCE_POLICY_TABLE_SQL, PROJECT_REPO_POLICY_TABLE_SQL
 from infra.provider_availability_schema import PROVIDER_AVAILABILITY_TABLE_SQL
 from infra.scoped_history_indexes import SCOPED_HISTORY_INDEX_SQL
+from infra.activity_ranking_schema import ACTIVITY_RANKING_SQL, ASK_PLACES_SCHEMA_SQL
 from infra.settings_schema import SETTINGS_SCHEMA_SQL
 from infra.thread_updates_schema import THREAD_UPDATES_SCHEMA_SQL
 from infra.usage_schema import USAGE_SCHEMA_SQL
 from infra.webhook_delivery_schema import WEBHOOK_DELIVERY_SCHEMA_SQL
 from infra.write_hold_indexes import WRITE_HOLD_INDEX_SQL
-SCHEMA_VERSION = 200
+SCHEMA_VERSION = 241
 SCHEMA_SQL = f"""
     {SETTINGS_SCHEMA_SQL}
     {BULLETIN_SCHEMA_SQL}
@@ -122,23 +128,13 @@ SCHEMA_SQL = f"""
     {STAGING_SCHEMA_SQL}
     {CONTINUITY_SCHEMA_SQL}
     {PRESENCE_SCHEMA_SQL}
-    {THREAD_UPDATES_SCHEMA_SQL}{ACTION_DRAFTS_SCHEMA_SQL}{EMAIL_SCREENS_SCHEMA_SQL}
+    {THREAD_UPDATES_SCHEMA_SQL}{ACTION_DRAFTS_SCHEMA_SQL}{ACTIVITY_DRAFT_ACK_SCHEMA_SQL}{EMAIL_SCREENS_SCHEMA_SQL}
     {OUTCOME_EVENTS_SCHEMA_SQL}
     {LESSON_PLACEMENT_CHECK_SCHEMA_SQL}
     {PROVIDER_AVAILABILITY_TABLE_SQL};
-    CREATE TABLE IF NOT EXISTS model_profiles (
-        model_id TEXT PRIMARY KEY,
-        context_window INTEGER,
-        temperature REAL,
-        parallel_slots INTEGER DEFAULT 1,
-        reasoning_budget INTEGER DEFAULT -1,
-        flash_attention INTEGER DEFAULT 1,
-        custom_args TEXT,
-        max_tokens INTEGER,
-        updated_at TEXT
-    );
-        CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(thread_id, created_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq
+    {MODEL_PROFILES_SCHEMA_SQL}
+        CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_thread_seq
         ON messages(thread_id, seq);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_input_order
         ON messages(thread_id, input_order) WHERE input_order IS NOT NULL;
@@ -205,7 +201,7 @@ SCHEMA_SQL = f"""
         )
     );
     CREATE INDEX IF NOT EXISTS idx_active_turns_status ON active_turns(status);
-    CREATE INDEX IF NOT EXISTS idx_active_turns_session ON active_turns(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_active_turns_thread ON active_turns(thread_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_active_turns_one_active
         ON active_turns(thread_id)
         WHERE status IN ('running','waiting_retry');
@@ -321,17 +317,7 @@ SCHEMA_SQL = f"""
     );
     {WEBHOOK_DELIVERY_SCHEMA_SQL}
 
-    CREATE TABLE IF NOT EXISTS dead_letter_events (
-        id TEXT PRIMARY KEY,
-        internal_event TEXT NOT NULL,
-        external_id TEXT,
-        reason TEXT NOT NULL,
-        payload_json TEXT,
-        status TEXT NOT NULL DEFAULT 'parked',
-        created_at TEXT NOT NULL, code_named INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_dead_letter_status
-        ON dead_letter_events(status, created_at);
+    {DEAD_LETTER_SCHEMA_SQL}
     {CONNECTION_SCHEMA_SQL}
     {VENDOR_SUBSCRIPTION_SCHEMA_SQL}
     {EXPECTED_EVENT_WATCH_SCHEMA_SQL}
@@ -386,25 +372,9 @@ SCHEMA_SQL = f"""
     {PLAN_LIVENESS_SCHEMA_SQL}
 
     {ARTIFACT_IDENTITY_SCHEMA_SQL}
-    -- tmp is retired/inert (superseded by artifact_identities.retention); kept
-    -- only because SQLite ALTER TABLE cannot drop a column in place.
-    CREATE TABLE IF NOT EXISTS artifact_registrations (
-        id TEXT PRIMARY KEY,
-        artifact_id TEXT NOT NULL REFERENCES artifact_identities(id),
-        parent_thread_id TEXT NOT NULL,
-        relationship_state TEXT NOT NULL DEFAULT 'owner-active',
-        tmp INTEGER NOT NULL DEFAULT 0,
-        surfacing TEXT NOT NULL DEFAULT 'visible' CHECK (surfacing IN ('visible', 'quiet', 'settled')),
-        origin_plan_node_id TEXT, retired_at TEXT,
-        metadata TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        UNIQUE(artifact_id, parent_thread_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_artifact_registrations_thread
-        ON artifact_registrations(parent_thread_id, updated_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_artifact_registrations_artifact
-        ON artifact_registrations(artifact_id, relationship_state);
+    {KEEP_SCHEMA_SQL}
+    {ARTIFACT_REGISTRATION_SCHEMA_SQL}
+    {';'.join(KEEP_INVALIDATION_TRIGGERS)};
 
     -- Minimal filesystem/registry handoff journal. A durable shared write
     -- cannot be one transaction across SQLite and the filesystem, so startup
@@ -457,7 +427,7 @@ SCHEMA_SQL = f"""
         ON artifact_registration_events(affected_thread_id, created_at DESC);
 
     -- Idempotent receipts for artifact_reconcile apply: one row per
-    -- (artifact, identity version, owner session) action so a replayed apply
+    -- (artifact, identity version, owner thread) action so a replayed apply
     -- never double-mutates lifecycle.
     CREATE TABLE IF NOT EXISTS artifact_reconcile_receipts (
         id TEXT PRIMARY KEY,
@@ -470,7 +440,7 @@ SCHEMA_SQL = f"""
         created_at TEXT NOT NULL,
         UNIQUE(artifact_id, identity_version, thread_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_session
+    CREATE INDEX IF NOT EXISTS idx_artifact_reconcile_receipts_thread
         ON artifact_reconcile_receipts(thread_id, created_at DESC);
 
     {ARTIFACT_RELOCATION_SCHEMA_SQL}
@@ -478,5 +448,5 @@ SCHEMA_SQL = f"""
     {DOCUMENT_SCHEMA_SQL}
     {MEASUREMENT_BREAKS_SCHEMA_SQL}{MEASUREMENT_INDEX_SQL}
     {WRITE_HOLD_INDEX_SQL}{SCOPED_HISTORY_INDEX_SQL}
-    {LEARNING_INDEX_SQL}
+    {LEARNING_INDEX_SQL}{ACTIVITY_RANKING_SQL}{ASK_PLACES_SCHEMA_SQL}
 """

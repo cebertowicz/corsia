@@ -13,7 +13,7 @@ from llm.providers.openai import _ARESPONSES_KWARGS  # noqa: E402
 
 
 def test_litellm_drop_params_is_off():
-    import llm  # noqa: F401  (side-effect import: sets the flag)
+    import llm.router  # noqa: F401  (side-effect import: sets the flag)
     assert litellm.drop_params is False
 
 

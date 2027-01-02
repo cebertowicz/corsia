@@ -41,11 +41,11 @@ async def _prepare_native_context(
     from core.context_builder import ContextBuilder
     import infra.preflight_render as preflight_render
     from infra import send_service, send_preflight
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
 
     projection = _projection()
     target = _target("native")
-    _insert_session(
+    _insert_thread(
         thread_id,
         user_id="owner",
         model=target.catalog_id,

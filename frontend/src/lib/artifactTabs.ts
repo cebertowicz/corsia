@@ -20,7 +20,9 @@ import {
 	openSubagentTab as openAuxiliarySubagentTab,
 } from './artifactAuxiliaryTabs';
 import { relocatedTitle } from './artifactTabTitle';
+export { renameTab } from './artifactTabTitle';
 import { isTabChanged } from './artifactTabStatus';
+import { landingOf, withLanding } from './artifactTabLanding';
 export { isTabChanged } from './artifactTabStatus';
 import { restoreWorkspace as restorePersistedWorkspace } from './artifactWorkspaceRestore';
 import type {
@@ -91,7 +93,7 @@ export function openTab(ws: ThreadArtifactWorkspace, input: OpenArtifactInput): 
 		if (input.artifactId && !tabs[existing].artifactId) {
 			tabs[existing] = { ...tabs[existing], artifactId: input.artifactId };
 		}
-		if (input.landOn) tabs[existing] = { ...tabs[existing], landOn: input.landOn };
+		if (input.landOn) tabs[existing] = withLanding(tabs[existing], input);
 		return {
 			...ws,
 			tabs,
@@ -110,7 +112,7 @@ export function openTab(ws: ThreadArtifactWorkspace, input: OpenArtifactInput): 
 		loadedRevision: null,
 		latestRevision: null,
 		status: 'loading',
-		...(input.landOn ? { landOn: input.landOn } : {}),
+		...landingOf(input),
 	};
 	return {
 		...ws,
@@ -182,6 +184,7 @@ function commitTab(ws: ThreadArtifactWorkspace, idx: number, next: ArtifactTab, 
 		status: next.status,
 		loadedRevision: keepIdx === idx ? next.loadedRevision : tabs[keepIdx].loadedRevision,
 		latestRevision: next.latestRevision ?? tabs[keepIdx].latestRevision,
+		visitId: tabs[keepIdx].visitId && tabs[dropIdx].visitId, // the chat's, if either was
 	};
 	const droppedId = tabs[dropIdx].instanceId;
 	const merged = tabs.filter((_, i) => i !== dropIdx);
@@ -208,7 +211,8 @@ export function applyLoadSignal(ws: ThreadArtifactWorkspace, signal: TabLoadSign
 	const idx = ws.tabs.findIndex((t) => t.instanceId === signal.instanceId);
 	if (idx < 0) return null;
 	const prev = ws.tabs[idx];
-	if (prev.kind !== 'document') return null;
+	// An unavailable tab shows no viewer: this load began before that, and only a revision check brings the file back.
+	if (prev.kind !== 'document' || prev.status === 'unavailable') return null;
 	const loaded = signal.status === 'ready' && !!signal.revision;
 	// A ready signal that makes no claim about write access keeps what the tab last knew.
 	const readonly = signal.writable === false || (signal.writable === undefined && prev.status === 'readonly');
@@ -280,15 +284,6 @@ export function applyOwnSave(ws: ThreadArtifactWorkspace, instanceId: string, re
 	if (prev.loadedRevision === revision && prev.latestRevision === revision) return null;
 	const tabs = ws.tabs.slice();
 	tabs[idx] = { ...prev, loadedRevision: revision, latestRevision: revision };
-	return { ...ws, tabs };
-}
-
-/** Renames a tab once the server reports the document's real title. */
-export function renameTab(ws: ThreadArtifactWorkspace, instanceId: string, title: string): ThreadArtifactWorkspace | null {
-	const idx = ws.tabs.findIndex((t) => t.instanceId === instanceId);
-	if (idx < 0 || !title || ws.tabs[idx].title === title) return null;
-	const tabs = ws.tabs.slice();
-	tabs[idx] = { ...tabs[idx], title };
 	return { ...ws, tabs };
 }
 

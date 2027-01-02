@@ -10,13 +10,22 @@ afterEach(() => { if (component) unmount(component); component = null; host?.rem
 function target() { host = document.createElement('div'); document.body.appendChild(host); return host; }
 describe('Avatar accessibility', () => {
 	it('names a standalone avatar and hides one beside named text', () => {
-		component = mount(Avatar, { target: target(), props: { name: 'Quality Gate', color: 'red' } }); flushSync();
-		expect(host.querySelector('.avatar')?.getAttribute('aria-label')).toBe('Quality Gate');
-		unmount(component); component = mount(Avatar, { target: host, props: { name: 'Quality Gate', color: 'red', hidden: true } }); flushSync();
+		component = mount(Avatar, { target: target(), props: { name: 'Quiet Garden', color: 'red' } }); flushSync();
+		expect(host.querySelector('.avatar')?.getAttribute('aria-label')).toBe('Quiet Garden');
+		unmount(component); component = mount(Avatar, { target: host, props: { name: 'Quiet Garden', color: 'red', hidden: true } }); flushSync();
 		expect(host.querySelector('.avatar')?.getAttribute('aria-hidden')).toBe('true');
 	});
+	it('opts into a separate badge only for the one-avatar mode', () => {
+		component = mount(AvatarStack, { target: target(), props: { max: 1, separateMore: true, people: [
+			{ name: 'Reader', color: 'red', detail: 'read' }, { name: 'Writer', color: 'blue' },
+		] } }); flushSync();
+		expect(host.querySelector('.stack.separate-more > .participant-trigger')).not.toBeNull();
+		expect(host.querySelector('.stack.separate-more > .more')).not.toBeNull();
+		expect(avatarStackSource).toContain('.stack.separate-more > .more { margin-left: var(--space-1); }');
+	});
+
 	it('names the people summarized by +N', () => {
-		component = mount(AvatarStack, { target: target(), props: { people: [{ name: 'Quality Gate', color: 'red' }, { name: 'Bugs', color: 'amber' }, { name: 'Context & Memory', color: 'blue' }, { name: 'Structured Plans', color: 'green' }] } }); flushSync();
+		component = mount(AvatarStack, { target: target(), props: { people: [{ name: 'Quiet Garden', color: 'red' }, { name: 'Bugs', color: 'amber' }, { name: 'Context & Memory', color: 'blue' }, { name: 'Structured Plans', color: 'green' }] } }); flushSync();
 		const more = host.querySelector('.more');
 		expect(host.querySelector('.stack')?.getAttribute('role')).toBe('group');
 		expect(more?.getAttribute('aria-label')).toBeNull();
@@ -115,12 +124,12 @@ describe('Avatar accessibility', () => {
 
 	it('names the reader in the detail, not only in the accessible label', () => {
 		component = mount(AvatarStack, { target: target(), props: { people: [
-			{ id: 'agent-a', name: 'Product Experience', color: 'red', detail: 'read 2 min ago' },
+			{ id: 'agent-a', name: 'Picture Exhibition', color: 'red', detail: 'read 2 min ago' },
 		] } });
 		flushSync();
 		host.querySelector<HTMLButtonElement>('.participant-trigger')!.focus();
 		flushSync();
-		expect(document.body.querySelector('[role="dialog"]')?.textContent).toBe('Product Experience · read 2 min ago');
+		expect(document.body.querySelector('[role="dialog"]')?.textContent).toBe('Picture Exhibition · read 2 min ago');
 	});
 
 	it('gives plain and detail avatars the same phone slot so the stack spaces evenly', () => {

@@ -14,7 +14,7 @@ import pytest
 
 from infra.database import get_db
 from plans import admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import (
     add_task,
     bash_probe,
@@ -32,8 +32,8 @@ async def test_file_and_mixed_shell_calls_after_a_return_follow_the_new_selectio
     isolated_db,
 ):
     """After a completion return, file and shell calls follow the new selection."""
-    parent_id = mk_session("file-shell-parent")
-    child_id = mk_session("file-shell-child", spawned_by=parent_id)
+    parent_id = mk_thread("file-shell-parent")
+    child_id = mk_thread("file-shell-child", spawned_by=parent_id)
     db = get_db()
     identity = open_turn(db, child_id)
     plan = service.ensure_plan("thread", child_id, db=db)

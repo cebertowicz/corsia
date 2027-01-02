@@ -42,17 +42,55 @@ describe('Menu', () => {
 		key('ArrowUp'); expect(document.activeElement).toBe(entries()[1]);
 	});
 
+	it('reaches an unavailable item with the arrows and every item after it, in both directions', () => {
+		render();
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[1]);
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[2]);
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[0]);
+		key('ArrowUp'); expect(document.activeElement).toBe(entries()[2]);
+		key('ArrowUp'); expect(document.activeElement).toBe(entries()[1]);
+	});
+
+	it('does nothing when an unavailable item is chosen', () => {
+		const { onSelect } = render();
+		entries()[1].click();
+		expect(onSelect).not.toHaveBeenCalled();
+	});
+
+	it('keeps focus moving through the items while every item is held', () => {
+		const { onSelect } = render({ busy: true });
+		expect(document.activeElement).toBe(entries()[0]);
+		key('ArrowDown'); expect(document.activeElement).toBe(entries()[1]);
+		entries()[1].click();
+		expect(onSelect).not.toHaveBeenCalled();
+	});
+
+	it('goes to the last item on ArrowUp from the menu itself', () => {
+		render();
+		menu().focus();
+		key('ArrowUp'); expect(document.activeElement).toBe(entries()[2]);
+	});
+
 	it('reports the chosen verb, draws a destructive one in red and disables what is unavailable', () => {
 		const { onSelect } = render();
 		entries()[0].click();
 		expect(onSelect).toHaveBeenCalledWith('pin');
-		expect(entries()[1].disabled).toBe(true);
+		expect(entries()[1].getAttribute('aria-disabled')).toBe('true');
+		expect(entries()[0].hasAttribute('aria-disabled')).toBe(false);
 		expect(entries()[2].classList.contains('danger')).toBe(true);
+	});
+
+	it('reads a detail after its label with a pause, and an item without one by its label alone', () => {
+		render({ items: [{ id: 'tomorrow', label: 'Tomorrow', detail: 'Fri, Dec 19' }, ITEMS[0]] });
+		// Without a name of its own the button would read its text as one run, 'TomorrowFri, Dec 19'.
+		expect(entries().map((item) => item.getAttribute('aria-label'))).toEqual(['Tomorrow, Fri, Dec 19', null]);
+		expect(entries().map((item) => item.textContent)).toEqual(['TomorrowFri, Dec 19', 'Pin']);
+		expect(entries()[0].querySelector('.detail')!.textContent).toBe('Fri, Dec 19');
 	});
 
 	it('holds every item while an action is in flight', () => {
 		render({ busy: true });
-		expect(entries().every((item) => item.disabled)).toBe(true);
+		expect(entries().every((item) => item.getAttribute('aria-disabled') === 'true')).toBe(true);
 	});
 
 	it('closes on Escape and on a click outside', () => {

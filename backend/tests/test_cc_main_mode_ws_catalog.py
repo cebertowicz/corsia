@@ -46,9 +46,9 @@ class TestCCAttachments:
             async def send_json(self, m):
                 pass
 
-        session = main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone()
+        thread = main_db.execute("SELECT * FROM threads WHERE id='main-1'").fetchone()
         await ws_mod._handle_cc_main_message(
-            _WS(), session, "main-1", "look at this",
+            _WS(), thread, "main-1", "look at this",
             [{"file_id": "f", "filename": "a.png"}],
             msg_id="m9", now="t", is_retry=False, is_edited=False)
         sent = feed.call_args.args[1]
@@ -180,11 +180,9 @@ class TestModelsCatalog:
     @pytest.mark.asyncio
     async def test_models_missing_context_window_are_not_ready(self, monkeypatch):
         import api.models as am
-        from llm import capabilities
         from llm import catalog as model_catalog
         from llm import network_discovery
 
-        monkeypatch.setattr(capabilities, "get_active_local_threads", lambda _active: [])
         monkeypatch.setattr(network_discovery, "get_servers", lambda: [
             {"id": "srv-local", "status": "online"},
         ])

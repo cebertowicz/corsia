@@ -1,5 +1,6 @@
 import { Marked, type RendererObject, type Tokens } from 'marked';
-import DOMPurify from 'dompurify';
+import { CONFIRMATION_HOLD_MS } from './confirmationHold';
+import { cleanDrawn } from './drawnMarkup';
 
 const LANG_CONFIG: Record<string, { keywords: string[]; commentSingle: string; commentMultiStart: string; commentMultiEnd: string }> = {
 	js: { keywords: ['const','let','var','function','return','if','else','for','while','class','import','export','from','default','async','await','new','this','typeof','interface','type','extends','implements','try','catch','throw','switch','case','break','continue','null','undefined','true','false','of','in'], commentSingle: '//', commentMultiStart: '/*', commentMultiEnd: '*/' },
@@ -152,20 +153,13 @@ const _MD_CACHE_MAX = 200;
 let _clientReady = false;
 
 /**
- * One-time, browser-only setup for the sanitized render path. Installs (1) a DOMPurify
- * hook that forces `rel="noopener noreferrer"` on any `target="_blank"` link (so a raw-HTML
- * link in untrusted source can't tabnab), and (2) a single delegated click listener that
- * drives the code-block "Copy" button — replacing the inline `onclick` that sanitization
- * strips. Delegation is one listener for all blocks, with no per-render binding cost.
+ * One-time, browser-only setup: a single delegated click listener that drives the code-block
+ * "Copy" button, since drawn text carries no inline `onclick`. Delegation is one listener for
+ * all blocks, with no per-render binding cost.
  */
 function ensureClientSetup(): void {
 	if (_clientReady || typeof document === 'undefined') return;
 	_clientReady = true;
-	DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-		if (node.nodeName === 'A' && node.getAttribute('target') === '_blank') {
-			node.setAttribute('rel', 'noopener noreferrer');
-		}
-	});
 	document.addEventListener('click', (e) => {
 		const btn = (e.target as Element | null)?.closest?.('.copy-btn');
 		if (!btn) return;
@@ -173,7 +167,7 @@ function ensureClientSetup(): void {
 		if (!code) return;
 		void navigator.clipboard.writeText(code.textContent ?? '').then(() => {
 			btn.textContent = 'Copied';
-			setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+			setTimeout(() => { btn.textContent = 'Copy'; }, CONFIRMATION_HOLD_MS);
 		});
 	});
 }
@@ -181,10 +175,9 @@ function ensureClientSetup(): void {
 /**
  * Render markdown source to sanitized HTML. The output is the trust boundary for every
  * `{@html renderMarkdown(...)}` consumer (chat, tool-activity, conversation viewer, the
- * documents table widget): DOMPurify strips scripts, inline event handlers, and
- * `javascript:` URLs while preserving the renderer's structure (tables + alignment, code
- * blocks, highlight spans, links, the copy button). `target` is kept so external links
- * still open in a new tab.
+ * documents table widget): `cleanDrawn` keeps only what `drawnMarkup.ts` lists, which holds
+ * all the renderer writes (tables + alignment, code blocks, highlight spans, checklists,
+ * links, the copy button). Markup added to the renderer above needs its place in that list.
  */
 export function renderMarkdown(text: string): string {
 	if (!text) return '';
@@ -202,7 +195,7 @@ export function renderMarkdown(text: string): string {
 
 	ensureClientSetup();
 	const html = marked.parse(text, { async: false }) as string;
-	const result = DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+	const result = cleanDrawn(html);
 
 	if (_mdCache.size >= _MD_CACHE_MAX) {
 		const firstKey = _mdCache.keys().next().value;

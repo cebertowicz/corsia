@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { expect, type Page, type APIRequestContext, type Locator } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from './corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from './corsia';
 import { isolatedDb } from './heldComments';
+import { openDetails } from './documentBar';
 import { injectMessage } from './mock';
 
 export const LONG_NAME = 'Community outreach and neighbourhood volunteer coordination for the Garden Volunteers';
@@ -11,12 +12,13 @@ const AGENT_NAMES = ['Research coordinator', 'Community outreach', 'Garden volun
 /**
  * A registered planning document owned by the agent "Release planning", supervised by "Research coordinator", in a
  * scope with a few more agents ("Community outreach" has a paused plan). Returns `open(page)`, which opens the
- * document beside that agent's chat, and the ids a spec needs to move the document into another ownership state.
+ * document beside that agent's chat and then its Details, where the owner and supervisor are, and the ids a spec needs
+ * to move the document into another ownership state.
  */
 export async function seedOwnedDocument(page: Page, request: APIRequestContext, heading = 'Project planning') {
-	const owner = await createSession(request, 'Release planning');
+	const owner = await createThread(request, 'Release planning');
 	const agents: string[] = [];
-	for (const name of AGENT_NAMES) agents.push(await createSession(request, name));
+	for (const name of AGENT_NAMES) agents.push(await createThread(request, name));
 	isolatedDb([
 		"for agent in sys.argv[2:]: connection.execute(\"UPDATE threads SET agent_enabled=1, agent_status='active' WHERE id=?\", (agent,))",
 		"connection.execute(\"INSERT INTO plans(id,owner_kind,owner_id,state,created_at,updated_at) VALUES (?, 'thread', ?, 'paused', '2026-01-01', '2026-01-01')\", ('paused-' + sys.argv[4], sys.argv[4]))",
@@ -51,6 +53,7 @@ export async function seedOwnedDocument(page: Page, request: APIRequestContext, 
 		if ((target.viewportSize()?.width ?? 0) <= 768) await target.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await target.getByText('Release planning', { exact: true }).first().click();
 		await expect(target.locator('.cm-content .cm-md-h1')).toBeVisible();
+		await openDetails(target);
 		await expect(ownerItem(target)).toBeVisible();
 	}
 	/**

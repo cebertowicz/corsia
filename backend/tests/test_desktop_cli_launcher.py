@@ -13,12 +13,12 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture
 def launcher(tmp_path):
     resources = tmp_path / "CORSIA test.app" / "Contents" / "Resources"
-    for directory in ("bin", "scripts", "python/bin"):
+    for directory in ("bin", "scripts", "python314t/bin"):
         (resources / directory).mkdir(parents=True)
     entry = resources / "bin" / "corsia"
     shutil.copy(ROOT / "desktop/scripts/corsia", entry)
     for target, label in ((resources / "scripts/corsia", "lifecycle"),
-                          (resources / "python/bin/python3", "python")):
+                          (resources / "python314t/bin/python3", "python")):
         target.write_text(f'#!/bin/sh\nprintf "{label}\\n"\nprintf "<%s>\\n" "$@"\nexit 37\n')
         target.chmod(0o755)
     link = tmp_path / "corsia"

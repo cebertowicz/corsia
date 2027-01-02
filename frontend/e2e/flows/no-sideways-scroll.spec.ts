@@ -3,9 +3,10 @@ import { expect, type APIRequestContext, type Page, type TestInfo } from '@playw
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { agentsBody, createAgent, createProject, kpiBody, mockAveragePeriods, mockPeriod, mockWindows, selectProjectScope, sizeCoverage } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
+import { loaded, measure, overrunDetail, sidewaysScrollers } from '../support/sidewaysScroll';
 
 /**
  * No page scrolls sideways on a phone.
@@ -25,20 +26,6 @@ import { waitForMainSlideToSettle } from '../support/sidebar';
 
 const PHONE = { width: 393, height: 851 };
 const FRONTEND = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-
-/**
- * Regions that scroll sideways on purpose, each named by the exact region a
- * reader reaches. Add one only with a reason the content stays usable: the
- * Agents table keeps its own focusable, labelled region, so the page around it
- * does not move. A selector must name that one region (role and label), never a
- * shared class, so an unrelated wrapper does not inherit the exemption.
- */
-const ALLOWED_SCROLL_REGIONS: { selector: string; why: string }[] = [
-	{
-		selector: '.table-wrap[role="region"][aria-label^="Agents table"]',
-		why: 'the Agents table is a labelled, focusable region that scrolls on its own',
-	},
-];
 
 /** Routes that no reader reaches, each with the reason it is not measured. */
 const EXCLUDED_ROUTES: Record<string, string> = {
@@ -122,103 +109,9 @@ async function discoverSettingTabs(page: Page): Promise<string[]> {
 	return requireMeasuredTabLabels(await rows.allInnerTexts(), SETTINGS_TAB_CONTENT, 'the rendered phone settings root list');
 }
 
-// ---- Measuring ------------------------------------------------------------
-
-type Offender = { element: string; scrollWidth: number; clientWidth: number; overruns: Overrun[] };
-
-/**
- * Failure-only evidence for the element that actually reaches past the failing
- * pane's right edge. `box` is the element's own rect; `text` is the widest
- * raw fragment geometry of a direct text node, which matters because a stretched flex
- * item (`.card-value`) keeps its box inside its cell while its text spills past
- * it, so a box-only reading can find nothing. Carries geometry and CSS only --
- * never page text.
- */
-type Overrun = {
-	kind: 'box' | 'text';
-	element: string;
-	rightEdge: number;
-	width: number;
-	minWidth: string;
-	whiteSpace: string;
-	position: string;
-	clip: string;
-	clipPath: string;
-};
-
-async function sidewaysScrollers(page: Page): Promise<Offender[]> {
-	const allowed = ALLOWED_SCROLL_REGIONS.map((region) => region.selector);
-	return page.evaluate((allowedSelectors) => {
-		const name = (el: Element) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${typeof el.className === 'string' && el.className ? `.${el.className.trim().split(/\s+/).slice(0, 3).join('.')}` : ''}`;
-		const styleOf = (el: Element) => {
-			const style = getComputedStyle(el);
-			return { minWidth: style.minWidth, whiteSpace: style.whiteSpace, position: style.position, clip: style.clip, clipPath: style.clipPath };
-		};
-		/** Potential overrun from raw direct-text fragment geometry; painting is unproved. */
-		const textOverrun = (el: Element, paneRight: number): Overrun | null => {
-			// Range geometry ignores clipping. Exclude explicit self-clipping only
-			// from text ranking; keep box records and offender detection unchanged.
-			const own = getComputedStyle(el);
-			if (own.clip !== 'auto' || own.clipPath !== 'none') return null;
-			let widest: Overrun | null = null;
-			let widestRight = -Infinity;
-			for (const node of Array.from(el.childNodes)) {
-				if (!(node instanceof Text) || !node.nodeValue?.trim()) continue;
-				const range = document.createRange();
-				range.selectNodeContents(node);
-				for (const rect of Array.from(range.getClientRects())) {
-					if (rect.right > widestRight) {
-						widestRight = rect.right;
-						widest = { kind: 'text', element: name(el), rightEdge: Math.round(rect.right - paneRight), width: Math.round(rect.width), ...styleOf(el) };
-					}
-				}
-			}
-			return widest;
-		};
-		const candidates = [document.documentElement, document.body, ...Array.from(document.querySelectorAll<HTMLElement>('*'))];
-		return candidates
-			.filter((el) => el === document.documentElement || el === document.body || /auto|scroll/.test(getComputedStyle(el).overflowX))
-			.filter((el) => el.scrollWidth > el.clientWidth + 1)
-			.filter((el) => !allowedSelectors.some((selector) => el.matches(selector)))
-			.map((el) => {
-				const paneRight = el.getBoundingClientRect().right;
-				const overruns: Overrun[] = [];
-				const record = (target: Element) => {
-					const box = target.getBoundingClientRect();
-					overruns.push({ kind: 'box', element: name(target), rightEdge: Math.round(box.right - paneRight), width: Math.round(box.width), ...styleOf(target) });
-					const text = textOverrun(target, paneRight);
-					if (text) overruns.push(text);
-				};
-				record(el);
-				for (const child of Array.from(el.querySelectorAll<HTMLElement>('*'))) {
-					// A descendant inside a deliberately scrolling region (the Agents
-					// table) stays inside its own box, so it is excluded here rather
-					// than allowed to report as the widest overrun and mask the cause.
-					if (allowedSelectors.some((selector) => child.closest(selector) !== null)) continue;
-					record(child);
-				}
-				return {
-					element: name(el),
-					scrollWidth: el.scrollWidth,
-					clientWidth: el.clientWidth,
-					overruns: overruns.filter((entry) => entry.rightEdge > 1).sort((a, b) => b.rightEdge - a.rightEdge).slice(0, 5),
-				};
-			});
-	}, allowed);
-}
-
-/** The unchanged offender verdict, plus potential box and text overruns. */
-function overrunDetail(offender: Offender): string {
-	if (!offender.overruns.length) return ' [no box or text overrun found; cause unobserved]';
-	return ` [widest overruns: ${offender.overruns
-		.slice(0, 5)
-		.map((entry) => `${entry.kind === 'text' ? 'text (potential; unclippedness unproved)' : 'box'} ${entry.element} right+${entry.rightEdge}px w=${entry.width} min-width=${entry.minWidth} white-space=${entry.whiteSpace} position=${entry.position} clip=${entry.clip} clip-path=${entry.clipPath}`)
-		.join(' | ')}]`;
-}
-
 // ---- Populated disposable data -------------------------------------------
 
-type Seed = { projectId: string; projectName: string; agentId: string; agentTitle: string };
+type Seed = { projectId: string; projectName: string; agentId: string; agentTitle: string; chatTitle: string };
 
 /** One unbroken token wider than a phone: what a pasted URL or hash does to a row. */
 const LONG_TOKEN = `example.test/${'z'.repeat(90)}`;
@@ -251,7 +144,7 @@ const DEBUG_VERSION = {
 /**
  * Create the project and agent on the disposable backend and answer the four
  * reads whose real data the disposable instance cannot populate: measurement,
- * the Activity plan index, the agent's transcript, and Debug version data.
+ * the Activity queue, the agent's transcript, and Debug version data.
  * `hold` and `versionHold` let negative controls withhold a required read
  * until they choose to release it.
  */
@@ -268,6 +161,8 @@ async function seed(
 	const project = await createProject(request, `Phone guard project ${suffix} with-a-long-unbroken-name-${'x'.repeat(28)}`);
 	const agentTitle = `Phone guard agent ${suffix}-${'y'.repeat(28)}`;
 	const agentId = await createAgent(request, agentTitle, project.id);
+	const chatTitle = `Phone guard workspace chat ${suffix}`;
+	await createThread(request, chatTitle);
 	await page.route('**/api/measurement/**', async (route) => {
 		const url = new URL(route.request().url());
 		if (url.pathname.endsWith('/agents')) {
@@ -281,8 +176,8 @@ async function seed(
 			return route.fulfill({ json: { ...agentsBody(project, agentId, agentTitle, url), findings_state: 'flagged', findings: [finding] } });
 		}
 		if (url.pathname.endsWith('/key-figures')) return route.fulfill({ json: keyFiguresBody(project.id) });
-		// Workflow runs are real data the disposable backend can serve; the series body below is not their shape.
-		if (url.pathname.endsWith('/workflows')) return route.fallback();
+		// Workflow runs and corrections are real data the disposable backend can serve; the series body below is not their shape.
+		if (/\/(workflows|corrected-mistakes)$/.test(url.pathname)) return route.fallback();
 		if (url.pathname.endsWith('/where-to-look')) {
 			// One row whose agent name and action are unbroken: the Biggest changes card must wrap them.
 			const row = (subject: { id: string; name: string; kind: 'agent' | 'scope' }, latest: number, previous: number, change: number) => ({
@@ -365,20 +260,16 @@ async function seed(
 		await versionHold;
 		return route.fulfill({ json: DEBUG_VERSION });
 	});
-	// One active plan for the seeded agent, so Activity renders a project group and a row.
-	await page.route('**/api/plans/activity/scopes/workspace', async (route) => {
-		const at = '2026-10-01T12:00:00Z';
-		return route.fulfill({ json: {
-			contract_version: 1, representation: 'activity_scope_index', as_of: at, revision_token: 'phone-guard',
-			target: { kind: 'workspace_scope', id: 'workspace', label: 'Workspace' },
-			attention: { awaiting_count: 0 },
-			plans: [{
-				plan: { id: 'phone-guard-plan', owner_kind: 'thread', owner_id: agentId, state: 'active', revision: 1, updated_at: at },
-				owner: { label: agentTitle, project_id: project.id, thread_id: agentId },
-				progress: { open: 2, liveness: 'advancing' }, has_nodes: true,
-				display: { label_key: 'working', tone_key: 'active' }, priority_at: at,
-			}],
-		} });
+	// Activity's ranked queue includes a long, unbroken title raised by the seeded agent.
+	await page.route(/\/api\/attention\/queue\?(.*&)?view=activity/, (route) => {
+		const at = new Date().toISOString();
+		return route.fulfill({ json: { count: 1, items: [{
+			key: 'review:phone-guard', external_id: 'review:phone-guard', renderer: 'review', kind: 'review',
+			title: LONG_TOKEN, raised_at: at,
+			source: { thread_id: agentId, thread_label: agentTitle, project_id: null, project_label: null, parent_reviewed: true },
+			open: { artifact_id: 'phone-guard-artifact' }, detail: { artifact_id: 'phone-guard-artifact' },
+			rank: { position: 1, reason: 'Phone width coverage', ranked_by: agentId, ranked_at: at },
+		}], ranker: { thread_id: agentId, label: agentTitle } } });
 	});
 	await page.route(`**/api/threads/${agentId}/messages**`, async (route) => {
 		const message = (id: string, role: 'user' | 'assistant', content: string, n: number, metadata: object | null = null) => ({
@@ -392,7 +283,7 @@ async function seed(
 			has_more: false, oldest_id: null,
 		} });
 	});
-	return { projectId: project.id, projectName: project.name, agentId, agentTitle };
+	return { projectId: project.id, projectName: project.name, agentId, agentTitle, chatTitle };
 }
 
 // ---- Proving the surface before measuring ----------------------------------
@@ -400,19 +291,14 @@ async function seed(
 /**
  * A surface is measured only after these hold, each a web-first assertion that
  * waits for the page instead of a fixed delay: the reader is signed in (the
- * seeded agent, which only an authenticated read returns, is listed),
+ * seeded chat or agent, which only an authenticated read returns, is listed),
  * and nothing on the page is still loading or has failed.
  */
 async function signedIn(page: Page, data: Seed, timeout = 20_000) {
 	await expect(page.getByRole('button', { name: /^Toggle sidebar/ })).toBeVisible({ timeout });
-	await expect(page.getByText(data.agentTitle).first(), 'the seeded agent is listed, so the read was authenticated').toBeAttached({ timeout });
-}
-
-async function loaded(page: Page, scope: string, timeout = 20_000) {
-	const root = page.locator(scope);
-	await expect(root, `${scope} is on screen`).toBeVisible({ timeout });
-	await expect(root.locator('.skeleton, [aria-busy="true"], [aria-label^="Loading"]'), `${scope} has stopped loading`).toHaveCount(0, { timeout });
-	await expect(root.locator('[role="alert"]'), `${scope} shows no error`).toHaveCount(0, { timeout });
+	const sidebar = page.locator('aside.sidebar');
+	const seededRow = sidebar.getByText(data.chatTitle, { exact: true }).or(sidebar.getByText(data.agentTitle, { exact: true }));
+	await expect(seededRow.first(), 'the seeded chat is listed, so the read was authenticated').toBeAttached({ timeout });
 }
 
 // ---- Openers and readiness: how a reader reaches each view, and what proves it is there ----
@@ -516,7 +402,8 @@ const SETTINGS_TAB_CONTENT: Record<string, string> = {
 	Skills: 'Skills',
 	Context: 'Context',
 	Projects: 'Active',
-	Keys: 'Keys',
+	// The registry is keyed by the rendered tab label.
+	Credentials: 'Credentials',
 	System: 'Services',
 	Debug: 'Bundle freshness',
 };
@@ -555,21 +442,18 @@ const VIEW_TARGETS: Record<string, Target> = {
 		},
 		ready: async (page, data, timeout = 20_000) => {
 			await expect(page.locator('.rail-nav button[title="Activity"][aria-current="page"]'), 'the Activity view is open').toHaveCount(1, { timeout });
-			await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible({ timeout });
-			await expect(page.locator('.activity-group').getByText(data.agentTitle).first(), 'Activity lists the seeded plan').toBeVisible({ timeout });
-			await loaded(page, '.activity-work', timeout);
+			await expect(page.locator('section[aria-label="Activity"] [data-activity-row]').filter({ hasText: LONG_TOKEN }), 'Activity lists the seeded item').toBeVisible({ timeout });
+			await loaded(page, '.activity', timeout);
 		},
 	},
 	chat: {
 		open: async (page, data) => {
-			// A reader picks the thread back up from Activity's Continue list.
-			await clickRail(page, 'Activity');
-			await expect(page.locator('.rail-nav button[title="Activity"][aria-current="page"]'), 'the Activity view is open').toHaveCount(1);
-			await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible();
-			await loaded(page, '.activity-work');
-			const resume = page.locator('.resume-row').filter({ hasText: data.agentTitle });
-			await expect(resume, 'Activity Continue lists the seeded plan').toBeVisible();
-			await resume.click();
+			// Open the project, then the agent in its sidebar, as a phone reader does.
+			await clickRail(page, 'Jump to a project or chat');
+			await page.locator('.palette input').fill(data.projectName);
+			await page.locator('.palette button.res').filter({ hasText: data.projectName }).first().click();
+			await openSidebar(page);
+			await page.locator('aside.sidebar').getByText(data.agentTitle, { exact: true }).click();
 			// The assistant's reply sits under the "Worked" disclosure; a reader opens it to read the answer.
 			await page.getByRole('button', { name: 'Expand Worked' }).click();
 			// The tool chip opens into its rows, each with its phrase and outcome.
@@ -635,51 +519,6 @@ const VIEW_TARGETS: Record<string, Target> = {
  * proves that page, not a redirect, is showing. None exists yet.
  */
 const ROUTE_TARGETS: Record<string, { url: (data: Seed) => string; ready: Target['ready'] }> = {};
-
-// ---- Measuring: signed in, on the expected surface, populated, then scrolled ----
-
-/**
- * The same measurement with the longest data a reader's content can hold put into the elements built to
- * hold it: every element that truncates with an ellipsis gets a long unbroken token, and every select gets a
- * long option. Hand-seeded fixtures only cover the content someone thought of; this covers every such element
- * on a surface, so a new chip, row or select that sizes itself to its content fails here without a new fixture.
- * The page is restored afterwards, so the next step reads what it expects.
- */
-async function sidewaysScrollersWithLongData(page: Page): Promise<Offender[]> {
-	await page.evaluate(() => {
-		const undo: Array<() => void> = [];
-		(window as unknown as { __longData: Array<() => void> }).__longData = undo;
-		const long = 'W'.repeat(90);
-		for (const el of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
-			if (getComputedStyle(el).textOverflow !== 'ellipsis') continue;
-			for (const text of Array.from(el.childNodes).filter((node): node is Text => node instanceof Text && !!node.nodeValue?.trim())) {
-				const original = text.nodeValue;
-				text.nodeValue = `${original}${long}`;
-				undo.push(() => { text.nodeValue = original; });
-			}
-		}
-		for (const select of Array.from(document.querySelectorAll('select'))) {
-			const option = document.createElement('option');
-			option.textContent = long;
-			select.appendChild(option);
-			undo.push(() => option.remove());
-		}
-	});
-	try {
-		return await sidewaysScrollers(page);
-	} finally {
-		await page.evaluate(() => (window as unknown as { __longData: Array<() => void> }).__longData.forEach((undo) => undo()));
-	}
-}
-
-async function measure(page: Page, ready: () => Promise<void>): Promise<Offender[]> {
-	await ready();
-	// Web fonts change line breaks; wait for them to load rather than for a delay.
-	await page.evaluate(() => document.fonts.ready.then(() => true));
-	const offenders = await sidewaysScrollers(page);
-	if (offenders.length) return offenders;
-	return (await sidewaysScrollersWithLongData(page)).map((offender) => ({ ...offender, element: `${offender.element} (with long data)` }));
-}
 
 /** The readiness proof for a shell view: signed in, then the view's own content. */
 const viewReady = (page: Page, data: Seed, view: string) => async () => {
@@ -790,7 +629,7 @@ test.describe('@flow:no-sideways-scroll @surface:shell no page scrolls sideways 
 		test('a signed-out page is not measured as the app', async ({ page, request }, testInfo) => {
 			const data = await seed(page, request, testInfo);
 			await page.goto('/');
-			await expect(signedIn(page, data, 3_000)).rejects.toThrow(/seeded agent is listed|Toggle sidebar/);
+			await expect(signedIn(page, data, 3_000)).rejects.toThrow(/seeded chat is listed|Toggle sidebar/);
 		});
 
 		test('the wrong view is not measured as the expected one', async ({ page, request }, testInfo) => {

@@ -44,14 +44,14 @@ pre_conditions:
         - "qwen-3.6-35b-a3b"
         - "qwen-3.6-27b-instruct"
       pin: false
-  - fixture: blank_session
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c09_a
-  - fixture: blank_session
+      thread_id: sess_c09_a
+  - fixture: blank_thread
     args:
       user_id: u_eval_cache
-      session_id: sess_c09_b
+      thread_id: sess_c09_b
   - fixture: c05_baselines_available
     args:
       models:
@@ -59,23 +59,23 @@ pre_conditions:
         - "qwen-3.6-27b-instruct"
 
 steps:
-  - action: warm_session_prefix
+  - action: warm_thread_prefix
     args:
-      session_id: sess_c09_a
+      thread_id: sess_c09_a
       model: "qwen-3.6-35b-a3b"
       target_prompt_tokens: 30000
-  - action: warm_session_prefix
+  - action: warm_thread_prefix
     args:
-      session_id: sess_c09_b
+      thread_id: sess_c09_b
       model: "qwen-3.6-27b-instruct"
       target_prompt_tokens: 30000
   - action: fire_concurrent_turns
     args:
-      sessions:
-        - session_id: sess_c09_a
+      threads:
+        - thread_id: sess_c09_a
           model: "qwen-3.6-35b-a3b"
           content: "Continue with one detailed paragraph."
-        - session_id: sess_c09_b
+        - thread_id: sess_c09_b
           model: "qwen-3.6-27b-instruct"
           content: "Continue with one detailed paragraph."
       timeout_ms: 180000
@@ -121,8 +121,8 @@ notes: |
   Mode B / Sprint 4 wiring required:
     - Fixture: c05_baselines_available (validates that C05 has run in this
       test suite invocation, or reads cached baselines from a known path)
-    - Solver action: warm_session_prefix (drives a session up to a target
-      prompt token count without measuring; gets both sessions to a
+    - Solver action: warm_thread_prefix (drives a thread up to a target
+      prompt token count without measuring; gets both threads to a
       comparable starting prompt size before the concurrent fire)
     - Solver action: fire_concurrent_turns (fires N user_send actions in
       parallel via asyncio.gather, then waits for all turn_completed events)

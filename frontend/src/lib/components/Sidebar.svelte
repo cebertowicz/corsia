@@ -118,7 +118,7 @@
 		closeContextMenu();
 		if (!id || !$token) return;
 		if (await markThreadSeen(id, !unread)) reloadThreadPlanStates([id]);
-		else toasts.show(unread ? "Couldn't mark read" : "Couldn't mark unread", 'error');
+		else toasts.show(unread ? "Couldn’t mark read" : "Couldn’t mark unread", 'error');
 	}
 
 	async function contextMenuAgentSettings() {
@@ -390,10 +390,8 @@
 		:global(html[data-theme="light"]) .sidebar::before {
 			background: color-mix(in srgb, var(--bg-secondary) 75%, transparent);
 		}
-		/* The same clearance as the header row (app.css), so the first rail row sits below
-		   the iOS 27 top-edge blur too; 0 with no top inset. */
 		.shell-top-pad {
-			height: calc(var(--safe-top) + var(--edge-blur-clearance));
+			height: var(--safe-top);
 		}
 	}
 </style>

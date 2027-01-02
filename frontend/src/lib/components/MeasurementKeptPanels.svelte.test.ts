@@ -91,11 +91,10 @@ describe('kept charts on Days', () => {
 		const outcomes = card('outcomes');
 		expect(outcomes.querySelectorAll('.dsk svg rect.bar')).toHaveLength(LAST_DONE + 1);
 		expect(outcomes.querySelectorAll('.dsk svg rect.bar.low')).toHaveLength(0);
-		expect(outcomes.querySelector('.dsk svg text.lo')).toBeNull();
+		expect(outcomes.querySelector('.dsk svg path.none')).toBeNull();
 		expect(outcomes.querySelector('.lg')?.textContent).not.toContain('Hollow bar');
 		const asks = card('asks');
 		expect(asks.querySelectorAll('.dsk svg rect.bar.low')).toHaveLength(1);
-		expect([...asks.querySelectorAll('.dsk svg text.lo')].map((n) => n.textContent)).toEqual(['low n']);
 		expect(asks.querySelector('.lg')?.textContent).toContain('Hollow bar: fewer than 20 outcomes (low n)');
 	});
 
@@ -105,10 +104,10 @@ describe('kept charts on Days', () => {
 		render(rows);
 		const section = card('outcomes');
 		expect(section.querySelectorAll('.dsk svg rect.bar')).toHaveLength(LAST_DONE + 1);
-		expect(section.querySelector('.dsk svg text.lo')).toBeNull();
+		expect(section.querySelector('.dsk svg path.none')).toBeNull();
 	});
 
-	it('keeps a day whose share the server withheld but that has answers behind it, labelled too few with its n, and never calls it no data', () => {
+	it('keeps a day whose share the server withheld but that has answers behind it, marked with a cross over its n, and never calls it no data', () => {
 		const rows = allDays();
 		// Day 3 answered 5 decisions (withheld below the server minimum); the last two days answered 8 and 6; day 10 and 11 answered none.
 		rows.took_recommendation_pct = dayRows('took_recommendation_pct').map((r) => (r.period === day(3) ? { ...r, value: null, n: 5 } : r.period === day(8) ? { ...r, value: null, n: 8 } : r.period === day(9) ? { ...r, value: null, n: 6 } : r))
@@ -118,12 +117,12 @@ describe('kept charts on Days', () => {
 		// Days 3, 8 and 9 draw no stack yet stay on the chart: the trailing withheld days are not "empty", the zero-answer days are.
 		expect(svg.querySelectorAll('rect.stack')).toHaveLength((LAST_DONE + 1 - 3) * 3);
 		expect([...svg.querySelectorAll('text.nn')].map((n) => n.textContent)).toEqual(['n', ...Array.from({ length: LAST_DONE + 1 }, (_, i) => (i === 3 ? '5' : i === 8 ? '8' : i === 9 ? '6' : '40'))]);
-		expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['too few', 'too few', 'too few']);
+		expect(svg.querySelectorAll('path.none')).toHaveLength(3);
 		expect(card('alignment').textContent).not.toContain('no data');
-		expect(card('alignment').querySelector('.lg')?.textContent).toContain('too few');
+		expect(card('alignment').querySelector('.lg')?.textContent).toContain('Too few decisions answered that day to show the shares');
 	});
 
-	it('outlines the running day on Alignment, labels it today so far and never reads it as a finished day', () => {
+	it('outlines the running day on Alignment and never reads it as a finished day', () => {
 		const rows = allDays();
 		rows.took_recommendation_pct = dayRows('took_recommendation_pct', [row('took_recommendation_pct', day(10), 0.5, 12, true)]);
 		render(rows);
@@ -131,9 +130,8 @@ describe('kept charts on Days', () => {
 		const svg = section.querySelector('.dsk svg')!;
 		expect(svg.querySelectorAll('rect.stack')).toHaveLength((LAST_DONE + 2) * 3);
 		expect(svg.querySelectorAll('rect.stack.part')).toHaveLength(3);
-		expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['today so far']);
 		expect(section.querySelector('.lg')?.textContent).toContain('Today so far: the day is still running');
-		const rowsText = [...section.querySelectorAll('table.sr-only tbody tr')].map((n) => n.textContent);
+		const rowsText = [...section.querySelectorAll('.sr-only > table tbody tr')].map((n) => n.textContent);
 		expect(rowsText.at(-1)).toContain('today so far');
 		expect(rowsText.at(-2)).not.toContain('today so far');
 	});
@@ -146,14 +144,14 @@ describe('kept charts on Days', () => {
 		const alignment = card('alignment');
 		// Twelve decisions clear the served 10: only day 3, withheld, draws no stack, and the change reads past low n (new: the series began inside the previous window).
 		expect(alignment.querySelectorAll('.dsk svg rect.stack')).toHaveLength(LAST_DONE * 3);
-		expect([...alignment.querySelectorAll('.dsk svg text.lo')].map((n) => n.textContent)).toEqual(['too few']);
+		expect(alignment.querySelectorAll('.dsk svg path.none')).toHaveLength(1);
 		expect(alignment.querySelector('.stat')?.textContent).toContain('n 12, new');
 		expect(alignment.querySelector('.stat')?.textContent).not.toContain('low n');
 		expect(alignment.textContent).not.toContain('fewer than 20');
 	});
 
 	for (const [id, series] of [['rejections', 'rejections_per_outcome'], ['tokens', 'fresh_tokens_per_outcome']] as const) {
-		it(`${id}: a low-n day the server withheld draws hollow with its raw value and low n, and the axis follows the full bars`, () => {
+		it(`${id}: a low-n day the server withheld draws hollow with its raw value, and the axis follows the full bars`, () => {
 			const rows = allDays();
 			const full = Math.max(...dayRows(series).map((r) => r.value as number));
 			rows[series] = dayRows(series).map((r) => (r.period === day(3) ? { ...r, value: null, n: 5, raw_value: full * 0.5 } : r));
@@ -162,11 +160,10 @@ describe('kept charts on Days', () => {
 			const hollow = svg.querySelectorAll('rect.bar.low');
 			expect(hollow).toHaveLength(1);
 			expect(svg.querySelectorAll('rect.bar')).toHaveLength(LAST_DONE + 1);
-			expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['low n']);
 			expect(svg.querySelectorAll('text.vl')).toHaveLength(LAST_DONE + 1);
 			expect(card(id).querySelector('.lg')?.textContent).toContain('Hollow bar');
-			expect(card(id).querySelector('.lg')?.textContent).not.toContain('too few');
-			expect(card(id).querySelector('table.sr-only tbody tr:nth-child(4)')?.textContent).toContain(`fewer than ${MINIMUM_N[series]}`);
+			expect(card(id).querySelector('.lg i.m')).toBeNull();
+			expect(card(id).querySelector('.sr-only > table tbody tr:nth-child(4)')?.textContent).toContain(`fewer than ${MINIMUM_N[series]}`);
 			// The ticks are the same as the chart without the hollow day.
 			const ticks = (root: Element) => [...root.querySelectorAll('text.tk')].map((n) => n.textContent);
 			const withHollow = ticks(svg);
@@ -184,12 +181,12 @@ describe('kept charts on Days', () => {
 			const svg = card(id).querySelector('.dsk svg')!;
 			expect(svg.querySelectorAll(id === 'alignment' ? 'rect.stack' : 'rect.bar')).toHaveLength(id === 'alignment' ? LAST_DONE * 3 : LAST_DONE);
 			expect([...svg.querySelectorAll('text.nn')].map((n) => n.textContent)[5]).toBe('0');
-			expect(svg.querySelectorAll('text.lo')).toHaveLength(0);
+			expect(svg.querySelectorAll('path.none')).toHaveLength(0);
 			expect(card(id).textContent).not.toContain('no data');
 		}
 	});
 
-	it('draws today as a partial bar for Outcomes and Fresh tokens: outlined, labelled today so far, not the latest, and out of the headline', () => {
+	it('draws today as a partial bar for Outcomes and Fresh tokens: outlined, labelled today, not the latest, and out of the headline', () => {
 		const rows = allDays();
 		rows.outcomes = dayRows('outcomes', [row('outcomes', day(10), 7, 7, true)]);
 		rows.fresh_tokens_per_outcome = dayRows('fresh_tokens_per_outcome', [row('fresh_tokens_per_outcome', day(10), 50_000, 7, true)]);
@@ -201,9 +198,8 @@ describe('kept charts on Days', () => {
 			expect(bars[bars.length - 1].classList.contains('part')).toBe(true);
 			expect(bars[bars.length - 1].classList.contains('cur')).toBe(false);
 			expect(bars[bars.length - 2].classList.contains('cur')).toBe(true);
-			expect([...svg.querySelectorAll('text.lo')].map((n) => n.textContent)).toEqual(['today so far']);
 			expect(card(id).querySelector('.lg')?.textContent).toContain('Today so far');
-			expect(card(id).querySelector('table.sr-only tbody tr:last-child')?.textContent).toContain('today so far');
+			expect(card(id).querySelector('.sr-only > table tbody tr:last-child')?.textContent).toContain('today so far');
 		}
 		// The headline pools the seven completed days the period names (7 x 40); today's 7 stay out of it.
 		expect(card('outcomes').querySelector('.stat')?.textContent).toContain('280 accepted outcomes');
@@ -232,7 +228,7 @@ describe('kept charts on Days', () => {
 		const shown = [...svg.querySelectorAll('text.vl')].map((n) => n.textContent);
 		expect(shown).toEqual(Array.from({ length: LAST_DONE + 1 }, (_, i) => (0.1 + i / 100).toFixed(2)));
 		// The screen-reader table reads each day in the same formatter the bar labels use.
-		const read = [...section.querySelectorAll('table.sr-only tbody tr td:first-of-type')].map((n) => n.textContent);
+		const read = [...section.querySelectorAll('.sr-only > table tbody tr td:first-of-type')].map((n) => n.textContent);
 		expect(read).toEqual(shown);
 	});
 
@@ -268,7 +264,7 @@ describe('kept chart headlines', () => {
 			expect(stat).toContain(n);
 			expect(stat).toContain(change);
 			expect(stat).not.toContain('low n');
-			expect(card(id).querySelector('.dsk svg')!.querySelectorAll('text.lo')).toHaveLength(1);
+			expect(card(id).querySelector('.dsk svg')!.querySelectorAll('path.none')).toHaveLength(1);
 		});
 	}
 });
@@ -347,8 +343,8 @@ describe('Alignment draws its three shares as one stacked bar per period, as bef
 		// Desktop bars are wide enough for a label; Neither's 10% segment is too short for one.
 		expect([...section.querySelectorAll('.dsk svg text.sl')].slice(0, 2).map((n) => n.textContent)).toEqual(['60%', '30%']);
 		expect(section.querySelectorAll('.dsk svg text.sl.s2')).toHaveLength(0);
-		expect([...section.querySelectorAll('table.sr-only thead th')].map((n) => n.textContent)).toEqual(['Week starting', 'Took recommendation', 'Answered Other', 'Neither', 'n']);
-		expect(section.querySelector('table.sr-only tbody tr')?.textContent).toBe('2026-08-1060%30%10%40');
+		expect([...section.querySelectorAll('.sr-only > table thead th')].map((n) => n.textContent)).toEqual(['Week starting', 'Took recommendation', 'Answered Other', 'Neither', 'n']);
+		expect(section.querySelector('.sr-only > table tbody tr')?.textContent).toBe('2026-08-1060%30%10%40');
 	});
 
 	it('holds a place for each week before Alignment started on the shared eight-week axis, drawing no stack and no n there', () => {
@@ -373,14 +369,14 @@ describe('Alignment draws its three shares as one stacked bar per period, as bef
 		const rows = all();
 		const shares = withShares(rows.took_recommendation_pct).map((r) => (r.period === wk(2) && r.series === 'answered_neither_pct' ? { ...r, ...change } : r));
 		render(rows, periodsPeriod(wk(7)), POOLED, shares);
-		expect(card('alignment').querySelectorAll('table.sr-only tbody tr')[2].textContent).toContain(INCONSISTENT_ANSWERS);
+		expect(card('alignment').querySelectorAll('.sr-only > table tbody tr')[2].textContent).toContain(INCONSISTENT_ANSWERS);
 	});
 
 	it('reports a missing share as inconsistent answers', () => {
 		const rows = all();
 		const shares = withShares(rows.took_recommendation_pct).filter((r) => !(r.period === wk(2) && r.series === 'answered_neither_pct'));
 		render(rows, periodsPeriod(wk(7)), POOLED, shares);
-		expect(card('alignment').querySelectorAll('table.sr-only tbody tr')[2].textContent).toContain(INCONSISTENT_ANSWERS);
+		expect(card('alignment').querySelectorAll('.sr-only > table tbody tr')[2].textContent).toContain(INCONSISTENT_ANSWERS);
 	});
 
 	it('draws no stack for a week whose shares do not add up to the answered decisions, and says why in the table', () => {
@@ -389,9 +385,9 @@ describe('Alignment draws its three shares as one stacked bar per period, as bef
 		render(rows, periodsPeriod(wk(7)), POOLED, shares);
 		const section = card('alignment');
 		expect(section.querySelectorAll('.dsk svg rect.stack')).toHaveLength(7 * 3);
-		expect(section.querySelectorAll('table.sr-only tbody tr')[2].textContent).toContain(INCONSISTENT_ANSWERS);
+		expect(section.querySelectorAll('.sr-only > table tbody tr')[2].textContent).toContain(INCONSISTENT_ANSWERS);
 		// Plenty of decisions were answered that week, so the chart must not call it too few.
-		expect(section.querySelectorAll('.dsk svg text.lo')).toHaveLength(0);
-		expect(section.querySelector('.lg')?.textContent).not.toContain('too few');
+		expect(section.querySelectorAll('.dsk svg path.none')).toHaveLength(0);
+		expect(section.querySelector('.lg')?.textContent).not.toContain('Too few');
 	});
 });

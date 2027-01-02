@@ -3,13 +3,13 @@
 	import { backOut } from 'svelte/easing';
 	import { onMount, tick } from 'svelte';
 	import type { Snippet } from 'svelte';
-	import { focusStillOurs } from '$lib/actions/focusTrap';
+	import { focusableElements, focusStillOurs } from '$lib/actions/focusTrap';
 	import { portal } from '$lib/actions/portal';
 	import { updateScreenVisible } from '$lib/update/screenStore';
 	import { prefersReducedMotion } from '$lib/stores/viewport';
 	import IconButton from './IconButton.svelte';
 
-	interface Props {
+	interface Options {
 		title?: string;
 		size?: 'sm' | 'md' | 'lg';
 		/** A solid sheet in place of glass, for a task sheet read over busy content (as AdaptiveDrawer's `opaque`). */
@@ -19,28 +19,25 @@
 		closeOnBackdrop?: boolean;
 		ariaLabel?: string;
 		ariaLabelledBy?: string;
+		/** A selector inside the dialog that takes focus when it opens, in place of the first control (a dialog opened to fill one field). */
+		initialFocus?: string;
 		onClose: () => void;
 		head?: Snippet;
 		foot?: Snippet;
 		children: Snippet;
 	}
+	/** A screen reader announces the dialog by name, so every caller gives one. The title is the name unless a label is passed. */
+	type Props = Options & ({ title: string } | { ariaLabel: string } | { ariaLabelledBy: string });
 
 	const {
 		title, size = 'md', opaque = false, role = 'dialog',
 		closeOnEscape = true, closeOnBackdrop = true,
-		ariaLabel, ariaLabelledBy,
+		ariaLabel, ariaLabelledBy, initialFocus,
 		onClose, head, foot, children,
 	}: Props = $props();
 
 	let modalElement: HTMLElement;
-
-	function focusableElements(root: HTMLElement | undefined = modalElement): HTMLElement[] {
-		if (!root) return [];
-		return Array.from(root.querySelectorAll<HTMLElement>(
-			'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), '
-			+ 'textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
-		));
-	}
+	let scrimElement: HTMLElement;
 
 	function onKeydown(e: KeyboardEvent) {
 		if ($updateScreenVisible) return;
@@ -48,7 +45,7 @@
 		if (closeOnEscape && e.key === 'Escape') { e.preventDefault(); onClose(); }
 		if (e.key !== 'Tab') return;
 
-		const focusable = focusableElements();
+		const focusable = focusableElements(modalElement);
 		if (!focusable.length) {
 			e.preventDefault();
 			modalElement.focus();
@@ -65,6 +62,20 @@
 			e.preventDefault();
 			first.focus();
 		}
+	}
+
+	// Escape with focus outside the dialog (on the page behind it, or the body after a press on the scrim) never reaches the dialog's own handler.
+	// Captured first so the page's own Escape (pane, navigation) skips it; only the topmost dialog answers.
+	// Only an Escape that lands on the page itself or this dialog's scrim is ours: a Menu or Popover portaled to <body> handles its own.
+	function onWindowKeydown(e: KeyboardEvent) {
+		if (!closeOnEscape || e.key !== 'Escape' || e.defaultPrevented || $updateScreenVisible) return;
+		if (!modalElement) return;
+		const target = e.target;
+		if (target !== document.body && target !== document.documentElement && target !== scrimElement) return;
+		const layers = document.querySelectorAll('.modal-layer');
+		if (layers[layers.length - 1] !== modalElement.closest('.modal-layer')) return;
+		e.preventDefault();
+		onClose();
 	}
 
 	function onBackdropClick(e: MouseEvent) {
@@ -94,7 +105,7 @@
 		let mounted = true;
 		void tick().then(() => {
 			if (!mounted || !element.isConnected || $updateScreenVisible) return;
-			(focusableElements(element)[0] ?? element).focus();
+			((initialFocus ? element.querySelector<HTMLElement>(initialFocus) : null) ?? focusableElements(element)[0] ?? element).focus();
 		});
 
 		return () => {
@@ -109,10 +120,12 @@
 	column or the open document, the scrim and card were clipped to that column in a
 	WebKit webview and sat behind the other panes.
 -->
+<svelte:window onkeydowncapture={onWindowKeydown} />
+
 <div class="modal-layer" use:portal inert={$updateScreenVisible} aria-hidden={$updateScreenVisible}>
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="bg" onclick={onBackdropClick} transition:fade={{ duration: 120 }}></div>
+	<div class="bg" bind:this={scrimElement} onclick={onBackdropClick} transition:fade={{ duration: 120 }}></div>
 	<!-- Svelte runs transitions as Web Animations, which app.css's reduced-motion rule can't reach: with reduced motion the card only fades (DESIGN-SYSTEM 2.7.5). -->
 	<div class="modal-frame {size}" class:opaque transition:modalRise={{ ...motion, y: $prefersReducedMotion ? 0 : 12 }}>
 		<div class="modal-glass-clip">
@@ -124,7 +137,7 @@
 			transition:fade={motion}
 			{role}
 			aria-modal="true"
-			aria-label={ariaLabel}
+			aria-label={ariaLabel ?? (ariaLabelledBy ? undefined : title)}
 			aria-labelledby={ariaLabelledBy}
 			tabindex="-1"
 			onkeydown={onKeydown}

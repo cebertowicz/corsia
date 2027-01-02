@@ -82,6 +82,7 @@ describe('resolveLinkTarget', () => {
 	});
 
 	it.each([
+		['/settings/keys', 'keys', null],
 		['/settings/providers', 'providers', null],
 		['/settings/system#restart', 'system', 'restart'],
 		['/settings/connected-apps', 'connected-apps', null],
@@ -394,6 +395,20 @@ describe('delegated rendered-markdown listener', () => {
 		if (docPath) host!.dataset.docPath = docPath;
 		anchor.click();
 		await vi.waitFor(() => expect(d.fetchRevision).toHaveBeenCalledWith(expected, 'project-1'));
+	});
+
+	it.each([
+		['with no chat active', null],
+		['over another active chat', 'thread-1'],
+	])('opens a link in a document’s comment in the pane it was pressed in, %s', async (_when, active) => {
+		const d = deps({ activeThreadId: () => active });
+		const anchor = installSurface('[Open](target.md)', 'comment', d);
+		host!.dataset.docPath = '/workspace/shared/x.md';
+		host!.dataset.linkThread = 'thread-pane';
+		anchor.click();
+		await vi.waitFor(() => expect(d.openArtifact).toHaveBeenCalledOnce());
+		expect(vi.mocked(d.openArtifact).mock.calls[0][0]).toBe('thread-pane');
+		expect(d.showError).not.toHaveBeenCalled();
 	});
 
 	it('routes an AssistantMessage chat link through the one root listener', async () => {

@@ -164,9 +164,15 @@ def resolve_threads(threads: list[dict], text: str, *, ranges=None) -> list[dict
     return updates
 
 
-def prepare_positions(artifact_id: str, text: str, db: sqlite3.Connection, *, ranges=None) -> list[dict]:
-    """Prepare file-coordinate offsets before the publisher's DB-only transaction."""
-    return resolve_threads(store.list_for_artifact(artifact_id, db=db), text, ranges=ranges)
+def prepare_positions(artifact_id: str, text: str, db: sqlite3.Connection, *,
+                      ranges=None) -> tuple[list[dict], set[str]]:
+    """Prepare file-coordinate offsets before the publisher's DB-only transaction.
+
+    Also the comments that have no place in ``text``, which is what the browser shows them as.
+    """
+    threads = store.list_for_artifact(artifact_id, db=db)
+    updates = resolve_threads(threads, text, ranges=ranges)
+    return updates, {comment["id"] for comment in threads if comment.get("orphaned")}
 
 
 def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
@@ -177,25 +183,54 @@ def anchored_threads(artifact_id: str, path: str | None, db: sqlite3.Connection,
     was skipped. A failed offset/context write also leaves the computed response
     valid; the next read retries persistence.
     """
-    threads = store.list_for_artifact(artifact_id, db=db)
-    ranges = None
-    if text is None and path:
-        from pathlib import Path
-        from doceditor.live_tools import find_live
-        entry = find_live(Path(path))
-        if entry is not None:
-            text, ranges = entry.live.snapshot
-            persist = False
-    try:
-        if text is None:
-            text = read_doc_text(path)
-    except (OSError, ValueError) as exc:
-        log.info("document comment anchoring skipped for %s: %s", artifact_id, exc)
-        return threads, False
-    updates = resolve_threads(threads, text, ranges=ranges)
-    if updates and persist:
+    from doceditor import comment_snapshots, snapshot_reanchor, typed_places
+
+    supplied_text = text
+    for _attempt in range(3):
+        threads, moves = store.list_with_moves(artifact_id, db=db)
+        current_text, ranges, save = supplied_text, None, persist
+        if current_text is None and path:
+            from pathlib import Path
+            from doceditor.live_tools import find_live
+            entry = find_live(Path(path))
+            if entry is not None:
+                # Read before the ranges, so a move they already show counts as shown.
+                held = dict(entry.live.moves)
+                current_text, ranges = entry.live.snapshot
+                # A range older than the row's last move would put the comment back where it was.
+                ranges = {identifier: span for identifier, span in ranges.items()
+                          if moves.get(identifier, 0) <= held.get(identifier, 0)}
+                save = False
         try:
-            store.update_positions(artifact_id, updates, db=db)
-        except sqlite3.Error as exc:  # a list response must not fail after re-anchoring
-            log.warning("document comment anchor persistence failed for %s: %s", artifact_id, exc)
-    return threads, True
+            if current_text is None:
+                current_text = read_doc_text(path)
+        except (OSError, ValueError) as exc:
+            log.info("document comment anchoring skipped for %s: %s", artifact_id, exc)
+            return threads, False
+        if ranges is not None:
+            resolve_threads(threads, current_text, ranges=ranges)
+            return threads, True
+        try:
+            places = typed_places.read(db, artifact_id)
+            versions = comment_snapshots.read_many(db, (row['snapshot_id'] for row in [*threads, *places.values()]
+                                                        if row.get('snapshot_id') is not None))
+            legacy, updates, invalid = snapshot_reanchor.resolve_versioned(threads, current_text, versions=versions)
+            typed_places.stand_in(threads, places, current_text, versions)
+        except LookupError:
+            # A concurrent update may have collected the version after the row read.
+            # Re-read the row; a persistent broken reference remains an error.
+            if supplied_text is None and _attempt < 2:
+                continue
+            raise
+        if save and (legacy or updates or invalid):
+            try:
+                snapshot_reanchor.persist_updates(db, artifact_id, current_text, updates, legacy_updates=legacy, invalid=invalid)
+            except snapshot_reanchor.AnchorConflict:
+                if supplied_text is None:
+                    continue  # Refresh both rows and document text before retrying.
+                break  # The caller owns supplied bytes; do not invent a newer version.
+            except sqlite3.Error as exc:  # a list response must not fail after re-anchoring
+                log.warning("document comment anchor persistence failed for %s: %s", artifact_id, exc)
+        return threads, True
+    log.warning("document comment anchoring raced repeatedly for %s; next read will retry", artifact_id)
+    return store.list_for_artifact(artifact_id, db=db), False

@@ -7,7 +7,8 @@ from typing import Any, Awaitable
 
 import litellm
 
-from llm.error_cause import mark_own_server
+from llm.error_cause import mark_own_server, USAGE_LIMIT, native_error_kind, reset_iso
+from llm.first_call_modules import load_first_call_modules
 from llm.providers.omlx_messages import shape_messages
 
 litellm.suppress_debug_info = True
@@ -35,10 +36,14 @@ def _resolve_output_budget(model: str, requested: int | None) -> dict[str, Any]:
 
 def _is_transient_error(e: Exception) -> bool:
     """Check if an error is transient and worth retrying."""
+    from llm.providers.omlx_lifecycle import OmlxLoadedStateError, OmlxNoAnswerError
     from llm.stream_idle import PROVIDER_CUT_OFF_ERRORS
 
     if isinstance(e, PROVIDER_CUT_OFF_ERRORS):
         return True
+    if isinstance(e, OmlxLoadedStateError):
+        # Its text can hold a model's name, so only the kind decides: any answer is final.
+        return isinstance(e, OmlxNoAnswerError)
     err_str = str(e).lower()
     transient_patterns = [
         "overloaded",
@@ -101,7 +106,6 @@ class LLMResponse:
 
 def provider_error_response(error: Exception, content: str) -> LLMResponse:
     """The terminal response for a provider call that failed with ``error``."""
-    from llm.error_cause import USAGE_LIMIT, native_error_kind, reset_iso
     from llm.server_observation import endpoint_failure_of
     from llm.stream_idle import error_kind_of
 
@@ -193,6 +197,7 @@ async def _dispatch_openai(
     retry_transient_errors: bool,
 ) -> LLMResponse:
     """Delegate an ``openai/`` model to the Responses API client."""
+    await load_first_call_modules("openai")
     from llm.providers.openai import openai_completion
     return await openai_completion(
         messages, tools,
@@ -222,6 +227,7 @@ async def _dispatch_anthropic(
     retry_transient_errors: bool,
 ) -> LLMResponse:
     """Delegate an ``anthropic/`` model to the Anthropic client."""
+    await load_first_call_modules("anthropic")
     from llm.providers.anthropic import anthropic_completion
     return await anthropic_completion(
         messages, tools,
@@ -317,6 +323,7 @@ async def chat_completion(
             retry_transient_errors=retry_transient_errors,
         ), external_model_identity)
 
+    await load_first_call_modules("litellm")
     extra_body = (
         _omlx_prompt_extras(messages, reasoning_effort, preserve_thinking, model)
         if is_omlx else _listed_effort(reasoning_effort, reasoning_levels)

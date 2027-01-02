@@ -6,7 +6,10 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any, NamedTuple, TypeVar
 
-from infra.delivery_states import TURN_ENDED_WITHOUT_RESULT_REASON
+from infra.delivery_states import (
+    PROVIDER_MISSING_RESULT_REASON,
+    TURN_ENDED_WITHOUT_RESULT_REASON,
+)
 from infra.tool_retention_marker import TOOL_TRIM_MARKER
 from history.boundaries import _slice_range, validate_boundary_identity
 from history.scoped_source import (
@@ -38,10 +41,12 @@ from history.types import (
 )
 
 _T = TypeVar("_T")
-# Calls whose result was never recorded: a read-time stub, or the durable row
-# a Turn's terminal wrote for a call it left open.
+# Calls whose result was never recorded: a read-time stub, the durable row a
+# Turn's terminal wrote for a call it left open, or the stub written when the
+# provider reported a call but never its result (the call may have been
+# cancelled partway through its effect).
 _NEVER_RECORDED_REASONS = frozenset({
-    "tool_result_missing", TURN_ENDED_WITHOUT_RESULT_REASON,
+    "tool_result_missing", TURN_ENDED_WITHOUT_RESULT_REASON, PROVIDER_MISSING_RESULT_REASON,
 })
 
 

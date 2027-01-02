@@ -122,12 +122,12 @@ test.describe('Google account rows capture', () => {
 
 			await page.getByRole('button', { name: 'Google — sam.work@example.com', exact: true }).click();
 			await expect(page.locator('.capabilities')).toHaveText('ReachesEmail, Calendar, Files');
-			await expect(page.getByRole('button', { name: 'Where it works…' })).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Access…' })).toBeVisible();
 			await page.mouse.move(0, 0);
 			await capture(page, testInfo, `02-open-actions-${width}-${theme}`);
 
-			await page.getByRole('button', { name: 'Where it works…' }).click();
-			const whereSheet = page.locator('.modal').filter({ hasText: 'Where Google — sam.work@example.com works' });
+			await page.getByRole('button', { name: 'Access…' }).click();
+			const whereSheet = page.locator('.modal').filter({ hasText: 'Access for Google — sam.work@example.com' });
 			await expect(whereSheet).toBeVisible();
 			await capture(page, testInfo, `04-where-it-works-${width}-${theme}`);
 			await whereSheet.getByRole('button', { name: 'Cancel' }).click();
@@ -197,7 +197,7 @@ test.describe('Google account rows capture', () => {
 			await expect(page.getByText('Showing last known items.')).toBeVisible();
 			await expect(page.getByText('Actions are unavailable while offline.')).toBeVisible();
 			const offlineAccount = page.locator('[data-connected-account-id="google-work"]');
-			await expect(offlineAccount.getByRole('button', { name: 'Where it works…' })).toBeDisabled();
+			await expect(offlineAccount.getByRole('button', { name: 'Access…' })).toBeDisabled();
 			await expect(offlineAccount.getByRole('button', { name: 'Sign out' })).toBeDisabled();
 			await expect(offlineAccount.getByRole('button', { name: 'Remove' })).toBeDisabled();
 			await page.evaluate(() => { window.location.hash = 'connected-apps/google-work'; });

@@ -67,11 +67,14 @@ def _attention_state(row: dict) -> str | None:
     return meta.get("attention_state")
 
 
-def record_attention(db, identity_row: dict, patch: dict[str, Any]) -> None:
+def record_attention(db, identity_row: dict, patch: dict[str, Any], *, by_person: bool = False) -> None:
     """Apply attention state through the sole writer funnel.
 
     Ask-linked artifacts keep lifecycle state beside their open holds; metadata
-    retains only audit fields and non-ask attention's existing lifecycle.
+    retains only audit fields and non-ask attention's existing lifecycle. Only the
+    person's own clear (``by_person``) sets their side of where the ask sits in
+    Activity; a parent's deferral or any re-raise leaves it alone. The person takes
+    it back through the Activity place routes (``api.activity_places``).
     """
     from plans import public as plans_public
 
@@ -80,10 +83,8 @@ def record_attention(db, identity_row: dict, patch: dict[str, Any]) -> None:
     patch = dict(patch)
     state = patch.pop("attention_state", None)
     if ask_state is not None:
-        if state == ATTENTION_DEFERRED:
-            plans_public.defer_asks(db, artifact_id)
-        elif state == ATTENTION_RAISED:
-            plans_public.undefer_asks(db, artifact_id)
+        if by_person and state == ATTENTION_DEFERRED:
+            plans_public.defer_asks(db, artifact_id, patch.get("defer_condition"))
     elif state is not None:
         patch["attention_state"] = state
     if patch:
@@ -115,13 +116,15 @@ def get_attention_state(artifact_id: str, *, db=None) -> str | None:
             _db.close()
 
 
-def list_raised(*, thread_id: str | None = None, db=None) -> list[dict[str, Any]]:
-    """Return metadata-raised non-asks and undeferred open asks, optionally by subscriber.
+def list_raised(*, thread_id: str | None = None, db=None, later_asks: bool = False) -> list[dict[str, Any]]:
+    """Return metadata-raised non-asks and open asks nothing defers, optionally by subscriber.
+
+    ``later_asks``: Activity's list, which keeps an ask whose agent set its own task aside.
 
     An ask is visible because its hold is open, not because mutable artifact
-    metadata happens to agree; the person's deferral of that hold takes it out
-    until the deferral ends. Non-ask attention (including decisions) keeps its
-    existing metadata-backed lifecycle.
+    metadata happens to agree. The person's Later keeps it here: it changes only
+    where the ask sits in Activity (``plans.ask_place``). Non-ask attention
+    (including decisions) keeps its existing metadata-backed lifecycle.
     """
     from plans import public as plans_public
 
@@ -131,8 +134,10 @@ def list_raised(*, thread_id: str | None = None, db=None) -> list[dict[str, Any]
         ask_holds: dict[str, list[str]] = {}
         for ask in asks:
             ask_holds.setdefault(str(ask["artifact_id"]), []).append(str(ask["hold_id"]))
+        # The conditions of idx_artifact_identities_attention_state, so the read takes the
+        # raised rows from it instead of parsing every identity's metadata.
         metadata_rows = _db.execute(
-            "SELECT * FROM artifact_identities i WHERE i.state='active'"
+            "SELECT * FROM artifact_identities i WHERE i.state='active' AND json_valid(i.metadata)"
             " AND json_extract(i.metadata, '$.attention_state')=?"
             f" AND NOT {plans_public.ask_linked_sql('i')}",
             (ATTENTION_RAISED,),
@@ -157,7 +162,7 @@ def list_raised(*, thread_id: str | None = None, db=None) -> list[dict[str, Any]
             metadata = json.loads(rowd["metadata"]) if rowd["metadata"] else {}
             holds = ask_holds.get(artifact_id)
             if holds:
-                state = plans_public.ask_attention_state(_db, artifact_id)
+                state = plans_public.ask_attention_state(_db, artifact_id, later_asks=later_asks)
                 if state != ATTENTION_RAISED:
                     continue
                 metadata = {**metadata, "attention_state": state}
@@ -178,7 +183,7 @@ def clear_attention(
     artifact_id: str, *, outcome: str, condition: dict | None = None,
     reason: str | None = None, verdict: str | None = None, note: str | None = None,
     hold_ids: list[str] | None = None, require_hold_ids: bool = False, db=None,
-    drives: list[str] | None = None,
+    drives: list[str] | None = None, by_person: bool = False,
 ) -> AttentionResult:
     """Clear attention through one of the public user/system outcomes.
 
@@ -186,6 +191,8 @@ def clear_attention(
     person answered) rides only on ``answer``.
     ``drives`` collects the threads this write gave a plan wake (an answered
     ask's asker), for the caller to drive once the write has committed.
+    ``by_person``: the person's own signed-in session made this clear, so a
+    ``defer`` sets their Later on an ask (``record_attention``).
     """
     if outcome not in CLEAR_OUTCOMES:
         raise AttentionError(f"unknown clearing outcome {outcome!r}")
@@ -196,7 +203,7 @@ def clear_attention(
     return _clear_attention(
         artifact_id, outcome=outcome, condition=condition, reason=reason,
         verdict=verdict, note=note, hold_ids=hold_ids, require_hold_ids=require_hold_ids,
-        db=db, drives=drives,
+        db=db, drives=drives, by_person=by_person,
     )
 
 
@@ -211,7 +218,7 @@ def _clear_attention(
     artifact_id: str, *, outcome: str, condition: dict | None = None,
     reason: str | None = None, verdict: str | None = None, note: str | None = None,
     hold_ids: list[str] | None = None, require_hold_ids: bool = False, db=None,
-    drives: list[str] | None = None,
+    drives: list[str] | None = None, by_person: bool = False,
 ) -> AttentionResult:
     """Own the one atomic attention closeout for public clear and retirement.
 
@@ -250,8 +257,9 @@ def _clear_attention(
                                  "attention_reason": reason}
         if defer_condition is not None:
             patch["defer_condition"] = defer_condition  # S7 arms from this later
-        record_attention(_db, row, patch)
+        record_attention(_db, row, patch, by_person=by_person)
         _record_closeout(identity, outcome, _db)
+        plans_public.ask_place_settle.attention_cleared(_db, identity, row, outcome)
         # Attention owns every way an ask stops being raised. Plans owns what
         # that lifecycle means for a linked task; its public hook is a no-op for
         # ordinary artifacts and decisions, and ``defer`` keeps the hold.

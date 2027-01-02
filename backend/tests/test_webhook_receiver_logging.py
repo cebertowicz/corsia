@@ -196,6 +196,24 @@ async def test_a_rejected_delivery_names_the_sender_in_one_line(_isolated_db, _w
 
 
 @pytest.mark.asyncio
+async def test_any_other_signature_text_is_refused_as_invalid(_isolated_db, _warn_caplog, caplog):
+    """Any header text that isn't the signature gets the 401 and its line."""
+    body = json.dumps({"action": "created"}).encode()
+    forged = _github_headers(body, **{"x-hub-signature-256": "sha256=\u00e9"})
+
+    response = await webhook_receivers.handle_receiver("github", _streaming_request([body], forged))
+
+    assert response.status_code == 401
+    lines = _lines(caplog, "webhook rejected")
+    assert len(lines) == 1
+    assert _fields(lines[0])["reason"] == "invalid_signature"
+
+    signed = _github_headers(body, event="deployment")
+    content = await webhook_receivers.handle_receiver("github", _streaming_request([body], signed))
+    assert content["status"] == "ignored", "a valid signature still passes"
+
+
+@pytest.mark.asyncio
 async def test_a_body_over_the_declared_limit_logs_its_rejection(_isolated_db, _warn_caplog, caplog):
     """The 413 path logs too, with the length the sender declared."""
     body = b"{}"

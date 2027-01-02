@@ -35,11 +35,17 @@ _DELIVERY_GATED_PROVIDER_EVENTS = frozenset(
 _TERMINAL_PROVIDER_EVENTS = frozenset({"result", "turn_failed"})
 
 
-def arm_delivery_event_barrier(live: _LiveCodex) -> None:
-    """Hold one input's provider output until delivery becomes durable."""
-    live.input_delivery_unproven = False
-    live.delivery_event_epoch += 1
+def arm_delivery_event_barrier(live: _LiveCodex) -> asyncio.Task | None:
+    """Hold one input's provider output until delivery becomes durable.
+
+    Returns the output still being delivered from before this input. It stays
+    valid: only output of a failed or discarded delivery is invalidated.
+    """
+    if live.input_delivery_unproven:
+        live.input_delivery_unproven = False
+        live.delivery_event_epoch += 1
     live.delivery_event_gate = asyncio.Event()
+    return live.delivery_event_tail
 
 
 def discard_delivery_event_barrier(live: _LiveCodex) -> None:
@@ -103,7 +109,7 @@ async def _deliver_codex_event(
         current is False or (live.requires_terminal_identity and current is not True)
     ):
         log.warning(
-            "codex_runtime: ignored stale terminal for session=%s turn=%s",
+            "codex_runtime: ignored stale terminal for thread=%s turn=%s",
             thread_id,
             event.get("turn_id"),
         )
@@ -181,7 +187,7 @@ async def _deliver_serialized(
             # ordering, but let a later provider event retry unsettled work.
             log.warning(
                 "codex_runtime: continued after failed prior provider event "
-                "for session=%s kind=%s: %s",
+                "for thread=%s kind=%s: %s",
                 thread_id,
                 event.get("kind"),
                 error,
@@ -195,7 +201,7 @@ async def _deliver_serialized(
         # Persisting this output would place it ahead of the redelivered input.
         log.warning(
             "codex_runtime: dropped provider event from a superseded or "
-            "unproven delivery for session=%s kind=%s",
+            "unproven delivery for thread=%s kind=%s",
             thread_id,
             event.get("kind"),
         )

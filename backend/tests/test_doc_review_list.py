@@ -299,9 +299,9 @@ def test_ended_continuation_without_comments_stays_listed_as_ended_not_requested
     from core.artifact_review_runtime import start
     asyncio.run(start(repeated.json()["request"]["id"]))
     refreshed = client.get(f"/api/artifacts/{aid}/reviews").json()["reviews"]
-    # This fixture has no runnable review source: the new request's preparation
-    # fails visibly and preserves the work in a live reviewer task.
-    assert [(r["id"], r["state"]) for r in refreshed] == [(repeated.json()["request"]["id"], "failed")]
+    # This fixture's document can't be read as text: the new request is handed
+    # back visibly and preserves the work in a live reviewer task.
+    assert [(r["id"], r["state"]) for r in refreshed] == [(repeated.json()["request"]["id"], "handed_back")]
     assert refreshed[0]["reason"] and refreshed[0]["node_id"]
     assert refreshed[0]["id"] != row["id"]
 
@@ -384,7 +384,7 @@ def test_workspace_conductor_is_never_offered_but_the_project_conductor_is(clien
     db.execute("UPDATE threads SET project_id='project-a' WHERE id='project-conductor'")
     db.execute("UPDATE threads SET agent_enabled=1, agent_responsibility='Coordinates' WHERE id IN ('workspace-conductor','project-conductor')")
     db.execute("INSERT INTO settings (key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-               ('{"session_id": "workspace-conductor"}',))
+               ('{"thread_id": "workspace-conductor"}',))
     db.commit()
     body = client.get(f"/api/artifacts/{aid}/reviews", params={"thread_id": "requester"}).json()
     ids = {row["id"] for row in body["reviewers"]}
@@ -399,7 +399,7 @@ def test_workspace_conductor_is_not_offered_to_a_caller_outside_any_project(clie
     seed_thread(db, "workspace-conductor", title="Workspace conductor")
     db.execute("UPDATE threads SET agent_enabled=1, agent_responsibility='Coordinates' WHERE id='workspace-conductor'")
     db.execute("INSERT INTO settings (key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-               ('{"session_id": "workspace-conductor"}',))
+               ('{"thread_id": "workspace-conductor"}',))
     db.commit()
     ids = {row["id"] for row in client.get(f"/api/artifacts/{aid}/reviews", params={"thread_id": "requester"}).json()["reviewers"]}
     assert "reviewer" in ids and "workspace-conductor" not in ids

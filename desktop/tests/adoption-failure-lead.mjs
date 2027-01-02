@@ -35,7 +35,7 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const browser = await chromium.launch();
 
 const title = 'CORSIA couldn’t switch over';
-const keys = 'These provider keys aren’t stored in CORSIA yet: OPENAI_API_KEY. Add them in CORSIA › Settings › Keys, then choose Retry.';
+const keys = 'These provider keys aren’t stored in CORSIA yet: OPENAI_API_KEY. Add them in CORSIA › Settings › Credentials, then choose Retry.';
 const space = 'The backup needs 4.2 GB free and this disk has 1.1 GB. Free up space, then choose Retry.';
 const untouched = 'Nothing was changed. Your existing CORSIA is still running.';
 const nothingChanged = 'Nothing was changed.';

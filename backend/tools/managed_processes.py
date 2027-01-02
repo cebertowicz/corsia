@@ -17,7 +17,7 @@ from typing import Any, Mapping
 # time would freeze the originals past any patch.
 from automation import managed_process_recovery
 from automation.managed_process_events import row_for
-from host_access import processes
+from host_access import process_discovery, processes
 from infra.db_async import run_in_db
 from infra.managed_process_store import LIST_LIMIT, get_handle, list_thread_handles
 from tools.base import Tool
@@ -274,7 +274,7 @@ class ProcessDiscoverTool(Tool):
         if consumed is None:
             raise PermissionError("process discovery requires a fresh host permit")
         discovered = await asyncio.to_thread(
-            processes.discover_processes,
+            process_discovery.discover_processes,
             pid=pid,
             query=query,
             limit=limit,

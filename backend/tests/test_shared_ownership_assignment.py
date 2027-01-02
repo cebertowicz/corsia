@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -46,23 +46,23 @@ def assignment_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    owner = make_session(
+    owner = make_thread(
         db, project_id="project-alpha", title="Owner Lane", prefix="owner",
     )
-    existing = make_session(
+    existing = make_thread(
         db, project_id="project-alpha", title="Existing Lane", prefix="existing",
     )
-    directory = make_session(
-        db, project_id="project-alpha", title="Documents & Artifacts",
+    directory = make_thread(
+        db, project_id="project-alpha", title="Drawings & Archivists",
         prefix="directory",
     )
-    conductor = make_session(
+    conductor = make_thread(
         db, project_id="project-alpha", title="Conductor", prefix="conductor",
     )
-    temporary = make_session(
+    temporary = make_thread(
         db, project_id="project-alpha", title="Temporary", prefix="temporary",
     )
-    outsider = make_session(
+    outsider = make_thread(
         db, project_id="project-alpha", title="Outsider", prefix="outsider",
     )
     db.execute(
@@ -76,7 +76,7 @@ def assignment_scope(isolated_db, tmp_path, monkeypatch):
     )
     (shared / "INDEX.md").write_text(
         "# Shared\n\n"
-        f"- `documents/` — Documents & Artifacts ({directory})\n",
+        f"- `documents/` — Drawings & Archivists ({directory})\n",
         encoding="utf-8",
     )
     (documents / "INDEX.md").write_text("# Documents\n", encoding="utf-8")
@@ -314,6 +314,30 @@ def test_startup_keeps_the_claim_for_a_preexisting_unenforced_scope(assignment_s
     ).fetchone() is not None
 
 
+def test_startup_skips_a_project_whose_folder_is_gone_quietly(assignment_scope, caplog):
+    from infra.settings import get_setting
+    from registry.shared_ownership_assignment import run_startup_assignment
+
+    scope = assignment_scope
+    _build_rule_tree(scope)
+    scope["db"].execute(
+        "INSERT INTO projects (id,name,path,status,created_at,updated_at) "
+        "VALUES ('project-gone','Gone',NULL,'archived','t','t')",
+    )
+    scope["db"].commit()
+    assert not (scope["workspace"] / "projects" / "gone").exists()
+
+    with caplog.at_level("INFO", logger="registry.shared_ownership_assignment"):
+        run_startup_assignment(scope["workspace"])
+
+    assert [
+        r for r in caplog.records
+        if r.name == "registry.shared_ownership_assignment" and r.levelno >= 30
+    ] == []
+    assert get_setting("shared_ownership:project-gone", db=scope["db"]) is None
+    assert get_setting("shared_ownership:project-alpha", db=scope["db"])
+
+
 def test_claim_instructions_reference_a_scoped_standard_when_present(assignment_scope):
     from registry.shared_ownership_assignment import apply_shared_ownership
 
@@ -365,59 +389,6 @@ def test_apply_leaves_every_pane_as_it_was(assignment_scope):
     # Working on an assigned document is what puts it in its owner's pane.
     worked_on = _register(scope, scope["documents"] / "directory.md", scope["directory"])
     assert panes() == {**before, scope["directory"]: [worked_on]}
-
-
-def test_backfill_retires_only_untouched_rows_the_old_assignment_added(
-    assignment_scope, monkeypatch,
-):
-    from infra.settings import get_setting
-    from registry import node_retirement, ownership_row_backfill
-    from registry.pinning import update_pinned
-    from registry.shared_ownership_assignment import apply_shared_ownership
-    from registry.view import _artifacts_for_thread
-
-    scope = assignment_scope
-    db = scope["db"]
-    tree = _build_rule_tree(scope)
-    threads = [scope[name] for name in ("owner", "existing", "directory", "conductor")]
-
-    def panes():
-        return {
-            thread: sorted(row["id"] for row in _artifacts_for_thread(db, thread))
-            for thread in threads
-        }
-
-    before = panes()
-    # Reproduce the assignment as it ran before ownership stopped adding rows.
-    with monkeypatch.context() as legacy:
-        legacy.setattr(node_retirement, "retire_ownership_row", lambda *_a, **_k: 0)
-        apply_shared_ownership(scope["workspace"], "project-alpha", apply=True, db=db)
-    assert sum(map(len, panes().values())) == sum(map(len, before.values())) + 10
-
-    find = __import__("registry.service", fromlist=["service"]).find_file_identity
-    pinned = str(find(str(tree["header"]), db=db)["id"])
-    touched = str(find(str(tree["directory"]), db=db)["id"])
-    update_pinned(pinned, pinned=True, parent_thread_id=scope["owner"], db=db)
-    db.execute(
-        "UPDATE artifact_registrations SET updated_at='later' "
-        "WHERE artifact_id=? AND parent_thread_id=?",
-        (touched, scope["directory"]),
-    )
-    db.commit()
-
-    retired = ownership_row_backfill.retire_assignment_rows(db)
-
-    assert sum(retired.values()) == 8
-    assert panes() == {
-        **before,
-        scope["owner"]: sorted([*before[scope["owner"]], pinned]),
-        scope["directory"]: sorted([*before[scope["directory"]], touched]),
-    }
-    assert ownership_row_backfill.retire_assignment_rows(db) == {}
-
-    ownership_row_backfill.run_startup_backfill()
-    marker = get_setting("artifact_pane:ownership_assignment_rows_retired")
-    assert marker["retired_rows"] == 0
 
 
 def test_enforced_gate_uses_exact_n5a_refusal(assignment_scope):
@@ -505,7 +476,7 @@ def test_temporary_owner_without_persistent_ancestor_falls_through(assignment_sc
     from registry.shared_ownership_assignment import inventory_shared_ownership
 
     scope = assignment_scope
-    orphan_owner = make_session(
+    orphan_owner = make_thread(
         scope["db"], project_id="project-alpha", title="Chat", prefix="chat",
     )
     registered = scope["records"] / "chat-written.md"
@@ -572,7 +543,7 @@ def test_assignment_and_flag_roll_back_together(assignment_scope, monkeypatch):
 def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
     assignment_scope, tmp_path, monkeypatch, capsys,
 ):
-    from registry import shared_ownership_assignment as assignment
+    from registry import shared_ownership_dry_run
 
     scope = assignment_scope
     _build_rule_tree(scope)
@@ -587,7 +558,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
         sys,
         "argv",
         [
-            "shared_ownership_assignment",
+            "shared_ownership_dry_run",
             "--dry-run",
             "--workspace",
             str(scope["workspace"]),
@@ -597,7 +568,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
             "project-alpha",
         ],
     )
-    assert assignment.main() == 0
+    assert shared_ownership_dry_run.main() == 0
     output = capsys.readouterr().out
     assert "Conductor fallback:" in output
     assert "| shared/documents/header.md |" in output
@@ -606,7 +577,7 @@ def test_cli_dry_run_opens_database_read_only_without_touching_bytes_or_mtime(
 
 
 def test_cli_rejects_database_without_registry_schema(tmp_path):
-    from registry.shared_ownership_assignment import _open_readonly_database
+    from registry.shared_ownership_dry_run import _open_readonly_database
 
     path = tmp_path / "empty.sqlite"
     sqlite3.connect(path).close()
@@ -618,8 +589,8 @@ def test_shared_index_directory_parser_reads_parenthesized_thread_id():
     from registry.shared_category_index import directory_owner_threads
 
     assert directory_owner_threads(
-        "- `documents/` — Documents & Artifacts (6362be75)\n"
-    ) == {"documents": "6362be75"}
+        "- `documents/` — Drawings & Archivists (2033db06)\n"
+    ) == {"documents": "2033db06"}
 
 
 def test_startup_assignment_closes_its_database_connection(tmp_path, monkeypatch):

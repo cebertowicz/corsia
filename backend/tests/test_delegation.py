@@ -16,13 +16,15 @@ from delegation_fixtures import _TOKEN, client, deleg_db
 
 class TestRequireExplicitThreadModel:
     def test_passed_model_wins(self, deleg_db):
-        from infra.delegation import require_explicit_thread_model, set_setting
+        from infra.delegation import require_explicit_thread_model
+        from infra.settings import set_setting
         stale_key = "role" + "_defaults"
         set_setting("delegation", {stale_key: {"subagent": "claude-code/fable"}})
         assert require_explicit_thread_model("anthropic/some-model") == "anthropic/some-model"
 
     def test_configured_agents_default_is_ignored(self, deleg_db, monkeypatch):
-        from infra.delegation import require_explicit_thread_model, set_setting, DelegationModelRequired
+        from infra.delegation import require_explicit_thread_model, DelegationModelRequired
+        from infra.settings import set_setting
         set_setting("agents", {"defaults": {"model": "anthropic/system-default"}})
         with pytest.raises(DelegationModelRequired):
             require_explicit_thread_model(None)
@@ -34,34 +36,14 @@ class TestRequireExplicitThreadModel:
         with pytest.raises(DelegationModelRequired):
             require_explicit_thread_model("   ")  # blank is "no model"
 
-class TestDelegationDefaultCleanup:
-    def test_migrate_drops_stale_delegation_default_maps(self, deleg_db):
-        from infra.delegation import migrate_delisted_models, set_setting
-        from infra.settings import get_setting
-        stale_key = "role" + "_defaults"
-        set_setting("delegation", {stale_key: {
-            "conductor": "claude-code/fable",   # delisted
-            "coordinator": "claude-code/opus",
-            "subagent": "claude-code/sonnet",
-        }, "other_setting": True})
-        assert migrate_delisted_models() is True
-        current = get_setting("delegation") or {}
-        assert stale_key not in current
-        assert current["other_setting"] is True
-        assert migrate_delisted_models() is False
+class TestIsDelistedModel:
+    def test_only_a_listed_id_is_retired(self):
+        from infra.delegation import is_delisted_model
+        assert is_delisted_model(" anthropic/claude-fable-5 ") is True
+        assert is_delisted_model("anthropic/some-model") is False
+        assert is_delisted_model(None) is False
 
-    def test_migrate_clears_delisted_agents_default(self, deleg_db):
-        from infra.delegation import migrate_delisted_models
-        from infra.settings import get_setting, set_setting
-        set_setting("agents", {"defaults": {
-            "model": "claude-fable-5",          # delisted (resolved id form)
-            "temperature": 0.2,                  # non-model field untouched
-        }})
-        assert migrate_delisted_models() is True
-        defaults = (get_setting("agents") or {}).get("defaults", {})
-        assert "model" not in defaults           # removed → resolution fails loud
-        assert defaults.get("temperature") == 0.2
-
+class TestGetSetting:
     def test_get_setting_returns_none_for_non_object_json(self, deleg_db):
         import json
         from infra.database import get_db
@@ -144,7 +126,7 @@ class TestCreateThread:
         row = deleg_db.execute("SELECT model FROM threads WHERE id = ?", (sid,)).fetchone()
         assert row["model"] == "omlx@local/qwen"
 
-    def test_create_thread_emits_visible_session_payload(self, client, deleg_db, monkeypatch):
+    def test_create_thread_emits_visible_thread_payload(self, client, deleg_db, monkeypatch):
         monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
         deleg_db.execute(
             "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
@@ -180,24 +162,53 @@ class TestCreateThread:
             (
                 "u-test",
                 {
-                    "type": "session_created",
-                    "session": {
+                    "type": "thread_created",
+                    "thread": {
                         "id": sid,
                         "user_id": "u-test",
                         "profile": "personal",
                         "title": "Fresh Spawn Visibility",
                         "model": "codex/gpt-5-codex",
                         "project_id": "corsia-project",
-                        "parent_session_id": None,
+                        "parent_thread_id": None,
                         "spawned_by": "par-emit",
                         "local_only": 0,
                         "reasoning_effort": None,
-                        "created_at": emitted[0][1]["session"]["created_at"],
-                        "updated_at": emitted[0][1]["session"]["updated_at"],
+                        "created_at": emitted[0][1]["thread"]["created_at"],
+                        "updated_at": emitted[0][1]["thread"]["updated_at"],
                     },
                 },
             )
         ]
+
+    def test_created_event_carries_visible_thread_parent(self, client, deleg_db, monkeypatch):
+        """A visible thread created with a parent announces that parent in its thread_created event."""
+        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
+        deleg_db.execute(
+            "INSERT INTO threads (id, user_id, title, created_at, updated_at) "
+            "VALUES ('par-peer', 'u-test', 'Parent', '2026-01-01', '2026-01-01')"
+        )
+        deleg_db.commit()
+
+        emitted: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            "infra.state.broadcast_to_user",
+            lambda user_id, payload: emitted.append((user_id, payload)),
+        )
+
+        r = client.post(
+            "/api/delegation/threads",
+            params={"token": _TOKEN},
+            json={"title": "Peer", "model": "anthropic/claude-3-5-opus",
+                  "thread_kind": "chat", "spawned_by": "par-peer"},
+        )
+
+        assert r.status_code == 200, r.text
+        created = [payload["thread"] for _, payload in emitted if payload["type"] == "thread_created"]
+        assert len(created) == 1
+        assert created[0]["id"] == r.json()["thread_id"]
+        assert created[0]["spawned_by"] is None
+        assert created[0]["parent_thread_id"] == "par-peer"
 
     @pytest.mark.parametrize("body", [{"thread_kind": "chat"}, {"title": "T", "model": "  "}, {"model": None}])
     def test_missing_or_blank_model_is_422_and_creates_nothing(self, client, deleg_db, monkeypatch, body):
@@ -223,7 +234,7 @@ class TestCreateThread:
         assert "register or discover the exact model" in detail.lower()
         # The doomed thread must not be persisted. (The fixture seeds a
         # 'sender-self' thread for attributed sends, so assert on the doomed
-        # title specifically rather than a global session count.)
+        # title specifically rather than a global thread count.)
         row = deleg_db.execute(
             "SELECT COUNT(*) AS c FROM threads WHERE title = 'Doomed'"
         ).fetchone()
@@ -251,7 +262,62 @@ class TestCreateThread:
         assert body["code"] == "local_only_requires_local_model"
         assert body["message"].startswith("local_only_requires_local_model: claude-code/sonnet")
         assert "omlx@local/qwen" in body["message"]
+        assert "X-Corsia-Agent-Remedy" not in response.headers  # over HTTP the body already says it
         assert deleg_db.execute("SELECT COUNT(*) FROM threads WHERE title = 'Escape'").fetchone()[0] == 0
+
+    @pytest.mark.parametrize("start", [
+        {"from_thread_id": "in-project", "project_id": "p"},
+        {"project_id": "p"},
+        {"from_thread_id": "in-project", "spawned_by": "in-project"},
+        {"from_thread_id": "in-project", "thread_kind": "subagent"},
+    ])
+    @pytest.mark.parametrize("model, cloud_off, opened", [
+        ("claude-code/sonnet", 1, False), ("omlx@local/qwen", 1, True), ("claude-code/sonnet", 0, True),
+    ])
+    def test_create_route_keeps_to_the_projects_local_models_only_setting(
+        self, client, deleg_db, monkeypatch, start, model, cloud_off, opened,
+    ):
+        import infra.local_only as local_only
+
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+        deleg_db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('p',?)", (cloud_off,))
+        deleg_db.execute("INSERT INTO threads (id,user_id,project_id,title,created_at,updated_at) "
+                         "VALUES ('in-project','u-test','p','Caller','t','t')")
+        deleg_db.commit()
+        monkeypatch.setattr("infra.state.broadcast_to_thread", lambda *a, **k: None)
+        monkeypatch.setattr(local_only, "_is_cloud", lambda selector, **_kwargs: selector == "claude-code/sonnet")
+        monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ("omlx@local/qwen",))
+
+        response = client.post("/api/delegation/threads", params={"token": _TOKEN},
+                               json={"title": "Started here", "model": model, **start})
+
+        count = deleg_db.execute("SELECT COUNT(*) FROM threads WHERE title='Started here' AND project_id='p'").fetchone()[0]
+        assert (response.status_code, count) == ((200, 1) if opened else (409, 0)), response.text
+        if not opened:
+            assert response.json() == {
+                "code": "local_only_requires_local_model",
+                "message": "local_only_requires_local_model: this project uses local models only, so "
+                           "claude-code/sonnet can't run here. Use a ready local model: omlx@local/qwen. "
+                           "Local workers run one at a time.",
+            }
+
+    def test_create_route_names_a_local_only_caller_before_its_projects_setting(self, client, deleg_db, monkeypatch):
+        import infra.local_only as local_only
+
+        deleg_db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+        deleg_db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('p',1)")
+        deleg_db.execute("INSERT INTO threads (id,user_id,project_id,local_only,title,created_at,updated_at) "
+                         "VALUES ('held','u-test','p',1,'Caller','t','t')")
+        deleg_db.commit()
+        monkeypatch.setattr(local_only, "_is_cloud", lambda *_args, **_kwargs: True)
+        monkeypatch.setattr(local_only, "_ready_local_selectors", lambda: ("omlx@local/qwen",))
+
+        response = client.post("/api/delegation/threads", params={"token": _TOKEN}, json={
+            "title": "Started here", "model": "claude-code/sonnet", "project_id": "p", "from_thread_id": "held"})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["message"].startswith(
+            "local_only_requires_local_model: claude-code/sonnet can't run here: ")
 
     def test_create_refuses_a_caller_thread_the_user_does_not_own(self, client, deleg_db):
         response = client.post(

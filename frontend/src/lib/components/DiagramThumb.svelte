@@ -32,7 +32,7 @@
 	<ImageRegionThumb {src} alt={caption} caption kind="diagram" {comments} {colorOf} {onOpen} />
 {:else}
 	<!-- Until it has drawn, or when it does not draw: the caption an image's thumbnail carries. -->
-	<button type="button" class="diagram-head" data-diagram-head disabled={!onOpen} onclick={() => onOpen?.()}>{caption}</button>
+	<button type="button" class="diagram-head press-tint" data-diagram-head disabled={!onOpen} onclick={() => onOpen?.()}>{caption}</button>
 {/if}
 
 <style>

@@ -7,6 +7,7 @@ import shlex
 import sqlite3
 import stat
 import subprocess
+import sys
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,11 @@ def test_app_folder_name_is_one_value_across_the_app_launcher_and_backend():
     launcher_folder = re.findall(r"^CORSIA_APP_FOLDER=(\S+)$", launcher, re.M)
 
     assert rust_folder == launcher_folder == [paths.APP_FOLDER] == ["CORSIA"]
+    # Start fresh moves a source install's data from the folder the backend gives it.
+    rust_source_state = re.findall(
+        r'^pub\(crate\) const SOURCE_STATE_DIRECTORY: &str = "([^"]*)";$', rust, re.M
+    )
+    assert rust_source_state == [paths.SOURCE_STATE_DIRECTORY]
     # The bundled lifecycle script asks the backend for every app path rather
     # than spelling the folder a fourth time.
     assert "Application Support" not in app_mode
@@ -172,6 +178,94 @@ def test_adoption_snapshot_restores_database_files_and_permissions(tmp_path):
     assert pre_migration.read_text() == "a later migration backup survives restore"
 
 
+def _record_fsyncs(monkeypatch) -> list[int]:
+    """Record the inode of every descriptor passed to os.fsync."""
+    inodes: list[int] = []
+    real_fsync = os.fsync
+
+    def recording_fsync(descriptor: int) -> None:
+        inodes.append(os.fstat(descriptor).st_ino)
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    return inodes
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="folders are not flushed on Windows")
+def test_an_adoption_restore_flushes_everything_it_restores_then_the_state_root(tmp_path, monkeypatch):
+    snapshots = importlib.import_module("infra.adoption_snapshot")
+    state = _adoptable_state(tmp_path, {})
+    snapshot = snapshots.create_adoption_snapshot(state)
+    inodes = _record_fsyncs(monkeypatch)
+
+    snapshots.restore_adoption_snapshot(state, snapshot)
+
+    # The restored database, each restored state file and folder, and the state
+    # root's entries all reach disk; the state root last, once nothing is left to copy.
+    restored_file = (state / "keys" / "values.json").stat().st_ino
+    assert (state / "corsia.db").stat().st_ino in inodes
+    assert restored_file in inodes
+    assert (state / "keys").stat().st_ino in inodes
+    assert inodes[-1] == state.resolve().stat().st_ino
+    assert inodes.index(restored_file) < len(inodes) - 1
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="folders are not flushed on Windows")
+def test_an_adoption_snapshot_flushes_every_copy_and_its_folders(tmp_path, monkeypatch):
+    snapshots = importlib.import_module("infra.adoption_snapshot")
+    state = _adoptable_state(tmp_path, {})
+    inodes = _record_fsyncs(monkeypatch)
+
+    snapshot = snapshots.create_adoption_snapshot(state)
+
+    # The database copy, each copied state file and folder, and the folders that
+    # hold the snapshot (backups/ was created by this call) all reach disk.
+    assert (snapshot / "corsia.db").stat().st_ino in inodes
+    assert (snapshot / "files" / "keys" / "values.json").stat().st_ino in inodes
+    assert (snapshot / "files" / "keys").stat().st_ino in inodes
+    assert (snapshot / "files").stat().st_ino in inodes
+    assert snapshot.resolve().stat().st_ino in inodes
+    assert (state / "backups").stat().st_ino in inodes
+    assert state.resolve().stat().st_ino in inodes
+
+
+def test_a_failed_adoption_restore_leaves_no_temp_database_behind(tmp_path, monkeypatch):
+    snapshots = importlib.import_module("infra.adoption_snapshot")
+    state = _adoptable_state(tmp_path, {})
+    snapshot = snapshots.create_adoption_snapshot(state)
+    saved = snapshot / "corsia.db"
+    real_connect = sqlite3.connect
+
+    class _BrokenBackup:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+        def backup(self, *_args, **_kwargs):
+            raise OSError(28, "No space left on device")
+
+    def connect_with_a_failing_backup(target, *args, **kwargs):
+        connection = real_connect(target, *args, **kwargs)
+        if Path(target) == saved:
+            return _BrokenBackup(connection)
+        return connection
+
+    def cannot_clone(*_args, **_kwargs):
+        raise snapshots.CloneUnsupported("no clone here")
+
+    monkeypatch.setattr(snapshots, "clone_database", cannot_clone)
+    monkeypatch.setattr(sqlite3, "connect", connect_with_a_failing_backup)
+
+    with pytest.raises(OSError):
+        snapshots.restore_adoption_snapshot(state, snapshot)
+
+    # A half-restored temp database must not sit in the state root for the next
+    # attempt (or a crash) to trip over.
+    assert not (state / ".corsia.db.adoption-restore").exists()
+
+
 def _adoptable_state(tmp_path, stored: dict[str, str]) -> Path:
     """A state root whose one values file holds ``stored`` (entry name -> value), as the key store writes it."""
     import json
@@ -206,7 +300,7 @@ def test_adoption_preflight_names_the_stored_keys_it_misses_in_the_single_values
     message = str(refused.value)
     assert message == (
         "These provider keys aren’t stored in CORSIA yet: ANTHROPIC_API_KEY. "
-        "Add them in CORSIA › Settings › Keys, then choose Retry."
+        "Add them in CORSIA › Settings › Credentials, then choose Retry."
     )
     assert "ANTHROPIC_API_KEY" in message
     assert "OPENAI_API_KEY" not in message
@@ -991,15 +1085,16 @@ def test_atomic_write_fsyncs_file_then_replacement_then_directory(
 
 
 def test_directory_fsync_is_noop_on_windows(tmp_path, monkeypatch):
-    paths = _platform_paths()
-    monkeypatch.setattr(paths.sys, "platform", "win32")
+    from infra import fs_durability
 
     def fail_open(*_args, **_kwargs):
         raise AssertionError("Windows directory fsync must not call os.open")
 
-    monkeypatch.setattr(paths.os, "open", fail_open)
-
-    paths._fsync_directory(tmp_path)
+    # Patch only the primitive's dependencies: patching the shared os module
+    # also intercepts pytest and other threads, including temporary-dir cleanup.
+    monkeypatch.setattr(fs_durability, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(fs_durability, "os", SimpleNamespace(open=fail_open, O_RDONLY=os.O_RDONLY))
+    fs_durability.fsync_directory(tmp_path)
 
 
 @pytest.mark.parametrize(

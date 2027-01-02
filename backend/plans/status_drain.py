@@ -14,7 +14,9 @@ then journaled here, in one of three places:
   journaled first, under the caller's lock. Inside an open plan write that
   includes the plans the write touched so far, which carry no marker yet.
   The write still marks them at its end, so the after-commit drain
-  recomputes what the rest of the write changed.
+  recomputes what the rest of the write changed. A journaled status not sent
+  yet is computed again when the plan waits on another plan's task: whether
+  this owner may have that plan's words is settled when the line is sent.
 * **At startup** (``sweep``): a marker a process exit left behind.
 
 A drain that fails logs and leaves the marker; the next drain journals it.
@@ -27,10 +29,24 @@ from typing import Iterable
 
 from infra import write_effects
 from infra.database import TransactionOwnershipError, get_db, write_transaction
+from plans import node_states
 
 log = logging.getLogger(__name__)
 
 _EFFECT_KEY = "plan_status_drain"
+
+#: The thread's own plan, if a status of it is journaled past the thread's last digest and an open
+#: task of it waits on another plan's. CROSS JOIN keeps the journal check first: most digests owe
+#: nothing and stop there. The open-row index bounds the second read to open work.
+_UNSENT_CROSS_PLAN_SQL = f"""
+    SELECT p.id FROM threads t CROSS JOIN plans p ON p.owner_kind='thread' AND p.owner_id=t.id
+    WHERE t.id=?
+      AND EXISTS (SELECT 1 FROM context_change_journal c WHERE c.object_kind='plan' AND c.object_id=p.id
+                  AND c.seq>t.last_context_change_seq AND c.change_kind=?)
+      AND EXISTS (SELECT 1 FROM plan_nodes n CROSS JOIN plan_node_dependencies d ON d.node_id=n.id
+                  CROSS JOIN plan_nodes other ON other.id=d.depends_on_node_id
+                  WHERE n.plan_id=p.id AND {node_states.listed_open_sql('n')} AND other.plan_id<>p.id)
+"""
 
 
 def mark(db, plan_ids: Iterable[str]) -> None:
@@ -78,6 +94,7 @@ def drain_for_digest(db, thread_id: str) -> None:
             (thread_id,),
         )
     ]
+    owed += [str(row[0]) for row in db.execute(_UNSENT_CROSS_PLAN_SQL, (thread_id, status_context.CHANGE_KIND))]
     started = plan_write.write_started(db)
     if started is not None:
         owed += [
@@ -153,14 +170,16 @@ def _drain_committed(db, plan_id: str) -> None:
 
 def _drain_in_place(db, plan_ids: Iterable[str]) -> None:
     """Journal each plan's status inside the transaction ``db`` holds, one savepoint each."""
+    from infra.db_hold_spans import span
     from plans import status_context
 
-    for plan_id in plan_ids:
-        try:
-            with write_transaction(db, scope="plan_status_drain") as connection:
-                row = connection.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
-                if row is not None:
-                    status_context.journal_status(connection, row)
-                connection.execute("DELETE FROM plan_status_dirty WHERE plan_id=?", (plan_id,))
-        except Exception:
-            log.exception("plan status drain failed for plan %s; its marker stays", plan_id)
+    with span("status"):
+        for plan_id in plan_ids:
+            try:
+                with write_transaction(db, scope="plan_status_drain") as connection:
+                    row = connection.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
+                    if row is not None:
+                        status_context.journal_status(connection, row)
+                    connection.execute("DELETE FROM plan_status_dirty WHERE plan_id=?", (plan_id,))
+            except Exception:
+                log.exception("plan status drain failed for plan %s; its marker stays", plan_id)

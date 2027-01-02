@@ -1,5 +1,13 @@
 # Runtime helpers for local services.
 
+lifecycle_log_prefix() {
+    if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-false}" = true ]; then
+        printf '%s ' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    fi
+}
+
+lifecycle_say() { printf '%s%s\n' "$(lifecycle_log_prefix)" "$1"; }
+
 # Compare literal paths first, then their physical directories when they exist.
 same_directory() {
     local left="$1" right="$2" left_real right_real
@@ -64,7 +72,32 @@ else:
     return 0
 }
 
-is_backend_running() { curl -sf --max-time 3 "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1; }
+# The health check before update, restart and stop drains gets the window
+# decided for this fix, shorter than the 60-second drain cap.
+DRAIN_HEALTH_WINDOW_SECONDS=30
+# Every request to this machine's own backend goes direct: a proxy may not reach
+# this loopback, or may answer for a closed port.
+loopback_curl() { curl --noproxy '*' "$@"; }
+
+probe_backend_health() {
+    loopback_curl -sf --max-time "${1:-3}" "http://127.0.0.1:$BACKEND_PORT/api/health" > /dev/null 2>&1
+}
+
+is_backend_running() { probe_backend_health "$@"; }
+
+backend_listener_state() {
+    local rc
+    if probe_backend_health; then
+        printf 'healthy\n'
+    else
+        rc=$?
+        if [ -n "$(backend_pids)" ] || [ "$rc" -eq 28 ]; then
+            printf 'unhealthy\n'
+        else
+            printf 'down\n'
+        fi
+    fi
+}
 
 # A healthy backend must publish readiness within one minute of its last visible
 # progress. Before the port binds, progress is the service's own startup-progress
@@ -161,7 +194,7 @@ wait_for_backend_health() {
                 if [ "$shown_phase" != upgrading ]; then
                     [ "$line_open" -eq 0 ] || echo
                     line_open=0
-                    echo "  CORSIA is upgrading its data; this can take several minutes on a large database…"
+                    lifecycle_say "  CORSIA is upgrading its data; this can take several minutes on a large database…"
                     shown_phase=upgrading
                 fi
                 ;;
@@ -174,7 +207,7 @@ wait_for_backend_health() {
             fi
             line_open=1
         elif [ "$elapsed" -eq 0 ] || [ "$elapsed" -eq 30 ]; then
-            echo "  Starting CORSIA…"
+            lifecycle_say "  Starting CORSIA…"
         fi
         if [ "$elapsed" -ge "$ceiling" ]; then
             why=ceiling
@@ -197,7 +230,7 @@ wait_for_backend_health() {
             fi
             ;;
     esac
-    echo "     Run 'corsia logs' to see why (log: ${BACKEND_LOG:-the backend log})."
+    lifecycle_say "     Run 'corsia logs' to see why (log: ${BACKEND_LOG:-the backend log})."
     return 1
 }
 
@@ -249,8 +282,11 @@ open_browser() {
     fi
 }
 
+# Release one exact operation. The server does so only while that operation is
+# active, so it is asked directly: a status read first would leave the hold on,
+# unmentioned, whenever that read failed.
 cancel_failed_drain() {
-    local drain_url="$1" operation_id="${2:-${CORSIA_RESTART_OPERATION_ID:-}}"
+    local drain_url="$1" operation_id="${2:-${CORSIA_RESTART_OPERATION_ID:-}}" answer status
     # A caller that terminates the service next sets DRAIN_FAILURE_ACTION=hold.
     # Releasing the hold for it would readmit work into the gap before teardown
     # and then kill that work without a recovery registration. The surviving
@@ -263,40 +299,37 @@ cancel_failed_drain() {
         warn "Could not cancel drain mode without its exact operation id"
         return 1
     fi
-    if curl -sf --max-time 5 -X DELETE \
-        "${drain_url}&operation_id=${operation_id}" > /dev/null 2>&1
-    then
+    answer="$(loopback_curl -sf --max-time 5 -o /dev/null --write-out '%{http_code}' \
+        -X DELETE "${drain_url}&operation_id=${operation_id}" 2>/dev/null)" && return 0
+    status=$?
+    # 409: this operation holds nothing. 7: no server is listening to hold it.
+    if [ "$answer" = 409 ] || [ "$status" -eq 7 ]; then
         return 0
     fi
     warn "Could not cancel drain mode after failed drain"
     return 1
 }
 
-drain_operation_is_confirmed() {
-    local drain_url="$1" operation_id="$2" status
-    status="$(curl -sf --max-time 5 \
-        "${drain_url}&operation_id=${operation_id}" 2>/dev/null)" || return 1
-    printf '%s' "$status" | python3 -c 'import json,sys
-expected = sys.argv[1]
-payload = json.load(sys.stdin)
-if payload.get("operation_id") != expected or payload.get("status") != "in_flight":
-    raise ValueError("restart operation is not the exact active operation")' \
-        "$operation_id" 2>/dev/null
-}
-
-cancel_drain_if_confirmed() {
-    local drain_url="$1" operation_id="$2"
-    drain_operation_is_confirmed "$drain_url" "$operation_id" || return 0
-    cancel_failed_drain "$drain_url" "$operation_id"
-}
-
 # Release a direct CLI operation using the exact id available when its owner
 # exits. The lifecycle command can acquire that id after this wrapper begins.
 _corsia_manual_restart_cleanup() {
     local status="$1" operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
+    trap '' HUP INT TERM
     trap - EXIT
-    if [ "$status" -ne 0 ] && [ -n "$operation_id" ]; then
-        cancel_drain_if_confirmed \
+    if [ -z "$operation_id" ]; then
+        :
+    elif [ -z "${_corsia_update_stopping:-}" ]; then
+        # Teardown has not begun, so the running backend survives and nothing
+        # else will settle its hold. A signal that ends this shell inside the
+        # drain wait reaches here with the wait's DRAIN_FAILURE_ACTION=hold still
+        # set, and with status 0 for TERM, so neither may decide this.
+        DRAIN_FAILURE_ACTION=release cancel_failed_drain \
+            "$(current_drain_url)" "$operation_id" || :
+    elif [ "$status" -ne 0 ] && [ "$status" -lt 128 ] \
+        && [ "${_corsia_unconfirmed_bootout:-false}" != true ]; then
+        # A teardown that a signal cut short, or that was never confirmed, keeps
+        # the hold: the old backend may be dying, and startup settles it.
+        cancel_failed_drain \
             "$(current_drain_url)" "$operation_id" || :
     fi
     return "$status"
@@ -312,25 +345,32 @@ run_owned_restart_lifecycle() {
     fi
     local status
     trap '_corsia_manual_restart_cleanup "$?"' EXIT
+    # A closed terminal signals twice: a command substitution that gets HUP sends
+    # it to the whole process group again. Bash 5 dies on the second one without
+    # finishing the EXIT clean-up, so HUP needs a handler. INT and TERM are not
+    # sent again, and a handler would make TERM wait for the running command.
+    # The `)` line: Bash 5.2 can run a handler while it reads a $(...), and then
+    # refuses text without the closing `)`. At any other time `exit` comes first.
+    trap $'trap "" HUP INT TERM; exit 129\n)' HUP
     "$@"
     status=$?
-    trap - EXIT
-    _corsia_manual_restart_cleanup "$status"
+    _corsia_manual_restart_cleanup "$status" || :
+    trap - HUP INT TERM
+    return "$status"
 }
 
 parse_started_drain_operation() {
     local response="$1" requested_id="$2"
-    printf '%s' "$response" | python3 -c 'import json,sys
+    printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 requested_id = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != requested_id:
-    raise ValueError("drain start did not establish the requested operation")
-print(requested_id)' "$requested_id" 2>/dev/null
+    raise ValueError("drain start did not establish the requested operation")' "$requested_id" 2>/dev/null
 }
 
 parse_drain_refusal_detail() {
     local response="$1"
-    printf '%s' "$response" | python3 -c 'import json,sys
+    printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 payload = json.load(sys.stdin)
 detail = payload.get("detail")
 if (
@@ -344,26 +384,11 @@ if (
 print(detail)' 2>/dev/null
 }
 
-acquire_restart_operation() {
-    local operation_id="$1" reason="$2" acquired
-    acquired="$("$PYTHON" -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-from automation import self_restart
-operation_id = self_restart.try_acquire(
-    None, None, None, None, sys.argv[3], operation_id=sys.argv[2],
-)
-if operation_id is None:
-    raise SystemExit(1)
-print(operation_id)
-' "$BACKEND_DIR" "$operation_id" "$reason" 2>/dev/null)" || return 1
-    [ "$acquired" = "$operation_id" ]
-}
-
+# Sets CORSIA_RESTART_OPERATION_ID in the calling shell, so its exit can release the hold.
 begin_legacy_settings_drain() {
     local drain_url="$1" status operation_id response
-    status="$(curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
-    operation_id="$(printf '%s' "$status" | python3 -c 'import json,re,sys
+    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?)" || return 1
+    operation_id="$(printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,re,sys
 payload = json.load(sys.stdin)
 if payload.get("active") is not True:
     print("none")
@@ -377,24 +402,22 @@ if (
     raise ValueError("active operation is not the legacy Settings Update handoff")
 print(operation_id)' 2>/dev/null)" || return 1
     [ "$operation_id" != none ] || return 2
-    response="$(curl -sf --max-time 5 -X POST "$drain_url" \
+    export CORSIA_RESTART_OPERATION_ID="$operation_id"
+    response="$(loopback_curl -sf --max-time 5 -X POST "$drain_url" \
         -H "Content-Type: application/json" \
         -d "{\"reason\":\"update\",\"operation_id\":\"$operation_id\"}" \
-        2>/dev/null)" || {
+        2>/dev/null || exit $?)" || {
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
         }
-    local confirmed
-    if ! confirmed="$(printf '%s' "$response" | python3 -c 'import json,sys
+    if ! printf '%s' "$response" | "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != expected:
-    raise ValueError("legacy Settings drain changed operation")
-print(expected)' "$operation_id" 2>/dev/null)"; then
-        cancel_drain_if_confirmed "$drain_url" "$operation_id" || :
+    raise ValueError("legacy Settings drain changed operation")' "$operation_id" 2>/dev/null; then
+        cancel_failed_drain "$drain_url" "$operation_id" || :
         return 1
     fi
-    printf '%s' "$confirmed"
 }
 
 current_drain_url() {
@@ -403,7 +426,32 @@ current_drain_url() {
         "$port" "to""ken" "$CORSIA_TOKEN"
 }
 
+# Run one wait that a single Ctrl-C ends. Bash drops a Ctrl-C when the command it
+# is waiting for finishes normally instead of dying of it, and the wait goes on.
+# The handler must not outlast the wait: later in a stop or restart, ending the
+# command could leave no server running. The detached restart shell keeps the INT
+# handler it already has. A Ctrl-C can still be dropped, rarely, when it lands
+# just as a command starts or exits.
+_end_wait_on_ctrl_c() {
+    if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
+        "$@"
+        return $?
+    fi
+    local wait_status=0
+    # `exit` and `)` are there for the reason given at the HUP handler.
+    trap $'trap - INT; kill -INT $$; exit 130\n)' INT
+    "$@" || wait_status=$?
+    trap - INT
+    return "$wait_status"
+}
+
+# The drain wait also needs `|| exit $?` inside each $(...) around a function
+# whose only command Bash 5 would otherwise run in place of the $(...) shell.
 drain_and_wait() {
+    _end_wait_on_ctrl_c _wait_for_drain "$@"
+}
+
+_wait_for_drain() {
     local reason="${1:-restart}"
     local port="${2:-$BACKEND_PORT}"
     local drain_url
@@ -427,40 +475,38 @@ drain_and_wait() {
     local operation_id="${CORSIA_RESTART_OPERATION_ID:-}"
     local compatibility_handoff="${3:-}" handoff_status
     if [ -z "$operation_id" ] && [ "$compatibility_handoff" = legacy-settings-update ]; then
-        if operation_id="$(begin_legacy_settings_drain "$drain_url")"; then
-            :
+        if begin_legacy_settings_drain "$drain_url"; then
+            operation_id="$CORSIA_RESTART_OPERATION_ID"
         else
             handoff_status=$?
             if [ "$handoff_status" -ne 2 ]; then
                 warn "Could not establish the exact prepared Update drain operation"
                 return 1
             fi
-            operation_id=""
         fi
     fi
     if [ -z "$operation_id" ]; then
         local requested_id start_output start_response start_http_status start_refusal
-        local returned_operation_id
-        operation_id="$(python3 -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null)" \
+        operation_id="$("$PYTHON" -I -B -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null)" \
             || { warn "Could not create an exact drain operation id"; return 1; }
+        # Known before the server can take the hold, so any exit from here on can release it.
+        export CORSIA_RESTART_OPERATION_ID="$operation_id"
         requested_id="$operation_id"
         reason="$reason [corsia-operation:$requested_id]"
-        if ! acquire_restart_operation "$requested_id" "$reason"; then
-            warn "Could not acquire this restart operation"
-            return 1
-        fi
-        if ! start_output=$(curl -sS --max-time 5 \
+        # The running server makes the claim. It knows its own data; these files may be newer than it.
+        # curl's errors go straight to the caller's stderr: mixed into the reply, they would break parsing it.
+        if ! start_output=$(loopback_curl -sS --max-time 5 \
             --write-out $'\n%{http_code}' \
             -X POST "$drain_url" \
             -H "Content-Type: application/json" \
-            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" 2>/dev/null); then
+            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" || exit $?); then
             warn "Could not set drain mode"
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         fi
         if [[ "$start_output" != *$'\n'* ]]; then
             warn "Could not set drain mode"
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         fi
         start_http_status="${start_output##*$'\n'}"
@@ -469,7 +515,7 @@ drain_and_wait() {
             [0-9][0-9][0-9]) ;;
             *)
                 warn "Could not set drain mode"
-                cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+                cancel_failed_drain "$drain_url" "$requested_id" || :
                 return 1
                 ;;
         esac
@@ -479,28 +525,24 @@ drain_and_wait() {
             else
                 warn "Could not set drain mode"
             fi
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         fi
-        returned_operation_id="$(
-            parse_started_drain_operation "$start_response" "$requested_id"
-        )" || {
+        parse_started_drain_operation "$start_response" "$requested_id" || {
             warn "Drain start response did not establish this restart operation"
-            cancel_drain_if_confirmed "$drain_url" "$requested_id" || :
+            cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
         }
-        operation_id="$returned_operation_id"
     fi
 
-    export CORSIA_RESTART_OPERATION_ID="$operation_id"
-    echo "  Drain started..."
+    lifecycle_say "  Drain started..."
     local started_at waited
-    started_at="$(runtime_epoch_seconds)"
+    started_at="$(runtime_epoch_seconds || exit $?)"
     while :; do
-        waited=$(( $(runtime_epoch_seconds) - started_at ))
+        waited=$(( $(runtime_epoch_seconds || exit $?) - started_at ))
         [ "$waited" -lt "$max_wait" ] || break
         local status
-        if ! status=$(curl -sf --max-time 5 "$drain_url" 2>/dev/null); then
+        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?); then
             warn "Could not read drain status"
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
@@ -508,7 +550,7 @@ drain_and_wait() {
         local poll_status
         if ! poll_status=$(
             printf '%s' "$status" |
-                python3 -c 'import json,sys
+                "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 active_state = payload.get("active")
@@ -588,11 +630,11 @@ print(blocker)' "$operation_id" 2>/dev/null
         esac
         if [ "$active" = "0" ]; then
             local ready_output ready_response ready_http_status
-            if ! ready_output=$(curl -sS --max-time 5 \
+            if ! ready_output=$(loopback_curl -sS --max-time 5 \
                 --write-out $'\n%{http_code}' \
                 -X POST "$ready_url" \
                 -H "Content-Type: application/json" \
-                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null); then
+                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null || exit $?); then
                 warn "Could not mark drain ready"
                 cancel_failed_drain "$drain_url" "$operation_id" || :
                 return 1
@@ -606,7 +648,7 @@ print(blocker)' "$operation_id" 2>/dev/null
             ready_response="${ready_output%$'\n'*}"
             if [ "$ready_http_status" = "409" ] \
                 && printf '%s' "$ready_response" |
-                    python3 -c 'import json,sys
+                    "$PYTHON" -I -B -c 'import json,sys
 if json.load(sys.stdin) != {"detail": "restart operation is not quiescent"}:
     raise ValueError("not the readiness race")' 2>/dev/null
             then
@@ -620,7 +662,7 @@ if json.load(sys.stdin) != {"detail": "restart operation is not quiescent"}:
                 return 1
             fi
             if ! printf '%s' "$ready_response" |
-                python3 -c 'import json,sys
+                "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if payload.get("ok") is not True or payload.get("operation_id") != expected:
@@ -634,16 +676,18 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         fi
         # The /ready endpoint, not a projected phase, owns quiescence.
         if [ -n "$blocker" ]; then
-            printf '  Waiting... %s (%ss)\n' "$blocker" "$waited"
+            lifecycle_say "  Waiting... $blocker (${waited}s)"
         else
-            echo "  Waiting... $active blocking work item$([ "$active" = "1" ] || printf 's') (${waited}s)"
+            lifecycle_say "  Waiting... $active blocking work item$([ "$active" = "1" ] || printf 's') (${waited}s)"
         fi
         sleep 2
     done
 
+    # The cap stops tasks that resume only after the next start.
+    [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ] || trap - INT
     warn "Drain timed out; enforcing hard cap"
     local hard_cap_response hard_cap_forced
-    if ! hard_cap_response=$(curl -sf --max-time 30 \
+    if ! hard_cap_response=$(loopback_curl -sf --max-time 30 \
         -X POST "$hard_cap_url" \
         -H "Content-Type: application/json" \
         -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null); then
@@ -652,7 +696,7 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         return 1
     fi
     if ! hard_cap_forced=$(printf '%s' "$hard_cap_response" |
-        python3 -c 'import json,sys
+        "$PYTHON" -I -B -c 'import json,sys
 expected = sys.argv[1]
 payload = json.load(sys.stdin)
 if (
@@ -734,29 +778,28 @@ require_port_served_by_this_checkout() {
 start_backend() {
     local bind
     require_port_served_by_this_checkout || return 1
-    if is_backend_running; then
+    local listener_state
+    listener_state="$(backend_listener_state)"
+    if [ "$listener_state" = healthy ]; then
         ok "Backend already running on :$BACKEND_PORT"
         return 0
+    elif [ "$listener_state" = unhealthy ]; then
+        if [ -n "$(backend_pids)" ]; then
+            fail "CORSIA is running on :$BACKEND_PORT but not answering. Nothing was started; use corsia restart to replace it."
+        else
+            fail "The health check on :$BACKEND_PORT timed out. Nothing was started; check the process on that port before using corsia restart."
+        fi
+        return 1
     fi
     bind="$(resolve_bind_host)" || return 1
-    local port_wait=0
-    while [ -n "$(backend_pids)" ]; do
-        if [ $port_wait -ge 15 ]; then
-            local STALE_PID=$(backend_pids | head -1)
-            if [ -n "$STALE_PID" ]; then
-                backend_pid_serves_this_checkout "$STALE_PID" || {
-                    fail "Port :$BACKEND_PORT is held by a process from another checkout (PID $STALE_PID); refusing to kill it"
-                    return 1
-                }
-                kill -9 "$STALE_PID" 2>/dev/null && sleep 1
-            fi
-            break
-        fi
-        sleep 1
-        port_wait=$((port_wait + 1))
-    done
-    echo "  Starting CORSIA backend on :$BACKEND_PORT..."
+    lifecycle_say "  Starting CORSIA backend on :$BACKEND_PORT..."
+    mkdir -p "$(dirname "$BACKEND_LOG")" || return 1
     cd "$BACKEND_DIR"
+    [ ! -L "$BACKEND_LOG" ] || rm -f "$BACKEND_LOG" || return 1
+    # Keep the previous run (a failed start's traceback) as .1; two runs at most.
+    # A link at .1 is removed, never followed: mv would move the log into a linked folder.
+    [ ! -L "$BACKEND_LOG.1" ] || rm -f "$BACKEND_LOG.1" || return 1
+    [ ! -e "$BACKEND_LOG" ] || mv -f "$BACKEND_LOG" "$BACKEND_LOG.1" || return 1
     env -u CORSIA_RESTART_BACKEND_PORT -u CORSIA_RESTART_OPERATION_ID \
         -u CORSIA_TEST_MODE -u CORSIA_ALLOW_HOME_WORKSPACE_IN_CI \
         CORSIA_DEVICES_DISABLE=1 BACKEND_PORT="$BACKEND_PORT" \
@@ -765,7 +808,7 @@ start_backend() {
 
 read_backend_start_iso() {
     local port="${1:-$BACKEND_PORT}" payload parser
-    if ! payload=$(curl -sf --max-time 5 \
+    if ! payload=$(loopback_curl -sf --max-time 5 \
         "http://127.0.0.1:$port/api/version" 2>/dev/null); then
         return 1
     fi
@@ -791,14 +834,14 @@ prove_backend_replaced() {
 
 print_backend_status() {
     local payload identity revision backend_dirty frontend_dirty checkout_dirty checkout topology pid
-    if ! payload=$(curl -sf --max-time 5 \
+    if ! payload=$(loopback_curl -sf --max-time 5 \
         "http://127.0.0.1:$BACKEND_PORT/api/version" 2>/dev/null); then
         fail "Backend health responded, but build identity could not be read"
         return 1
     fi
     if ! identity=$(
         printf '%s' "$payload" |
-            python3 -c 'import json,sys
+            "$PYTHON" -I -B -c 'import json,sys
 payload = json.load(sys.stdin)
 backend = payload.get("backend") or {}
 frontend = payload.get("frontend") or {}
@@ -833,11 +876,13 @@ print("\t".join((backend_sha, state(backend.get("dirty")),
         topology="legacy process PID ${pid:-unknown}"
     fi
     ok "Health: ok"
-    echo "  Serving on :$BACKEND_PORT"
-    echo "  Checkout: $checkout"
-    echo "  Revision: ${revision:0:12} (backend + frontend)"
-    echo "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
-    echo "  Process: $topology"
+    lifecycle_say "  Serving on :$BACKEND_PORT"
+    # An installed app has no checkout, so neither its folder nor its state is reported.
+    is_app_mode || lifecycle_say "  Checkout: $checkout"
+    lifecycle_say "  Revision: ${revision:0:12} (backend + frontend)"
+    is_app_mode \
+        || lifecycle_say "  Dirty state: backend $backend_dirty, frontend $frontend_dirty, checkout $checkout_dirty"
+    lifecycle_say "  Process: $topology"
 }
 
 start_server() {
@@ -858,13 +903,14 @@ start_server() {
 stop_direct_backend() {
     local drain_attempted=false
     require_port_served_by_this_checkout || return 1
-    if [ "$FORCE" = "false" ] && is_backend_running; then
+    if [ "$FORCE" = "false" ] && is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
         # Same guarantee as the managed stop: the drain is bounded courtesy,
         # the stop is the promise, and the hold is kept across the gap.
         drain_attempted=true
         DRAIN_FAILURE_ACTION=hold drain_and_wait "stop" \
             || warn "Drain did not complete; stopping anyway"
     fi
+    _corsia_update_stopping=1
     # A failed stop leaves the old backend serving with no restart coming to
     # settle the operation, so the hold has to come off here.
     if ! stop_backend; then
@@ -872,6 +918,17 @@ stop_direct_backend() {
             || cancel_failed_drain "$(current_drain_url)" || :
         return 1
     fi
+}
+
+# Succeeds as soon as the process is gone, and fails if it is still there after 15
+# seconds. Counted without `seq`: a $(...) can drop a Ctrl-C whatever handler is set.
+_wait_for_exit() {
+    local waited
+    for ((waited = 0; waited < 15; waited++)); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 1
+    done
+    return 1
 }
 
 stop_backend() {
@@ -882,10 +939,10 @@ stop_backend() {
             return 1
         }
         kill "$PID" 2>/dev/null
-        for _ in $(seq 1 15); do
-            kill -0 "$PID" 2>/dev/null || { ok "Backend stopped (PID $PID)"; return 0; }
-            sleep 1
-        done
+        if _end_wait_on_ctrl_c _wait_for_exit "$PID"; then
+            ok "Backend stopped (PID $PID)"
+            return 0
+        fi
         # A non-zero kill here usually means the process exited during the TERM
         # wait above, so liveness - not kill's exit code - decides the outcome.
         kill -9 "$PID" 2>/dev/null || :
@@ -895,6 +952,9 @@ stop_backend() {
             return 1
         fi
         warn "Backend force-killed"
+    elif [ "$(backend_listener_state)" != down ]; then
+        fail "The process on :$BACKEND_PORT could not be found; stop it by hand before restarting."
+        return 1
     else
         warn "Backend not running"
     fi
@@ -904,6 +964,7 @@ stop_backend() {
 # service to its sole owner. Shared by `restart` and the sanctioned `redeploy`.
 bounce_server() {
     local after_teardown="${1:-}" before_start_iso="" drain_attempted=false
+    # Restart must remain available when a stalled backend cannot report identity.
     if is_backend_running; then
         if ! before_start_iso="$(read_backend_start_iso "$BACKEND_PORT")"; then
             fail "Backend is healthy, but its pre-restart identity could not be read"
@@ -916,7 +977,7 @@ bounce_server() {
         require_port_served_by_this_checkout || return 1
         # Refuse a bad setup while the old backend is still serving.
         resolve_bind_host > /dev/null || return 1
-        if [ "$FORCE" = "false" ] && is_backend_running; then
+        if [ "$FORCE" = "false" ] && is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
             drain_attempted=true
             DRAIN_FAILURE_ACTION=hold drain_and_wait "restart" \
                 || warn "Drain did not complete; restarting anyway"
@@ -940,8 +1001,8 @@ bounce_server() {
 }
 
 # The checkout containing this corsia script = the serving checkout the backend
-# spawned us from (resolved from the running code, no topology guess). Overridable
-# via SELF_CHECKOUT for tests.
+# spawned us from (resolved from the running code, no topology guess). Tests that
+# source this file may override it via SELF_CHECKOUT; scripts/corsia clears it.
 serving_checkout_root() {
     echo "${SELF_CHECKOUT:-$(dirname "$SCRIPT_DIR")}"
 }
@@ -1023,6 +1084,20 @@ discard_redeploy_build() {
     rm -f "$prepared"
 }
 
+# The certificate settings for the pull, one NAME=value a line; none off a Mac,
+# or when the person chose their own (infra/https_context.py, git_settings).
+redeploy_git_settings() {
+    [ "$(uname -s)" = "Darwin" ] || return 0
+    "$PYTHON" -I -B -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1] + "/backend")
+from infra.https_context import git_settings
+for setting in git_settings(Path(sys.argv[1])).items():
+    print("=".join(setting))
+' "$1"
+}
+
 # Install the pulled backend/requirements.lock into the serving venv, then
 # validate it. Like the pull before it, this changes what the running process
 # would load next; a failure leaves that process serving and prevents a bounce.
@@ -1053,7 +1128,7 @@ UPDATE_PREPARE_DIVERGED=48
 # Pull, dependency-check, and stage a build from the serving checkout's CURRENT
 # branch. The caller holds the Update mutex for this whole function.
 prepare_redeploy_locked() {
-    local checkout="$1" git_dir="$2" branch fe stage prepared backup absent pull_output ahead behind
+    local checkout="$1" git_dir="$2" branch fe stage prepared backup absent git_settings pull_output ahead behind
 
     recover_stale_git_index_lock "$git_dir" || return "$UPDATE_PREPARE_INDEX_LOCKED"
     branch="$(git -C "$checkout" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
@@ -1075,8 +1150,18 @@ prepare_redeploy_locked() {
         fail "Redeploy refused: a validated frontend update is already awaiting restart at $stage"
         return "$UPDATE_PREPARE_AWAITING_RESTART"
     fi
+    # An install cut short can leave the venv without the package that holds the list. The lock already here restores it.
+    if ! git_settings="$(redeploy_git_settings "$checkout")" &&
+        ! { redeploy_sync_python_dependencies "$checkout" && git_settings="$(redeploy_git_settings "$checkout")"; }; then
+        # Not fetch-failed: no download was tried. 1 is reported as "Couldn't prepare the update".
+        fail "Redeploy refused: $PYTHON could not read the certificate settings for the pull — checkout left untouched"
+        return 1
+    fi
     echo "  Pulling --ff-only ($branch) in $checkout ..."
-    if ! pull_output="$(LC_ALL=C git -C "$checkout" pull --ff-only 2>&1)"; then
+    if ! pull_output="$(
+        while IFS= read -r setting; do [ -z "$setting" ] || export "$setting"; done <<< "$git_settings"
+        LC_ALL=C git -C "$checkout" pull --ff-only 2>&1
+    )"; then
         printf '%s\n' "$pull_output" >&2
         if [[ "$pull_output" == *"There is no tracking information for the current branch."* ]]; then
             fail "Redeploy refused: branch $branch has no upstream — checkout left untouched"
@@ -1098,37 +1183,7 @@ prepare_redeploy_locked() {
     echo "  Pull + dependency check + build OK"
 }
 
-# Run one release operation under the checkout's existing Update mutex.
-run_with_update_mutex() {
-    local checkout="$1" refusal="$2" owner="$3" git_dir result
-    if ! git -C "$checkout" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-        fail "$refusal: $checkout is not a git checkout"
-        return 1
-    fi
-    git_dir="$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null || true)"
-    if [ -z "$git_dir" ] || [ ! -d "$git_dir" ]; then
-        fail "$refusal: could not resolve the serving checkout Git directory"
-        return 1
-    fi
-
-    exec 8> "$git_dir/corsia-update.lock" || {
-        fail "$refusal: could not open the Update mutex"
-        return 1
-    }
-    if ! acquire_fd_mutex 8; then
-        exec 8>&-
-        fail "$refusal: another Update is already preparing this checkout"
-        return 1
-    fi
-    if "$owner" "$checkout" "$git_dir"; then
-        result=0
-    else
-        result=$?
-    fi
-    exec 8>&-
-    return "$result"
-}
-
+# The checkout Update mutex wrapper is shared with the installer.
 # Serialize pull/build preparation. A completed frontend build also carries a
 # durable `.prepared` marker until restart_prepared activates or discards it.
 prepare_redeploy() {
@@ -1243,7 +1298,9 @@ ensure_current_frontend_release_locked() {
         fail "Frontend startup refused: could not read checkout status"
         return 1
     fi
-    if is_backend_running; then
+    local listener_state
+    listener_state="$(backend_listener_state)"
+    if [ "$listener_state" != down ]; then
         if [ ! -e "$prepared" ] &&
             [ ! -e "$backup" ] &&
             [ ! -e "$absent" ] &&
@@ -1251,7 +1308,11 @@ ensure_current_frontend_release_locked() {
         then
             return 0
         fi
-        fail "Frontend startup refused: another backend is still healthy; active assets and prepared state were preserved"
+        if [ "$listener_state" = healthy ]; then
+            fail "Frontend startup refused: another backend is still healthy; active assets and prepared state were preserved"
+        else
+            fail "Frontend startup refused: another backend is running but not answering health; active assets and prepared state were preserved"
+        fi
         return 1
     fi
 
@@ -1370,7 +1431,7 @@ restart_prepared() {
             require_owned_service_definition || return 1
         fi
         if service_is_loaded; then
-            if is_backend_running || [ -n "$(backend_pids)" ]; then
+            if [ "$(backend_listener_state)" != down ]; then
                 require_loaded_service_owns_port || return 1
             fi
         else
@@ -1380,7 +1441,7 @@ restart_prepared() {
         require_port_served_by_this_checkout || return 1
     fi
     if [ "$FORCE" = "false" ]; then
-        if ! is_backend_running; then
+        if ! is_backend_running "$DRAIN_HEALTH_WINDOW_SECONDS"; then
             reason="Safe update refused: the current backend is not healthy, so drain ownership cannot be proven. The prepared build was retained at $stage; recover the running service, or explicitly use --force if interruption is intended."
             fail "$reason"
             return 1
@@ -1423,7 +1484,9 @@ restart_prepared() {
             # No teardown happened, so the old build keeps serving and no
             # bounce is coming to settle the operation at startup. Release the
             # hold here or ingress stays frozen on the instance that survived.
-            [ "$drain_attempted" = false ] || cancel_failed_drain "$(current_drain_url)" || :
+            # An unconfirmed teardown keeps it: that instance may be dying.
+            [ "$drain_attempted" = false ] || [ "${_corsia_unconfirmed_bootout:-false}" = true ] \
+                || cancel_failed_drain "$(current_drain_url)" || :
             fail "Restart failed before confirmed teardown; the prior frontend remains active and the prepared build remains at $stage"
             ;;
     esac
@@ -1459,7 +1522,7 @@ handoff_redeploy_restart() {
         fail "Redeploy prepared successfully, but the updated lifecycle script is not executable: $script"
         return 1
     fi
-    echo "  Handing off to the updated lifecycle..."
+    lifecycle_say "  Handing off to the updated lifecycle..."
     if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
         if [ "$FORCE" = "true" ]; then
             source "$script" restart-prepared --force

@@ -56,8 +56,9 @@ def _usage_unread(row: Mapping[str, Any], project: str | None, db: sqlite3.Conne
     provider = str(row.get("connection"))
     if provider not in VENDORS:
         return False  # no vendor account to roll over to
-    source, _reason = turn_account(provider, project_id=project, db=db)  # no model: before any move
-    return awaits_usage_read(provider, source, harness_base_row(str(row["litellm_model"]), db=db), project, db=db)
+    model = str(row["litellm_model"])
+    source, _reason = turn_account(provider, project_id=project, model=model, db=db)
+    return awaits_usage_read(provider, source, harness_base_row(model, db=db), project, db=db)
 
 
 def still_waiting(decision_id: int) -> bool:

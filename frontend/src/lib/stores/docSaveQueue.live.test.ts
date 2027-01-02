@@ -111,6 +111,33 @@ it('writes nothing for a tab with no local edit: remote text alone rebaselines t
 		expect(existingDraft(target)).toMatchObject({ editText: 'base from an agent', savedText: 'base from an agent', status: 'idle' });
 	} finally { vi.useRealTimers(); }
 });
+it('saves nothing when an untouched document is left before the sync that opened it is acked', async () => {
+	setup(); session.sync();
+	remote(' from an agent');
+	expect(await within(flushDraft(target))).toBe(true);
+	expect(session.durability.clean).toBe(false);
+	expect(flushes()).toEqual([]);
+	expect(existingDraft(target)).toMatchObject({ editText: 'base from an agent', savedText: 'base from an agent', status: 'idle' });
+});
+it('saves nothing for a device copy that matches the file, until the person types', async () => {
+	setup(); session.text.insert(4, ' replayed');
+	session.durability.deviceReplayed(); session.durability.matchesFile(); session.sync();
+	expect(await within(flushDraft(target))).toBe(true);
+	expect(flushes()).toEqual([]);
+	edit(); const flushing = flushDraft(target);
+	await complete(); expect(await flushing).toBe(true);
+	expect(flushes()).toHaveLength(1);
+});
+it('still saves an unacked device copy the file does not have, and typing undone before its ack', async () => {
+	setup(); session.text.insert(4, ' replayed'); session.durability.deviceReplayed(); session.sync();
+	const replay = flushDraft(target);
+	await complete(); expect(await replay).toBe(true);
+	expect(flushes()).toHaveLength(1);
+	session.text.insert(0, 'x'); session.text.delete(0, 1); session.durability.matchesFile();
+	const undone = flushDraft(target);
+	await vi.waitFor(() => expect(flushes()).toHaveLength(2));
+	await complete(); expect(await undone).toBe(true);
+});
 it('re-saves while the tab holds an unacknowledged local transaction, and ends once it is clean', async () => {
 	setup(); edit();
 	const deletion = frames.filter(frame => frame.type === 'doc_update');

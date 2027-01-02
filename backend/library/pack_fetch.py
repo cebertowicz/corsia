@@ -20,8 +20,8 @@ _PACK_REGISTRATION_SQL = INSTALLED_ROWS_SQL + """ AND identities.external_id=? A
 logger = logging.getLogger(__name__)
 
 
-def can_fetch(thread_id: str, project_id: str | None, db) -> bool:
-    """Check the current coordinating agent designation for this scope."""
+def is_scope_coordinator(thread_id: str, project_id: str | None, db) -> bool:
+    """Whether this thread is the scope's current conductor (or, outside a project, the CORSIA agent)."""
     return get_scope_coordinator(project_id or WORKSPACE_SCOPE, db=db) == thread_id
 
 
@@ -35,7 +35,7 @@ def fetch_pack(item: dict[str, Any], thread_id: str, project_id: str | None, wor
     from registry.models import update_surfacing
     from registry.registration_writer import register_artifact
 
-    if not can_fetch(thread_id, project_id, db):
+    if not is_scope_coordinator(thread_id, project_id, db):
         return {"error": "not_conductor", "message": "Only the designated project conductor or workspace CORSIA agent can fetch a blueprint. Ask the conductor; if none exists, continue without the pack."}
     if item.get("kind") != "pack" or item.get("pack_kind") != "blueprint":
         return {"error": "not_blueprint", "message": "Only blueprint packs can be fetched; install a single skill with install instead."}
@@ -116,18 +116,25 @@ def _registered(owner: str, name: str, version: str, folder: Path, db) -> bool:
 
 
 def _matches_published(folder: Path, expected: dict[str, bytes]) -> bool:
-    """Only repair registration when every existing entry matches verified bytes."""
+    """Only repair registration when every visible entry matches verified bytes.
+
+    Hidden names are skipped, so a file Finder adds does not make the copy differ. A pack never
+    contains one (``pack_validation.validate_blueprint_path``).
+    """
     try:
         mode = folder.lstat().st_mode
         if not stat.S_ISDIR(mode):
             return False
         found: dict[str, bytes] = {}
         for root, directories, names in os.walk(folder, followlinks=False):
+            directories[:] = [name for name in directories if not name.startswith(".")]
             for name in directories:
                 mode = (Path(root) / name).lstat().st_mode
                 if not stat.S_ISDIR(mode):
                     return False
             for name in names:
+                if name.startswith("."):
+                    continue
                 path = Path(root) / name
                 info = path.lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:

@@ -1,10 +1,14 @@
 import hashlib
+import os
+
+import pytest
 
 from library.pack_digest import pack_digest
 
 
 def fixture_pack():
-    files = {"manifest.yaml": b"schema: corsia.pack/1\nkind: blueprint\nname: demo\nversion: 1.0.0\n", "CHANGELOG.md": b"first\n"}
+    files = {"manifest.yaml": b"schema: corsia.pack/1\nkind: blueprint\nname: demo\nversion: 1.0.0\n", "CHANGELOG.md": b"first\n",
+             "guides/start.md": b"start here\n"}
     item = {"kind": "pack", "pack_kind": "blueprint", "name": "demo", "version": "1.0.0", "withdrawn": False,
             "source": {"repository": "example/library", "path": "packs/demo", "commit": "a" * 40},
             "files": [{"path": p, "sha256": hashlib.sha256(data).hexdigest()} for p, data in files.items()],
@@ -31,9 +35,9 @@ def test_registration_completeness_uses_real_owner_and_surfacing(isolated_db, tm
     from infra.database import get_db
     from library.pack_fetch import _registered
     from registry import models
-    from tests.event_routing_helpers import mk_session
+    from tests.event_routing_helpers import mk_thread
 
-    owner = mk_session("pack-registration-owner")
+    owner = mk_thread("pack-registration-owner")
     db = get_db()
     try:
         folder = tmp_path / "demo"
@@ -55,16 +59,16 @@ def test_registration_completeness_uses_real_owner_and_surfacing(isolated_db, tm
         db.close()
 
 
-def test_can_fetch_uses_designated_scope_coordinator(monkeypatch):
+def test_is_scope_coordinator_uses_designated_scope_coordinator(monkeypatch):
     from library import pack_fetch
 
     calls = []
     monkeypatch.setattr(pack_fetch, "get_scope_coordinator", lambda scope, db: calls.append(scope) or {"workspace": "workspace-owner", "project": "project-owner"}.get(scope))
     db = object()
-    assert pack_fetch.can_fetch("workspace-owner", None, db)
-    assert pack_fetch.can_fetch("project-owner", "project", db)
-    assert not pack_fetch.can_fetch("workspace-owner", "project", db)
-    assert not pack_fetch.can_fetch("worker", "missing", db)
+    assert pack_fetch.is_scope_coordinator("workspace-owner", None, db)
+    assert pack_fetch.is_scope_coordinator("project-owner", "project", db)
+    assert not pack_fetch.is_scope_coordinator("workspace-owner", "project", db)
+    assert not pack_fetch.is_scope_coordinator("worker", "missing", db)
     assert calls == ["workspace", "project", "project", "missing"]
 
 
@@ -73,7 +77,7 @@ def test_tool_returns_fetch_owner_authorization(monkeypatch):
     from library import pack_fetch
     from tools import skill_library
 
-    monkeypatch.setattr(pack_fetch, "can_fetch", lambda *args: False)
+    monkeypatch.setattr(pack_fetch, "is_scope_coordinator", lambda *args: False)
     monkeypatch.setattr(skill_library, "_item", lambda *args: (SimpleNamespace(index_age="just now"), fixture_pack()[0]))
     assert skill_library._fetch_pack("demo", "worker", "project", object())["error"] == "not_conductor"
 
@@ -141,3 +145,57 @@ def test_pack_state_reports_update_only_when_every_held_version_is_older():
     assert pack_state(item, {"demo": {"1.0.0", "2.0.0"}}) == "not_fetched"
     assert pack_state(item, {"demo": {"1.1.0", "1.0.0"}}) == "fetched"
     assert pack_state(item, {}) == "not_fetched"
+
+
+@pytest.fixture
+def fetched(monkeypatch, tmp_path):
+    """A fetched and registered pack: its folder, and a call that fetches it again."""
+    from library.pack_fetch import fetch_pack
+
+    item, files = fixture_pack()
+    setup(monkeypatch, tmp_path, files)
+
+    def fetch():
+        return fetch_pack(item, "owner", "project", tmp_path, object())
+
+    assert fetch()["outcome"] == "fetched"
+    return tmp_path / "thread" / "packs" / "demo" / "1.0.0", fetch
+
+
+def test_hidden_files_do_not_make_a_fetched_pack_differ(fetched):
+    folder, fetch = fetched
+    (folder / ".DS_Store").write_bytes(b"finder")
+    (folder / "guides" / ".DS_Store").write_bytes(b"finder")
+    (folder / ".hidden").mkdir()
+    (folder / ".hidden" / "note.md").write_text("not part of the pack")
+
+    assert fetch()["outcome"] == "already_fetched"
+
+
+def _extra_file(folder, _outside):
+    (folder / "guides" / "extra.md").write_text("extra")
+
+
+def _changed_file(folder, _outside):
+    (folder / "guides" / "start.md").write_text("changed")
+
+
+def _missing_file(folder, _outside):
+    (folder / "guides" / "start.md").unlink()
+
+
+def _symbolic_link(folder, outside):
+    (folder / "guides" / "start.md").rename(outside)
+    (folder / "guides" / "start.md").symlink_to(outside)
+
+
+def _hard_link(folder, outside):
+    os.link(folder / "guides" / "start.md", outside)
+
+
+@pytest.mark.parametrize("change", [_extra_file, _changed_file, _missing_file, _symbolic_link, _hard_link])
+def test_a_visible_change_still_makes_a_fetched_pack_differ(fetched, tmp_path, change):
+    folder, fetch = fetched
+    change(folder, tmp_path / "outside.md")
+
+    assert fetch()["error"] == "copy_differs"

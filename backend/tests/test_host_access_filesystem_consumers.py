@@ -421,7 +421,7 @@ async def test_reviewed_private_key_read_reaches_effect_and_model_output_is_sani
 
     registry = ToolRegistry()
 
-    async def unredacted(_name, _params, *, review_request_id=None, review_reader_model=None):
+    async def unredacted(_name, _params, *, review_request_id=None, reader_model=None):
         return result
 
     monkeypatch.setattr(registry, "_execute_unredacted", unredacted)
@@ -612,6 +612,69 @@ async def test_every_filesystem_and_search_adapter_recomputes_exact_action(
         "max_results": 7,
         "all_threads": False,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["edit_file", "multi_edit"])
+async def test_reviewed_edit_with_empty_replacement_deletes_text(
+    tool_name,
+    tmp_path,
+    monkeypatch,
+):
+    """#3557: a pure deletion passes the gate's descriptor build and removes the matched text.
+
+    The consume stub still runs the gate's real action preparation, so a build
+    that refuses an empty replacement fails this test before any write.
+    """
+    import asyncio
+
+    from tools import host_access_gate
+    from tools.filesystem_edit import EditFileTool, MultiEditTool
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "notes.txt"
+    target.write_text("alpha NEEDLE beta\n", encoding="utf-8")
+    _configure_sandbox(monkeypatch, workspace)
+
+    async def consume(**kwargs):
+        action = await asyncio.to_thread(
+            host_access_gate._prepare_action,
+            kwargs["tool_name"],
+            kwargs["params"],
+            tool=kwargs["tool"],
+            thread_id=kwargs["thread_id"],
+            fence=kwargs["fence"],
+        )
+        return SimpleNamespace(resolved_path=action.resolved_path)
+
+    monkeypatch.setattr(
+        host_access_gate,
+        "consume_current_action_permit",
+        consume,
+    )
+    context = {
+        "_thread_id": "thread-1",
+        "_thread_project_id": "project-1",
+    }
+
+    if tool_name == "edit_file":
+        result = await EditFileTool(workspace=workspace).execute(
+            path=str(target),
+            old_string=" NEEDLE",
+            new_string="",
+            **context,
+        )
+        assert result.startswith("Successfully edited")
+    else:
+        result = await MultiEditTool(workspace=workspace).execute(
+            path=str(target),
+            edits=[{"old_string": " NEEDLE", "new_string": ""}],
+            **context,
+        )
+        assert result.startswith("Successfully applied")
+
+    assert target.read_text(encoding="utf-8") == "alpha beta\n"
 
 
 # Forces `_RG_AVAILABLE = True` and then asserts REAL ripgrep output (context
@@ -1209,6 +1272,7 @@ async def test_reviewed_search_never_reads_or_lists_the_key_store(
     (state_dir / "keys").mkdir(parents=True)
     (state_dir / "keys" / "values.json").write_text("NEEDLE key-material\n", encoding="utf-8")
     (state_dir / "notes.json").write_text("NEEDLE sibling-state\n", encoding="utf-8")
+    (tmp_path / "outside.json").write_text("NEEDLE outside-state\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(config, "WORKSPACE", workspace)
     monkeypatch.setattr(config, "STATE_ROOT", state_dir)
@@ -1229,7 +1293,9 @@ async def test_reviewed_search_never_reads_or_lists_the_key_store(
         pattern="**/*.json", path=str(search_root), **context,
     )
 
-    assert "sibling-state" in grepped
+    # From above, the whole state folder is left out. A search that starts in it is refused by
+    # the gate, which this stub skips, so there only the key store is left to hide.
+    assert ("outside-state" in grepped, "sibling-state" in grepped) == (from_parent, not from_parent)
+    assert ("outside.json" in globbed, "notes.json" in globbed) == (from_parent, not from_parent)
     assert "key-material" not in grepped
-    assert "notes.json" in globbed
     assert "values.json" not in globbed

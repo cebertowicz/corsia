@@ -30,7 +30,7 @@
 		busy = true; error = '';
 		try {
 			await startLocalModelDownload(repository);
-		} catch (caught) { error = caught instanceof Error ? caught.message : "Couldn't retry the local model download. Try again."; }
+		} catch (caught) { error = caught instanceof Error ? caught.message : "Couldn’t retry the local model download. Try again."; }
 		finally { busy = false; await refresh(); }
 	}
 
@@ -39,7 +39,7 @@
 		if (!t || busy) return;
 		busy = true; error = '';
 		try { await cancelLocalDownload(); }
-		catch { error = "Couldn't cancel the local model download. Try again."; }
+		catch { error = "Couldn’t cancel the local model download. Try again."; }
 		finally { busy = false; await refresh(); }
 	}
 
@@ -49,7 +49,7 @@
 		if (!repository || !t || busy) return;
 		busy = true; error = '';
 		try { await deleteLocalModelDownload(repository); }
-		catch (caught) { error = caught instanceof Error ? caught.message : "Couldn't delete the local model download. Try again."; }
+		catch (caught) { error = caught instanceof Error ? caught.message : "Couldn’t delete the local model download. Try again."; }
 		finally { busy = false; await refresh(); }
 	}
 

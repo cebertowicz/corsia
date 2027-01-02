@@ -99,7 +99,7 @@ def _operation_schema(
                 "description": "Stable retry key for this one logical action.",
             },
             "operation": _operation_field(
-                operations, required_fields, operation_preamble,
+                operations, required_fields, operation_fields, operation_preamble,
             ),
             "params": {
                 "type": "object",
@@ -125,14 +125,17 @@ def _operation_schema(
 
 
 def _operation_field(
-    operations: list[str], required_fields: dict[str, set[str]], preamble: str,
+    operations: list[str],
+    required_fields: dict[str, set[str]],
+    accepted_fields: dict[str, set[str]],
+    preamble: str,
 ) -> dict[str, Any]:
     """Publish the operation enum with each operation's required keys."""
     return {
         "type": "string",
         "enum": operations,
         "description": operation_description(
-            operations, required_fields, preamble=preamble,
+            operations, required_fields, accepted_fields, preamble=preamble,
         ),
     }
 
@@ -187,7 +190,7 @@ READ_PARAMS = {
         "description": (
             "'status' (default): overview plus capped Current/Recent rows. "
             "'full': all nodes WITHOUT bodies, paged via continue_read; "
-            "branches with no open work left are folded into per-level "
+            "branches with no open work left are collapsed into per-level "
             "counts."
         ),
     },
@@ -217,8 +220,8 @@ READ_PARAMS = {
     "include_folded": {
         "type": "boolean",
         "description": (
-            "With mode='full' only: true also lists folded nodes (finished, "
-            "nothing open beneath them), each marked folded. A folded "
+            "With mode='full' only: true also lists collapsed nodes (finished, "
+            "nothing open beneath them), each marked `folded`. A collapsed "
             "top-level branch leaves progress; node_id reads one without this."
         ),
     },

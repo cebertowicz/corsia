@@ -22,14 +22,14 @@ import pytest
 from events.identity import GITHUB_INTEGRATION, PR_TYPE, pr_external_id
 from plans import admission, service, watch_resolution
 from plans.boundary import PlanActor, mutate
-from tests.event_routing_helpers import mk_session, register_pr, pr_payload, route
+from tests.event_routing_helpers import mk_thread, register_pr, pr_payload, route
 
 REPO = "owner/repo"
 OPENED = "webhook.github.pull_request_opened"
 
 
 def _owner(db) -> PlanActor:
-    mk_session("owner")
+    mk_thread("owner")
     return PlanActor("owner", "user-1", None)
 
 
@@ -203,7 +203,7 @@ def test_a_wait_may_only_name_an_artifact_this_thread_owns(isolated_db):
     db = get_db()
     try:
         actor = _owner(db)
-        mk_session("stranger")
+        mk_thread("stranger")
         register_pr(REPO, 9, "stranger")
         plan = service.ensure_plan("thread", "owner", db=db)
         node = service.add_node(
@@ -284,7 +284,7 @@ def test_a_subscriber_cannot_wait_on_an_event_it_is_never_delivered(isolated_db)
     db = get_db()
     try:
         _owner(db)
-        mk_session("watcher")
+        mk_thread("watcher")
         watcher = PlanActor("watcher", "user-1", None)
         register_pr(REPO, 7, "owner")
         external_id = pr_external_id(REPO, 7)

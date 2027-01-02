@@ -129,14 +129,15 @@ def _suppress_open_steps(
     cancellation's, unless a schema step applies this verdict late and must
     tell no one.
     """
-    from plans import projections
+    from plans import material_events, projections
 
-    while open_ids := projections.open_delegated_node_ids(connection, plan_id):
-        for node_id in open_ids:
-            service._transition(
-                connection, node_id, "failed", actor_id=actor_id,
-                provenance=provenance, verification_result=None, verified_by=None,
-            )
+    with material_events.telling_run_ends_last(connection, actor_id=actor_id, provenance=provenance):
+        while open_ids := projections.open_delegated_node_ids(connection, plan_id):
+            for node_id in open_ids:
+                service._transition(
+                    connection, node_id, "failed", actor_id=actor_id,
+                    provenance=provenance, verification_result=None, verified_by=None,
+                )
 
 
 def close_open_steps(
@@ -153,14 +154,15 @@ def close_open_steps(
     (``projections.open_delegated_node_ids``). A step that delegated further
     closes its own worker the same way, through this same path.
     """
-    from plans import closure, projections
+    from plans import closure, material_events, projections
 
-    while open_ids := projections.open_delegated_node_ids(connection, plan_id):
-        for node_id in open_ids:
-            closure.close_node(
-                node_id, reason=reason, actor_id=actor_id,
-                provenance=provenance, db=connection,
-            )
+    with material_events.telling_run_ends_last(connection, actor_id=actor_id, provenance=provenance):
+        while open_ids := projections.open_delegated_node_ids(connection, plan_id):
+            for node_id in open_ids:
+                closure.close_node(
+                    node_id, reason=reason, actor_id=actor_id,
+                    provenance=provenance, db=connection,
+                )
 
 
 def _retire_watches(connection, worker: str) -> None:

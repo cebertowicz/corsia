@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import imaplib
 import re
+import threading
+import weakref
+from _thread import RLock
 
 DRAFTS = "drafts"
 SENT = "sent"
@@ -19,6 +22,17 @@ _NAMES = {
 }
 _LINE = re.compile(rb'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$')
 _cache: dict[tuple[str, str], dict[str, str]] = {}
+_account_locks: weakref.WeakValueDictionary[tuple[str, str], RLock] = weakref.WeakValueDictionary()
+_account_locks_guard = threading.Lock()
+
+
+def _account_lock(key: tuple[str, str]) -> RLock:
+    with _account_locks_guard:
+        lock = _account_locks.get(key)
+        if lock is None:
+            lock = RLock()
+            _account_locks[key] = lock
+        return lock
 
 
 def _listing(conn: imaplib.IMAP4, *, strict: bool = False) -> list[tuple[set[bytes], str]]:
@@ -43,17 +57,19 @@ def _listing(conn: imaplib.IMAP4, *, strict: bool = False) -> list[tuple[set[byt
 
 def resolve(conn: imaplib.IMAP4, key: tuple[str, str], kind: str, *, strict: bool = False) -> str | None:
     """The folder name for ``kind`` (``DRAFTS`` or ``SENT``) on this account, or None when the host shows none."""
-    if cached := _cache.get(key, {}).get(kind):
-        return cached
-    listing = _listing(conn, strict=strict)
-    names = {name.lower(): name for _, name in listing}
-    for each in (DRAFTS, SENT):
-        flagged = next((name for flags, name in listing if _FLAGS[each] in flags), None)
-        named = next((names[name.lower()] for name in _NAMES[each] if name.lower() in names), None)
-        if found := flagged or named:
-            _cache.setdefault(key, {})[each] = found
-    return _cache.get(key, {}).get(kind)
+    with _account_lock(key):
+        if cached := _cache.get(key, {}).get(kind):
+            return cached
+        listing = _listing(conn, strict=strict)
+        names = {name.lower(): name for _, name in listing}
+        for each in (DRAFTS, SENT):
+            flagged = next((name for flags, name in listing if _FLAGS[each] in flags), None)
+            named = next((names[name.lower()] for name in _NAMES[each] if name.lower() in names), None)
+            if found := flagged or named:
+                _cache.setdefault(key, {})[each] = found
+        return _cache.get(key, {}).get(kind)
 
 
 def forget(key: tuple[str, str]) -> None:
-    _cache.pop(key, None)
+    with _account_lock(key):
+        _cache.pop(key, None)

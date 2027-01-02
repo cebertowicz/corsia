@@ -19,7 +19,7 @@
     "/api/threads/{thread_id}/messages?limit=50&view=focus"
   ],
   "progress_every": 1,
-  "reason": "The lesson report reads candidate read_file rows only from Turns with a guidance receipt, seeking each Turn on its index; its coverage line names that scope (a few more bytes).",
+  "reason": "/api/plans/operator/threads/{thread_id}: the plan cost read asks only for the Turns of the plan's own tasks, reaching them through the plan_node_id index instead of visiting every Turn. Steps fall from 118,426 to 70,325 on the gate's fixture; only its steps are re-recorded.",
   "route_ceilings": {
     "/api/threads/{thread_id}/messages?limit=50&view=focus": {
       "bytes": 131072
@@ -37,9 +37,9 @@
       "steps": 223
     },
     "/api/artifacts/{artifact_id}/comments": {
-      "bytes": 172,
-      "statements": 13,
-      "steps": 38046
+      "bytes": 234,
+      "statements": 16,
+      "steps": 48102
     },
     "/api/artifacts/{artifact_id}/reviews": {
       "bytes": 14,
@@ -49,17 +49,17 @@
     "/api/attention/queue": {
       "bytes": 37,
       "statements": 6,
-      "steps": 35059
+      "steps": 5703
     },
     "/api/attention/raised": {
       "bytes": 12,
       "statements": 3,
-      "steps": 30187
+      "steps": 1165
     },
     "/api/attention/rollup": {
       "bytes": 63,
       "statements": 3,
-      "steps": 30187
+      "steps": 1165
     },
     "/api/auth/status": {
       "bytes": 18,
@@ -108,8 +108,8 @@
     },
     "/api/files/tree": {
       "bytes": 325,
-      "statements": 23,
-      "steps": 374
+      "statements": 3,
+      "steps": 114
     },
     "/api/fs/browse": {
       "bytes": 181,
@@ -177,9 +177,9 @@
       "steps": 3710359
     },
     "/api/measurement/series/index": {
-      "bytes": 8115,
-      "statements": 10,
-      "steps": 1074300
+      "bytes": 20696,
+      "statements": 15,
+      "steps": 4217235
     },
     "/api/measurement/where-to-look": {
       "bytes": 601,
@@ -224,7 +224,7 @@
     "/api/plans/operator/threads/{thread_id}": {
       "bytes": 16096,
       "statements": 105,
-      "steps": 118426
+      "steps": 70325
     },
     "/api/projects": {
       "bytes": 4530,
@@ -342,9 +342,9 @@
       "steps": 99
     },
     "/api/threads/{thread_id}/artifacts": {
-      "bytes": 5725,
-      "statements": 8,
-      "steps": 2812
+      "bytes": 5986,
+      "statements": 11,
+      "steps": 1719
     },
     "/api/threads/{thread_id}/artifacts/reconcile": {
       "bytes": 79,

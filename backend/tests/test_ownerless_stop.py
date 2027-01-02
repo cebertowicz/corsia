@@ -10,11 +10,12 @@ from test_stop_receipts import _active_turn, _clear_live_turn_state  # noqa: F40
 
 
 async def _settle_stop_work(before) -> None:
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     pending = background_tasks - before
     while pending:
         await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.sleep(0)  # allow task-removal callbacks to run
         pending = background_tasks - before
 
 
@@ -39,7 +40,7 @@ async def _stop(main_db, turn_id):
         return user["id"] == owner_id and thread_id == "main-1"
 
     return await do_stop(
-        {"id": owner_id}, "main-1", None, None, turn_id,
+        {"id": owner_id}, "main-1", turn_id,
         owns_thread_fn=owns_thread,
     )
 
@@ -152,7 +153,7 @@ async def test_owner_appearing_after_runtime_stop_is_retired_after_commit(
     from host_access import processes
     from infra import state
     from subagents import cc_runtime, codex_runtime, live_registry
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
     import ws.stop_control as control
 
     identity, event = _active_turn(main_db, "orphan")
@@ -212,12 +213,12 @@ async def test_owner_appearing_after_runtime_stop_is_retired_after_commit(
 @pytest.mark.parametrize("ready", [False, True])
 @pytest.mark.asyncio
 async def test_ownerless_stop_unblocks_existing_model_switch(main_db, monkeypatch, ready):
-    """The Quality Gate zero-queue specimen must release the source boundary."""
+    """The zero-queue specimen must release the source boundary."""
     from infra import state
     from infra.database import write_transaction
     from infra.model_switches import activate_ready_switch, read_switch, request_switch
     from thread import model_pending, model_runtime
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     identity, _event = _active_turn(main_db, "orphan")
     state._active_turns.pop("main-1")
@@ -264,7 +265,7 @@ async def test_ownerless_stop_drives_one_fifo_successor_and_never_stops_it(main_
     """The terminal receipt must drive its one admitted FIFO batch after commit."""
     from infra import state, thread_execution
     from infra.input_admission import accept_thread_input
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     identity, _event = _active_turn(main_db, "orphan")
     state._active_turns.pop("main-1")
@@ -327,7 +328,7 @@ async def test_ownerless_stop_and_startup_have_one_terminal_winner(main_db, rest
 async def test_cancelled_stop_caller_cannot_abandon_committed_effects(main_db, monkeypatch):
     from infra import state, thread_execution
     from infra.input_admission import accept_thread_input
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
     import ws.stop_control as control
 
     identity, _event = _active_turn(main_db, "orphan")
@@ -386,7 +387,7 @@ async def test_owner_appearing_while_stop_waits_for_db_writer_is_retired(main_db
     from infra import state
     from host_access import processes
     from subagents import live_registry
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
     import ws.stop_control as control
 
     identity, event = _active_turn(main_db, "orphan")

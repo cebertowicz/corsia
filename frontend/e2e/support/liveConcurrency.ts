@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { createSession, TEST_TOKEN } from './corsia';
+import { createThread, TEST_TOKEN } from './corsia';
 import { openLiveDocument, type LiveDocument } from './liveDocument';
 
 export const layouts = [[1440, 960, 'chromium-desktop'], [393, 852, 'chromium-mobile']] as const;
@@ -44,9 +44,9 @@ export async function agentComment(request: APIRequestContext, document: LiveDoc
 	return (await created.json()).comment.id as string;
 }
 
-export async function reviewerSession(request: APIRequestContext, stamp: string): Promise<{ id: string; title: string }> {
+export async function reviewerThread(request: APIRequestContext, stamp: string): Promise<{ id: string; title: string }> {
 	const title = `Live Reviewer ${stamp}`;
-	return { id: await createSession(request, title), title };
+	return { id: await createThread(request, title), title };
 }
 
 export async function storedCommentIds(request: APIRequestContext, document: LiveDocument): Promise<string[]> {
@@ -93,7 +93,7 @@ export async function holdRequest(page: Page, pattern: string, method = 'POST') 
 export type CreateLoss = 'request' | 'response';
 
 /**
- * Drops one comment create late, inside the client's 12 s COMMENT_POST_TIMEOUT_MS. `request`: the
+ * Drops one comment create late, inside the client's COMMENT_POST_TIMEOUT_MS. `request`: the
  * connection fails before the server sees it. `response`: the real server commits it and the answer is
  * lost on the way back. `committed()` is the id the real server returned, and `clientId()` the one sent.
  */

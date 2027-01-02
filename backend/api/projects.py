@@ -7,12 +7,18 @@ from pathlib import Path
 from infra.time import utc_now_iso
 
 from fastapi import APIRouter, HTTPException
+from loguru import logger
 
-from infra.auth import authenticate
+from api.locality_refusal import agent_locality_refused_response
+from connections.account_policy import AccountAdmissionError
+from infra.auth import authenticate_async
 from infra import config
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_read
 from infra.conductor import conductor_title
+from infra.local_only import LocalityRefused
+from infra.project_fence import HistoryFence, withhold
+from infra.thread_confinement import Reader
 from infra.thread_titles import retitle_thread
 from infra.queries import get_project as _get_project
 from infra.repo_policy_transition import RepoPolicyTransitionBusy
@@ -30,7 +36,11 @@ from api.project_scaffolding import (  # noqa: F401
     compute_doc_roots,
     initialize_project,
 )
-from core.project_context import project_context_filenames, resolve_project_paths
+from core.project_context import (
+    project_context_filenames,
+    project_row_folder,
+    resolve_project_paths,
+)
 from infra.workspace_paths import WorkspaceReference, looks_like_workspace_reference
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -52,10 +62,24 @@ def _project_api_projection(project, *, db) -> dict:
     return projected
 
 
+def _listed_project(row) -> dict:
+    """A catalog row with its absolute folder, or none when that can't be resolved.
+
+    One such project must not take the others off the list.
+    """
+    listed = dict(row)
+    if looks_like_workspace_reference(listed.get("path")):
+        folder = project_row_folder(config.WORKSPACE, row)
+        if folder is None:
+            logger.warning("Project {} is listed with no folder: its stored folder can't be resolved", row["id"])
+        listed["path"] = str(folder) if folder else None
+    return listed
+
+
 @router.get("")
 async def list_projects(token: str, status: str = "active"):
     """List the project catalog, filtered by status ("all" for every project)."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -69,7 +93,7 @@ async def list_projects(token: str, status: str = "active"):
                 "SELECT * FROM projects WHERE status = ? ORDER BY name", (status,)
             ).fetchall()
 
-        result = [_project_api_projection(p, db=db) for p in projects]
+        result = [_listed_project(p) for p in projects]
         db.close()
         return result
 
@@ -80,7 +104,7 @@ async def list_projects(token: str, status: str = "active"):
 @router.get("/{project_id}")
 async def get_project(token: str, project_id: str):
     """Get project details with recent conversations."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -105,6 +129,8 @@ async def get_project(token: str, project_id: str):
         )
         context_files = project_context_filenames(workspace_dir) if workspace_dir else []
         projected = _project_api_projection(project, db=db)
+        # An agent of another project sees which chats there are, not what they are about.
+        line = HistoryFence.for_list(Reader.from_user(user), db=db).withheld_line(project_id)
 
         db.close()
 
@@ -114,7 +140,7 @@ async def get_project(token: str, project_id: str):
                 (config.WORKSPACE / "projects").resolve(strict=False)
             ),
             "context_files": context_files,
-            "conversations": [dict(c) for c in conversations],
+            "conversations": [withhold(dict(c), line, "title") for c in conversations],
         }
 
     result = await run_in_db(_query)
@@ -126,7 +152,7 @@ async def get_project(token: str, project_id: str):
 @router.post("")
 async def create_project(token: str, body: ProjectCreate):
     """Create a project row, workspace scaffold, and registered doc roots."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -138,6 +164,7 @@ async def create_project(token: str, body: ProjectCreate):
     _validate_accent_color(body.accent_color)
 
     repo_path = body.repo_path or body.path or None
+    caller = user.get("thread_id")  # the agent calling through its API tool; a person's sign-in has none
 
     def _create():
         db = get_db()
@@ -147,8 +174,17 @@ async def create_project(token: str, body: ProjectCreate):
             ).fetchone()
             if existing:
                 return "duplicate", None
-            from infra.conductor import human_conductor_model
+            if caller:
+                from tools.projects import caller_owner_and_model
 
+                resolved = caller_owner_and_model(db, caller)
+                if isinstance(resolved, str):
+                    raise HTTPException(409, str(resolved))
+                conductor_model: str | None = resolved[1]
+            else:
+                from infra.conductor import human_conductor_model
+
+                conductor_model = human_conductor_model(db)
             project = initialize_project(
                 db,
                 name=body.name,
@@ -157,7 +193,8 @@ async def create_project(token: str, body: ProjectCreate):
                 repo_path_str=repo_path,
                 accent_color=body.accent_color,
                 user_id=user["id"],
-                conductor_model=human_conductor_model(db),
+                conductor_model=conductor_model,
+                actor_thread_id=caller,
             )
             return "ok", _project_api_projection(project, db=db)
         finally:
@@ -167,6 +204,10 @@ async def create_project(token: str, body: ProjectCreate):
         status, project_dict = await run_in_db(_create)
     except RepoPolicyTransitionBusy as exc:
         raise HTTPException(409, str(exc)) from exc
+    except LocalityRefused as exc:
+        return agent_locality_refused_response(exc)
+    except AccountAdmissionError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if status == "duplicate":
         raise HTTPException(409, f"Project '{body.name}' already exists")
     notify_projects_changed(user["id"])
@@ -195,7 +236,7 @@ def _notify_project_update(user_id, renamed, updated_at):
         from infra import state
         thread_id, title = renamed
         state.broadcast_event(thread_id, user_id, {
-            'type': 'session_updated', 'thread_id': thread_id, 'title': title,
+            'type': 'thread_updated', 'thread_id': thread_id, 'title': title,
             'updated_at': updated_at,
         })
 
@@ -203,7 +244,7 @@ def _notify_project_update(user_id, renamed, updated_at):
 @router.patch("/{project_id}")
 async def update_project(token: str, project_id: str, body: ProjectUpdate):
     """Update project fields."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -286,7 +327,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
 @router.post("/{project_id}/transition")
 async def transition_project(token: str, project_id: str, body: ProjectTransition):
     """Transition a project through its lifecycle stages."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 

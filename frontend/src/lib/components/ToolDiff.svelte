@@ -46,7 +46,7 @@
 	}
 	.diff-stat { font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; }
 	.diff-stat.add { color: var(--green); }
-	.diff-stat.del { color: var(--red); }
+	.diff-stat.del { color: var(--red-text); }
 	.diff-body {
 		max-height: 240px; overflow-y: auto;
 		font-family: var(--font-mono); font-size: var(--text-footnote); line-height: 1.55;
@@ -61,7 +61,7 @@
 		color: var(--text-tertiary); user-select: none;
 	}
 	.diff-line.add .diff-gutter { color: var(--green); }
-	.diff-line.del .diff-gutter { color: var(--red); }
+	.diff-line.del .diff-gutter { color: var(--red-text); }
 	.diff-text {
 		flex: 1; min-width: 0;
 		white-space: pre-wrap; word-break: break-all;

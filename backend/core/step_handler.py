@@ -14,10 +14,10 @@ from infra.db_async import run_in_db
 from infra.context_receipts import attach_delivered_context_to_latest_assistant as _attach_delivered_context_to_latest_assistant
 from infra.context_receipts import (
     ContextReceiptIdentity,
-    context_usage_receipt, context_usage_summary, live_context_usage_payload,
+    context_usage_summary, live_context_usage_payload,
 )
 from core.turn_error_surface import broadcast_llm_error, persist_llm_error
-from infra.queries import insert_message
+from infra.queries import insert_message, message_transcript_seq
 from llm.error_cause import error_fields
 from core.plan_turn_end import record_turn_end_logged
 from core.turn_core import TurnIdentity
@@ -29,7 +29,6 @@ log = logging.getLogger(__name__)
 async def _step_seq(thread_id: str, message_id: str) -> int | None:
     """Return one persisted Step's indexed transcript position off the event loop."""
     from infra.db_async import run_in_db
-    from infra.queries import message_transcript_seq
 
     try:
         return await run_in_db(message_transcript_seq, thread_id, message_id)
@@ -181,7 +180,7 @@ class StepHandler:
         await self._emit({
             "type": "text_delta",
             "thread_id": self.thread_id,
-            "content": self.answer_stream.feed(payload["content"]),
+            "content": await self.answer_stream.feed(payload["content"]),
         })
 
     async def _handle_reasoning(self, payload: dict):
@@ -362,7 +361,7 @@ class StepHandler:
             row = await run_in_db(sidebar_update, self.thread_id)
             if row:
                 await self._emit({
-                    "type": "session_updated",
+                    "type": "thread_updated",
                     "thread_id": self.thread_id,
                     "title": row["title"],
                     "last_message": row["last_message"],

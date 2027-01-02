@@ -31,8 +31,8 @@ def stop_reason(db, node, *, paused_plan_binds: bool = True) -> str | None:
     Requesting review is a state transition like any other, so a paused plan
     or a live hold must block it. Without this, `request_review` would settle
     work the user has explicitly stopped, moving the node past its recorded
-    pause or blocker instead of leaving that stop binding. Acceptance already
-    refuses under exactly these conditions. A caller that has already ended
+    pause or blocker instead of leaving that stop binding. Acceptance refuses
+    these too, and also an armed watch (``node_waits.has_armed_watch``). A caller that has already ended
     the node's holds may set ``paused_plan_binds`` False, which skips only the
     paused-plan refusal; a live hold still refuses.
 
@@ -52,7 +52,7 @@ def stop_reason(db, node, *, paused_plan_binds: bool = True) -> str | None:
     if hold is None:
         return None
     if hold["kind"] == "blocked":
-        return "review has unresolved blocking findings"
+        return "review has an unresolved blocker"
     return "review has an unresolved pause hold"
 
 
@@ -153,12 +153,14 @@ def submit(
     db,
     owner_thread_id: str | None = None,
     paused_plan_binds: bool = True,
+    verdict: str | None = None,
 ):
     """Append review evidence and move active work to review exactly once.
 
     ``paused_plan_binds`` is False only for Mark done, which has already ended
     the task's own holds: it skips the paused-plan refusal, because a plan the
-    user paused does not stop the user settling their own task.
+    user paused does not stop the user settling their own task. ``verdict`` is
+    a reviewer's pass or fail, kept with its evidence (``plans.review_settle``).
     """
 
     node = service._live_node_row(db, node_id)
@@ -183,6 +185,7 @@ def submit(
             "evidence": evidence,
             "artifact_ids": ids,
             "requirements_revision": node["requirements_revision"],
+            **({"verdict": verdict} if verdict is not None else {}),
         },
     )
     if node["state"] == "active":

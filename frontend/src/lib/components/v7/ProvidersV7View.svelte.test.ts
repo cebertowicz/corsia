@@ -67,7 +67,7 @@ describe('ProvidersV7View card request', () => {
 		const row = (id: string, provider: string, name: string, state: 'signed_in' | 'signed_out') => ({
 			id, provider, name, is_default: false, state, revision: 1, identity: {}, label: { name, email: null, text: name, custom: name },
 		});
-		const accounts = [row('claude-1', 'claude-code', 'FOMRRT1', 'signed_out'), row('codex-1', 'codex', 'FOMRRT1', 'signed_in')];
+		const accounts = [row('claude-1', 'claude-code', 'GARDEN1', 'signed_out'), row('codex-1', 'codex', 'GARDEN1', 'signed_in')];
 		vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
 			ok: true, status: 200, json: async () => String(url).includes('/api/vendor-accounts') ? { accounts } : { providers: [], servers: [], models: [], sources: [] },
 		})));
@@ -256,7 +256,7 @@ describe('ProvidersV7View card request', () => {
 		const row = document.querySelector('[data-provider-card="codex"]') as HTMLElement;
 		expect(document.querySelector('[data-provider-card="claude-code"]')?.closest('.host-section')).toBe(row.closest('.host-section'));
 		expect(row.closest('.host-section')?.textContent).toContain('Agent CLIs');
-		expect(row.textContent).toContain('Uses your ChatGPT subscription.');
+		expect(row.textContent).toContain('Uses your ChatGPT account.');
 		const signIn = row.querySelector('.setup-action') as HTMLButtonElement;
 		expect(signIn.textContent).toBe('Sign in');
 		signIn.click();

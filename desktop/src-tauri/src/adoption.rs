@@ -177,16 +177,18 @@ impl SourceInstall {
     }
 }
 
+/// A shell-sourced `.env` line without its indent and the `export` it may start with.
+fn without_export(line: &str) -> &str {
+    let line = line.trim_start();
+    line.strip_prefix("export").filter(|rest| rest.starts_with([' ', '\t'])).unwrap_or(line).trim_start()
+}
+
 /// The last `BACKEND_PORT` a shell-sourced `.env` assigns. The script sources the file, so a
 /// later line wins, `export` is allowed, and a value may be quoted or followed by a comment. A
 /// last assignment that is empty or not a port yields none, as the script ignores or refuses it.
 fn env_backend_port(env_file: &Path) -> Option<u16> {
     let text = fs::read_to_string(env_file).ok()?;
-    let value = text.lines().rev().find_map(|line| {
-        let line = line.trim_start();
-        let line = line.strip_prefix("export").filter(|rest| rest.starts_with([' ', '\t'])).unwrap_or(line);
-        line.trim_start().strip_prefix("BACKEND_PORT=")
-    })?;
+    let value = text.lines().rev().find_map(|line| without_export(line).strip_prefix("BACKEND_PORT="))?;
     let value = match value.chars().next()? {
         quote @ ('"' | '\'') => value[1..].split(quote).next()?,
         _ => value.split_whitespace().next()?,
@@ -399,9 +401,18 @@ fn journal_path(plan: &Plan) -> PathBuf {
 
 /// Preserve rollback detail alongside the restored install that can act on it.
 fn write_failure_trail(plan: &Plan, failure: &Failure) {
-    let path = plan.source.state.join("backend.log");
     let result = (|| -> Result<(), std::io::Error> {
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        let home = crate::app_paths::home_for_app_dir(&plan.app_dir).map_err(std::io::Error::other)?;
+        let path = crate::app_paths::log_path(home, &plan.source.state, "backend.log").map_err(std::io::Error::other)?;
+        fs::create_dir_all(path.parent().ok_or_else(|| std::io::Error::other("log path has no parent"))?)?;
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(path)?;
         writeln!(file, "adoption rollback: {}: {}", failure.step, failure.message)?;
         file.sync_all()
     })();
@@ -500,7 +511,8 @@ fn skipped_env_names(path: &Path) -> Result<Vec<String>, String> {
             if line.is_empty() || line.starts_with('#') {
                 return None;
             }
-            line.split_once('=')
+            without_export(line)
+                .split_once('=')
                 .map(|(name, _)| name.trim())
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
@@ -1859,9 +1871,26 @@ mod tests {
         let error = adopt_quietly(&plan, &mut fake).0.unwrap_err();
         assert_eq!(error.recovery, Some(Recovery::StartAgain));
         assert_eq!(read_journal(&plan).unwrap().unwrap().step, Step::Reverted);
-        let log = fs::read_to_string(plan.source.state.join("backend.log")).unwrap();
+        let log_path = crate::app_paths::log_path(crate::app_paths::home_for_app_dir(&plan.app_dir).unwrap(), &plan.source.state, "backend.log").unwrap();
+        let log = fs::read_to_string(log_path).unwrap();
         assert!(log.contains("start_new"));
         assert!(log.contains("start_old"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn rollback_does_not_write_through_a_log_symlink() {
+        use std::os::unix::fs::symlink;
+        let (home, plan) = plan(false);
+        let log = crate::app_paths::log_path(home.path(), &plan.source.state, "backend.log").unwrap();
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let target = home.path().join("target");
+        fs::write(&target, "unchanged").unwrap();
+        symlink(&target, &log).unwrap();
+        let mut fake = fake_for(&plan, Some("start_new"));
+        fake.also_fail = Some("start_old");
+        let _ = adopt_quietly(&plan, &mut fake);
+        assert_eq!(fs::read_to_string(target).unwrap(), "unchanged");
     }
 
     #[test]
@@ -2109,12 +2138,13 @@ mod tests {
         fs::create_dir_all(plan.source.env_file.parent().unwrap()).unwrap();
         fs::write(
             &plan.source.env_file,
-            "TUNING=true\nAPI_KEY=secret-value\n# comment\n",
+            "TUNING=true\nAPI_KEY=secret-value\n# comment\nexport OPENAI_API_KEY=secret-value\n \texport\tSPACED = secret-value\nexported=true\n",
         )
         .unwrap();
         let names = skipped_env_names(&plan.source.env_file).unwrap();
         let logged = format!("adoption skipped source .env keys: {}", names.join(", "));
-        assert_eq!(names, ["TUNING", "API_KEY"]);
+        // The script sources the file, so `export NAME=value` sets NAME like a plain line.
+        assert_eq!(names, ["TUNING", "API_KEY", "OPENAI_API_KEY", "SPACED", "exported"]);
         assert!(!logged.contains("secret-value") && !logged.contains("true"));
     }
 

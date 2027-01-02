@@ -4,7 +4,7 @@
 ``plans.open_tree`` loaded (the open work, a recent window of settled leaves and the
 ancestors they climb through) into the same ``PlanRollup`` and node dicts, reading
 each per-node fact (completion, links, waits, a rejected round's feedback) for those
-rows alone. A node carries ``has_child_in_work``, the stored fact ``node_states``
+rows alone. A node carries ``is_parent``, the stored fact ``node_states``
 reads to know a parent whose children are not loaded.
 
 The full projection stays the reference for the pane and for the tests that hold the
@@ -13,12 +13,15 @@ two equal (``tests/test_plan_open_tree_equivalence.py``).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal, overload
 
 from infra.packed_rows import fetch_all
-from plans import artifact_links, hierarchy, node_waits, open_tree, open_tree_many, projections, rollup, service
+from plans import (
+    artifact_links, child_state_batch, hierarchy, node_states, node_waits, open_tree, open_tree_many, projections,
+    rollup, service,
+)
 from plans.models import PlanState
 
 _ID_CHUNK = 400
@@ -116,8 +119,8 @@ def read_facts(connection, rows: Iterable[Any]) -> GroupFacts:
 def rollup_open(
     connection, tree: open_tree.OpenTree, memo: dict[str, PlanState], *,
     child_depth: int | None = 0, window: open_tree.FoldWindow | None = None,
-    facts: GroupFacts | None = None,
-) -> rollup.PlanRollup:
+    facts: GroupFacts | None = None, include_progress: bool = True,
+) -> rollup.PlanProjection:
     """Project the loaded rows as ``rollup.rollup_thread`` does the whole plan.
 
     Children are summaries at ``child_depth`` 0; deeper, each shown worker plan is read as
@@ -138,13 +141,16 @@ def rollup_open(
     waits = facts.waits
     titles = rollup._dependent_titles(connection, str(plan["id"]), rows)
     completed, linked = facts.completed, facts.linked
+    child_state_batch.prefetch_plan_states(
+        connection, (child_plans[str(row["id"])] for row in rows if str(row["id"]) in child_plans), memo,
+    )
     ordered: list[dict] = []
     for row, path in listed:
         node = rollup._node_rollup(
             connection, row, path, completed, linked, waits, titles, 0, memo,
             child_plans, {},
         )
-        node["has_child_in_work"] = row["child_in_work"] > 0
+        node["is_parent"] = node_states.stored_parent(row)
         if child_depth != 0 and str(row["id"]) in child_plans:
             child = child_plans[str(row["id"])]
             node["child_plan"] = rollup_open(
@@ -154,22 +160,42 @@ def rollup_open(
         if node["follow_up_of"] in feedback and node["state"] in ("pending", "active"):
             node["sent_back_because"] = feedback[node["follow_up_of"]] or None
         ordered.append(node)
+    plan_data = rollup._plan_data(plan)
+    if not include_progress:
+        return rollup.PlanProjection(plan=plan_data, nodes=ordered, tree=tree)
     state = projections._plan_state(connection, str(plan["id"]), memo, plan=plan, tree=tree)
     return rollup.PlanRollup(
-        plan=rollup._plan_data(plan), progress=asdict(state.progress), nodes=ordered,
-        moving=state.moving, tree=tree,
+        plan=plan_data, progress=asdict(state.progress), nodes=ordered,
+        moving=state.moving, open_above=state.open_above, tree=tree,
     )
+
+
+@overload
+def rollup_plans(
+    connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
+    window: open_tree.FoldWindow | None = None, include_progress: Literal[True] = True,
+) -> list[rollup.PlanRollup]: ...
+
+
+@overload
+def rollup_plans(
+    connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
+    window: open_tree.FoldWindow | None = None, include_progress: Literal[False],
+) -> list[rollup.PlanProjection]: ...
 
 
 def rollup_plans(
     connection, plan_rows, memo: dict[str, PlanState], *, child_depth: int | None = 0,
-    window: open_tree.FoldWindow | None = None,
-) -> list[rollup.PlanRollup]:
+    window: open_tree.FoldWindow | None = None, include_progress: bool = True,
+) -> Sequence[rollup.PlanProjection]:
     """Project sibling plans over their open trees, each with the folded rows ``window`` lists.
 
     A read that lists no folded rows (``cap`` 0, the chat list) loads every plan's open
     rows in one statement per chunk of plans: the window it asks for is empty by
     definition, so the per-plan loads cost only their own round trips.
+
+    ``include_progress=False`` omits top-level progress and liveness for callers
+    that do not consume them. Child summaries still include their own progress.
     """
     if window is None or window.cap == 0:
         trees = open_tree_many.load_many(connection, [str(plan["id"]) for plan in plan_rows])
@@ -179,14 +205,14 @@ def rollup_plans(
         return [
             rollup_open(
                 connection, trees[str(plan["id"])], memo, child_depth=child_depth,
-                window=window, facts=facts,
+                window=window, facts=facts, include_progress=include_progress,
             )
             for plan in plan_rows
         ]
     return [
         rollup_open(
             connection, open_tree.load(connection, str(plan["id"]), fold_window=window), memo,
-            child_depth=child_depth, window=window,
+            child_depth=child_depth, window=window, include_progress=include_progress,
         )
         for plan in plan_rows
     ]

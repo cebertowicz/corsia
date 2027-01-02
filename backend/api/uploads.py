@@ -9,7 +9,9 @@ from typing import BinaryIO
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from loguru import logger
 
+from api.files import INERT_FILE_HEADERS
 from core.media_sniffing import IMAGE_SNIFF_BYTES
 from core.workspace_layout import (
     resolve_project_root,
@@ -17,14 +19,13 @@ from core.workspace_layout import (
     resolve_workspace_root,
 )
 from infra import config
-from infra.auth import authenticate
+from infra.auth import authenticate_async
 from infra.config import (
     DOCUMENT_MIME_TYPES,
     MAX_IMAGE_UPLOAD_BYTES,
     MAX_UPLOAD_BYTES,
     MAX_VIDEO_UPLOAD_BYTES,
     UPLOADS_DIR,
-    VIDEO_MIME_TYPES,
 )
 from infra.database import get_db
 from infra.db_async import run_in_db
@@ -36,6 +37,7 @@ router = APIRouter(prefix="/api", tags=["uploads"])
 
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 _UPLOAD_SNIFF_BYTES = IMAGE_SNIFF_BYTES
+_PDF_MIME = "application/pdf"
 
 
 class _UploadTooLarge(Exception):
@@ -101,10 +103,10 @@ def _thread_upload_root(thread_id: str, user_id: str) -> Path | None:
     """Return the authenticated owner's durable uploads root for one thread."""
     db = get_db()
     try:
-        session = get_thread_for_user(thread_id, user_id, db=db)
-        if session is None:
+        thread = get_thread_for_user(thread_id, user_id, db=db)
+        if thread is None:
             return None
-        project_id = session["project_id"]
+        project_id = thread["project_id"]
         scope = (
             resolve_project_root(config.WORKSPACE, project_id, db=db)
             if project_id
@@ -150,7 +152,7 @@ async def upload_file(
     thread_id: str | None = None,
 ):
     """Store a thread-bound upload in its durable root and register its local path."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not thread_id:
@@ -225,10 +227,44 @@ async def upload_file(
     }
 
 
+def _shown_in_place_as(path: Path) -> str | None:
+    """The type of a picture, video or PDF, proven by its bytes and never by its name; None for any other file."""
+    from core.media_reads import browser_video_mime, detect_media
+    from tools.pdf_read import is_pdf
+
+    try:
+        with path.open("rb") as source:
+            start = source.read(_UPLOAD_SNIFF_BYTES)
+            detected = detect_media(start, path, source=source)
+    except Exception:
+        logger.exception("upload type could not be read; it is served as a file to save")
+        return None
+    if detected is not None:
+        return detected[1]
+    return browser_video_mime(start) or (_PDF_MIME if is_pdf(start) else None)
+
+
+def _upload_response(path: Path) -> FileResponse:
+    """Answer one upload: shown in place when its bytes are a picture, video or PDF, else a file to save."""
+    shown_as = _shown_in_place_as(path)
+    if shown_as is None:
+        return FileResponse(
+            str(path), media_type="application/octet-stream", filename=path.name, headers=INERT_FILE_HEADERS,
+        )
+    headers = dict(INERT_FILE_HEADERS)
+    if shown_as == _PDF_MIME:
+        # The browser's own PDF viewer doesn't draw under the sandboxed policy.
+        del headers["Content-Security-Policy"]
+    elif shown_as.startswith("video/"):
+        # A browser plays a video opened on its own by loading its address again, which default-src 'none' refuses.
+        headers["Content-Security-Policy"] += "; media-src 'self'"
+    return FileResponse(str(path), media_type=shown_as, headers=headers)
+
+
 @router.get("/uploads/{user_id}/{file_id}/{filename}")
 async def serve_upload(user_id: str, file_id: str, filename: str, token: str | None):
     """Serve a canonical registered upload, with safe legacy fallback."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if user["id"] != user_id:
@@ -239,4 +275,4 @@ async def serve_upload(user_id: str, file_id: str, filename: str, token: str | N
         path = _legacy_upload_path(user_id, file_id, filename)
     if path is None:
         raise HTTPException(404)
-    return FileResponse(str(path))
+    return await asyncio.to_thread(_upload_response, path)

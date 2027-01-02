@@ -86,7 +86,6 @@ async def test_bound_pending_spawn_recovers_after_late_reap(
                 await owner.run('thread', ['snapshot'])
             assert blocked.value.recovery == 'pending'
             assert runtime.record.terminal_state == 'resetting'
-            assert runtime.report is None
         await cleanup(owner, route)
         assert runtime.attempt.completion == 'interrupted' and owner.live_count() == 0
     finally:
@@ -113,7 +112,7 @@ def _unavailable_during_exit(source, *, typed=True):
     (identity.BrowserIdentityError('browser daemon executable identity changed'), False),
     (identity.BrowserIdentityError('browser socket directory is not private'), False),
 ])
-async def test_acknowledged_close_reobserves_only_exit_torn_read(synthetic_browser, monkeypatch, cause, retry):
+async def test_acknowledged_close_reobserves_only_exit_torn_read(synthetic_browser, monkeypatch, caplog, cause, retry):
     owner = synthetic_browser.owner
     await owner.run('thread', ['snapshot'])
     runtime = owner._sessions['thread']
@@ -128,13 +127,10 @@ async def test_acknowledged_close_reobserves_only_exit_torn_read(synthetic_brows
         return await observe(target, peer_socket)
 
     monkeypatch.setattr(owner, '_observe', exiting)
-    if retry:
-        await owner.close_thread('thread')
-        assert owner.live_count() == 0 and runtime.record.terminal_state == 'closed'
-    else:
-        with pytest.raises(sessions.BrowserSessionCleanupError):
-            await owner.close_thread('thread')
-        assert owner._sessions['thread'] is runtime and runtime.record.terminal_state == 'death_unverified'
+    await owner.close_thread('thread')
+    assert owner.live_count() == 0 and runtime.record.terminal_state == 'closed'
+    # Only an exit's torn read is re-observed; anything else is a failed close, whose leftovers are stopped.
+    assert ('browser close not confirmed' in caplog.text) is not retry
     assert injected
 
 
@@ -270,13 +266,13 @@ async def test_pid_sidecar_removed_mid_read_after_ack_is_an_exit_torn_read(synth
     assert removed and owner.live_count() == 0 and runtime.record.terminal_state == 'closed'
 
 
-async def test_persistent_torn_read_after_ack_requires_operator_recovery(synthetic_browser, monkeypatch):
-    owner = synthetic_browser.owner
+async def test_persistent_torn_read_after_ack_stops_and_drops_the_browser(synthetic_browser, monkeypatch):
+    fake = synthetic_browser
+    owner = fake.owner
     await owner.run('thread', ['snapshot'])
     runtime = owner._sessions['thread']
     runtime.close_task = asyncio.create_task(owner._request_close(runtime))
     await runtime.close_task
-    observe = owner._observe
 
     async def unavailable(*args, **kwargs):
         failure = sessions.BrowserSessionCleanupError('browser pid disappeared during exit')
@@ -285,14 +281,10 @@ async def test_persistent_torn_read_after_ack_requires_operator_recovery(synthet
 
     monkeypatch.setattr(owner, '_observe', unavailable)
     owner.close_timeout = 0.01
-    with pytest.raises(sessions.BrowserSessionCleanupError) as caught:
-        await owner.close_thread('thread')
-    assert caught.value.recovery == 'operator_required'
-    assert runtime.record.terminal_state == 'death_unverified'
-    monkeypatch.setattr(owner, '_observe', observe)
-    owner.close_timeout = EXIT_TIMEOUT
+    # No restart: CORSIA's own reads of the recorded daemon decide, and the thread's next action starts fresh.
     await owner.close_thread('thread')
-    assert owner.live_count() == 0
+    assert owner.live_count() == 0 and runtime.record.terminal_state == 'closed' and not runtime.leftover
+    assert fake.children[runtime.record.session].wait(timeout=EXIT_TIMEOUT) is not None
 
 
 async def test_empty_shutdown_drops_historical_failure_after_cleanup_succeeds(

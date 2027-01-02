@@ -4,25 +4,33 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import subprocess
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from api.restart_compensation import (
+    await_preparation as _await_preparation,
     compensate_cancelled_acquire as _compensate_cancelled_acquire,
     compensate_preparation_failure as _compensate_preparation_failure,
+    discard_prepared_release as _discard_prepared_release,
+    discard_stage_after_failed_attempt as _discard_stage_after_failed_attempt,
+    drain_or_compensate as _drain_or_compensate,
     failure_detail as _failure_detail,
+    issue_token_or_compensate as _issue_token_or_compensate,
 )
 from api.restart_shell import spawn_restart_lifecycle
 from api.update_preflight import check_update_backup_room as _check_update_backup_room
 from api.update_preflight import fresh_update_target
 from api.update_preflight import restamp_staged_target
 from api.update_preflight import with_failure_code as _with_failure_code
-from infra.update_prepare_output import clean_update_output, terminal_update_summary
+from infra.log_files import nofollow_log_opener
+from infra.update_prepare_output import clean_update_output, run_logged_prepare, terminal_update_summary
 
+logger = logging.getLogger(__name__)
 _UPDATE_REQUEST_LOCK = asyncio.Lock()
 _RELEASE_FAILURE_NOTE = (
     "Restart control could not be released automatically; "
@@ -50,15 +58,9 @@ def _update_log_path(operation_id: str | None = None) -> Path:
 
 def _prepare_current_release(corsia_script: Path, restart_env: dict[str, str]) -> None:
     """Pull, validate, and stage the serving checkout before any restart."""
+    log_path = _update_log_path(restart_env.get("CORSIA_RESTART_OPERATION_ID"))
     try:
-        result = subprocess.run(
-            [str(corsia_script), "prepare-redeploy"],
-            capture_output=True,
-            text=True,
-            env=restart_env,
-            timeout=600,
-            check=False,
-        )
+        result, log_error = run_logged_prepare(corsia_script, restart_env, log_path)
     except subprocess.TimeoutExpired as exc:
         raise _with_failure_code(
             HTTPException(504, "Update timed out before restart; CORSIA is still running."),
@@ -71,22 +73,15 @@ def _prepare_current_release(corsia_script: Path, restart_env: dict[str, str]) -
 
     stdout = clean_update_output(result.stdout)
     stderr = clean_update_output(result.stderr)
-    log_path = _update_log_path(restart_env.get("CORSIA_RESTART_OPERATION_ID"))
-    try:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(
-            "\n".join(part.rstrip() for part in (stdout, stderr) if part.strip()) + "\n"
-        )
-    except OSError as exc:
-        if result.returncode != 0:
-            raise _with_failure_code(
-                HTTPException(
-                    500,
-                    "Update stopped before restart, and its full log could not be written; "
-                    "CORSIA is still running.",
-                ),
-                _PREPARE_EXIT_CODES.get(result.returncode, "prepare_failed"),
-            ) from exc
+    if log_error is not None and result.returncode != 0:
+        raise _with_failure_code(
+            HTTPException(
+                500,
+                "Update stopped before restart, and its full log could not be written; "
+                "CORSIA is still running.",
+            ),
+            _PREPARE_EXIT_CODES.get(result.returncode, "prepare_failed"),
+        ) from log_error
     if result.returncode == 0:
         return
 
@@ -98,22 +93,6 @@ def _prepare_current_release(corsia_script: Path, restart_env: dict[str, str]) -
     _with_failure_code(failure, _PREPARE_EXIT_CODES.get(result.returncode, "prepare_failed"))
     setattr(failure, "update_log_path", log_path)
     raise failure
-
-
-def _discard_prepared_release(
-    corsia_script: Path, restart_env: dict[str, str]
-) -> None:
-    """Ask the management script to remove one validated, unactivated build."""
-    result = subprocess.run(
-        [str(corsia_script), "discard-prepared"],
-        capture_output=True,
-        text=True,
-        env=restart_env,
-        timeout=30,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError("prepared frontend cleanup failed")
 
 
 def _packaged_previous_version(mode: str) -> str | None:
@@ -165,7 +144,10 @@ async def _acquire_settings_restart(
     return operation_id
 
 
-async def _begin_settings_drain(operation_id: str, mode: str) -> None:
+async def _begin_settings_drain(
+    operation_id: str, mode: str,
+    *, before_abort: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Establish the exact durable drain before handing lifecycle to the shell."""
     from automation.restart import begin_restart_drain
 
@@ -175,29 +157,12 @@ async def _begin_settings_drain(operation_id: str, mode: str) -> None:
             reason,
             operation_id=operation_id,
             allow_hard_cap=True,
+            before_abort=before_abort,
         )
     except Exception as exc:
         raise HTTPException(
             409, f"Restart control could not be established: {exc}"
         ) from exc
-
-
-
-async def _await_preparation(task: asyncio.Task[None]) -> None:
-    """Await one owned preparation worker before propagating caller cancellation."""
-    pending_cancel: asyncio.CancelledError | None = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as error:
-            pending_cancel = pending_cancel or error
-        except BaseException:
-            break
-    if pending_cancel is not None:
-        if not task.cancelled():
-            task.exception()
-        raise pending_cancel
-    task.result()
 
 
 async def _prepare_owned_release(
@@ -226,22 +191,41 @@ async def _prepare_owned_release(
         raise
 
 
-async def _check_room_or_compensate(operation_id: str, acquired_ids: list[str]) -> None:
+async def _check_room_or_compensate(
+    operation_id: str, acquired_ids: list[str],
+    *, prepared: tuple[Path, dict[str, str]] | None = None,
+) -> None:
     """Refuse an update without backup room, releasing the hold on any failure."""
     try:
         await _check_update_backup_room()
-    except asyncio.CancelledError as error:
-        await _compensate_cancelled_acquire(acquired_ids, error)
-        raise
     except BaseException as error:
         from infra.database_migrations import BackupRoomError
 
         room = {"needed_bytes": error.needed_bytes, "free_bytes": error.free_bytes} if isinstance(error, BackupRoomError) else None
+        detail: dict[str, object] = dict(room) if room else {}
+        if prepared:
+            try:
+                cleanup = asyncio.create_task(asyncio.to_thread(
+                    _discard_prepared_release, prepared[0], prepared[1]
+                ))
+                await _await_preparation(cleanup)
+            except asyncio.CancelledError as cancellation:
+                await _compensate_cancelled_acquire(acquired_ids, cancellation)
+                raise
+            except Exception:
+                logger.exception("Could not discard the prepared update after the room check failed")
+            if room:
+                log_path = _update_log_path(operation_id)
+                if log_path.is_file():
+                    detail["log_path"] = str(log_path)
+        if isinstance(error, asyncio.CancelledError):
+            await _compensate_cancelled_acquire(acquired_ids, error)
+            raise
         await _compensate_preparation_failure(
             operation_id,
             error,
             failure_code="disk_space" if room else getattr(error, "update_failure_code", None),
-            failure_detail=json.dumps(room) if room else _failure_detail(error),
+            failure_detail=json.dumps(detail) if room else _failure_detail(error),
         )
         if room:
             raise HTTPException(409, {"code": "disk_space", **room}) from error
@@ -257,12 +241,13 @@ async def _launch_settings_restart(
     restart_log_path: Callable[[str], Path],
     *,
     caller_token: str | None = None,
+    discard_stage: Callable[[], None] | None = None,
 ) -> object:
     """Launch the detached lifecycle process or compensate its failed handoff."""
     log_path: Path | None = None
     try:
         log_path = _update_log_path(operation_id) if prepared else restart_log_path("restart.log")
-        with log_path.open("a" if prepared else "w") as log_fh:
+        with open(log_path, "a" if prepared else "w", opener=nofollow_log_opener) as log_fh:
             if prepared:
                 from automation.self_restart import record_update_log
                 from infra.db_async import run_in_db
@@ -304,16 +289,30 @@ async def _launch_settings_restart(
         )
         if release_failed:
             detail += f" {_RELEASE_FAILURE_NOTE}"
-        raise HTTPException(500, detail) from exc
+        raise _with_failure_code(
+            HTTPException(500, detail), "launch_failed"
+        ) from exc
     except asyncio.CancelledError as error:
+        # Discard while the op is still held; the compensation below releases it.
+        if discard_stage is not None:
+            await _discard_stage_after_failed_attempt(discard_stage)
         await _compensate_cancelled_acquire([operation_id], error)
         raise
     except BaseException as error:
+        if discard_stage is not None:
+            await _discard_stage_after_failed_attempt(discard_stage)
         await _compensate_preparation_failure(
             operation_id, error, failure_code=getattr(error, "update_failure_code", None)
         )
         raise
     return process
+
+
+async def _issue_lifecycle_caller_token(user: dict, operation_id: str) -> str:
+    from infra.db_async import run_in_db
+    from infra.token_admin import issue_lifecycle_service_token
+
+    return await run_in_db(issue_lifecycle_service_token, user["id"], operation_id)
 
 
 async def prelaunch_settings_restart(
@@ -351,30 +350,32 @@ async def prelaunch_settings_restart(
 
         # Set before prepare: an app bundle stages its update under this id.
         restart_env["CORSIA_RESTART_OPERATION_ID"] = operation_id
+
+        def discard_stage() -> None:
+            _discard_prepared_release(corsia_script, restart_env)
+
         if prepared:
             await _check_room_or_compensate(operation_id, acquired_ids)
             await _prepare_owned_release(
                 operation_id, acquired_ids, corsia_script, restart_env
             )
+            await _check_room_or_compensate(
+                operation_id, acquired_ids, prepared=(corsia_script, restart_env)
+            )
             script_args = ["restart-prepared"]
             if caller_token is None:
-                try:
-                    from infra.token_admin import issue_lifecycle_service_token
-                    from infra.db_async import run_in_db
+                caller_token = await _issue_token_or_compensate(
+                    lambda: _issue_lifecycle_caller_token(user, operation_id),
+                    operation_id, acquired_ids, discard_stage,
+                )
 
-                    caller_token = await run_in_db(issue_lifecycle_service_token, user["id"], operation_id)
-                except asyncio.CancelledError as error:
-                    await _compensate_cancelled_acquire(acquired_ids, error)
-                    raise
-                except BaseException as error:
-                    await _compensate_preparation_failure(operation_id, error)
-                    raise
-
-        try:
-            await _begin_settings_drain(operation_id, mode)
-        except asyncio.CancelledError as error:
-            await _compensate_cancelled_acquire(acquired_ids, error)
-            raise
+        await _drain_or_compensate(
+            lambda before_abort: _begin_settings_drain(
+                operation_id, mode, before_abort=before_abort
+            ),
+            acquired_ids,
+            (lambda: _discard_stage_after_failed_attempt(discard_stage)) if prepared else None,
+        )
 
         process = await _launch_settings_restart(
             operation_id,
@@ -384,6 +385,7 @@ async def prelaunch_settings_restart(
             script_args,
             restart_log_path,
             caller_token=caller_token,
+            discard_stage=discard_stage if prepared else None,
         )
         return operation_id, process
     finally:

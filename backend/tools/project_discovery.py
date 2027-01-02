@@ -8,6 +8,7 @@ from typing import Any
 
 from infra.db_async import run_in_db, run_off_db
 from tools.base import Tool
+from tools.project_fence import fence_for_thread, folders_for_setup
 
 
 class ProjectDiscoveryListTool(Tool):
@@ -20,10 +21,12 @@ class ProjectDiscoveryListTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "List the folders the user has been working in, from the start "
-            "of each of their Claude Code and Codex session files: path, "
+            "List the folders the user has worked in, however long ago, from "
+            "the start of their Claude Code and Codex session files: path, "
             "name, last used, which tool, and whether it is a git repo; newest "
-            "first, at most 50. Never any conversation text.\n\n"
+            "first. Never any conversation text. It leaves out a folder that no "
+            "longer exists and can miss one its session file doesn't name near "
+            "the start, so don't call the list complete.\n\n"
             "USE THIS when the user asked you to find or set up the projects "
             "they already work on.\n\n"
             "It needs the user's consent first: call it with no "
@@ -66,9 +69,9 @@ class ProjectDiscoveryListTool(Tool):
     async def execute(self, **kwargs: Any) -> str:
         from onboarding import project_discovery
         from onboarding.consent import ConsentRefused
-        from tools.delegation import _require_context
+        from tools.delegation import read_context
 
-        context = _require_context(kwargs)
+        context = await read_context(kwargs)
         if isinstance(context, str):
             return context
         thread_id, thread = context
@@ -118,11 +121,12 @@ class ProjectDiscoveryListTool(Tool):
         if refusal is not None:
             return f"❌ {refusal}"
 
-        from infra import config
-
         folders = await run_off_db(
             project_discovery.discover, roots, excluded=_corsia_roots(),
         )
+        fence = await run_in_db(fence_for_thread, thread_id)
+        allowed = await run_off_db(folders_for_setup, fence, [folder["path"] for folder in folders])
+        folders = [folder for folder in folders if folder["path"] in allowed]
         return json.dumps({"folders": folders, "count": len(folders)}, sort_keys=True)
 
 

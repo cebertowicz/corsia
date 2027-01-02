@@ -26,6 +26,9 @@ RESERVATION_LIMIT = 32
 class IdentityInUse(ValueError):
     """A comment id that another user's capture or an existing comment already holds."""
 
+    #: The ``doc_error`` kind a capture refused this way is answered with, so a retry can look for its stored comment.
+    kind = "identity_in_use"
+
 
 @dataclass
 class Reservation:
@@ -67,6 +70,8 @@ class LiveDocument:
         self.backlog_limit = backlog_limit
         self.backlog_bytes = 0
         self.ranges: dict[str, tuple[int, int]] = {}
+        # For each moved comment, the last of its moves (``doc_comments.anchor_moves``) that ``ranges`` shows.
+        self.moves: dict[str, int] = {}
         # Ranges whose text was just typed over: the rest of the word typed at their end joins them (``follow_spans``).
         self.open_ends: set[str] = set()
         # Selections a capture tracks before their comment exists, oldest first. They move with the text
@@ -96,6 +101,8 @@ class LiveDocument:
         self.typist: WriteActor | None = None
         # (hash, text) of the file as this session last wrote or imported it.
         self.on_disk: tuple[str, str] = ("", "")
+        # A write of this session recorded a version, so its viewers offer History.
+        self.versioned = False
         self._sender = None
         self._merged: list[tuple[bytes, object, dict | None]] = []
         self._author: dict | None = None
@@ -221,6 +228,12 @@ class LiveDocument:
         if self.ranges.get(identifier) != (start, end):
             self.open_ends.discard(identifier)
         self.ranges[identifier] = (start, end)
+        self.snapshot = (self.text, dict(self.ranges))
+
+    def forget_range(self, identifier: str) -> None:
+        """Stop following a comment here; the next read places it from its stored row."""
+        self.ranges.pop(identifier, None)
+        self.open_ends.discard(identifier)
         self.snapshot = (self.text, dict(self.ranges))
 
     def reserved_by(self, identifier: str, user_id: str) -> Reservation | None:

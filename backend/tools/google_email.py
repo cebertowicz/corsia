@@ -37,7 +37,7 @@ from connections.mail.email_document import (
 )
 from infra.db_async import run_in_db
 from tools.action_drafts import DraftError
-from tools.reviewed_drafts import DraftStorageRefused, draft_target, open_draft, save_draft
+from tools.reviewed_drafts import DraftStorageRefused, draft_target, due_fields, open_draft, save_draft
 from tools.action_gate import Approved, check_action
 from tools.base import Tool
 from tools.mail_backends import Gate, MailBackend, backend_for
@@ -47,8 +47,8 @@ log = logging.getLogger(__name__)
 
 NO_OPEN_DRAFT = "There is no open draft with that id in this conversation."
 BAD_DOCUMENT = (
-    "Not sent: the draft document isn't in the draft format. Save it again with email_draft, "
-    "show the person, and wait for their reply."
+    "Not sent: the draft document isn't in the draft format. Save it again with email_draft "
+    "and show the person."
 )
 STILL_SENDING = (
     "Not sent: an earlier send of this draft didn't finish, so it may already have gone out. "
@@ -56,9 +56,8 @@ STILL_SENDING = (
     "show the person."
 )
 AFTER_DRAFT = (
-    "Show the person the draft (link its path), end your turn, and call email_send only when "
-    "their reply says to send it; if they ask for changes, save again with email_draft and "
-    "show them the new version."
+    "Show the person the draft (link its path) and call email_send when they want it sent; "
+    "if they ask for changes, save again with email_draft and show them the new version."
 )
 FROM_MISMATCH = (
     "Not sent: the From line doesn't match the email account this draft was written from "
@@ -70,7 +69,7 @@ OTHER_ACCOUNT = (
 )
 NO_ACCOUNT = (
     "Not sent: this draft isn't tied to an email account. Save it again with email_draft and "
-    "account_id, show the person, and wait for their reply."
+    "account_id, and show the person."
 )
 GATE = Gate("email_send", STILL_SENDING, "Not sent: couldn't check the draft. Try again.")
 
@@ -94,13 +93,13 @@ async def _font(backend: MailBackend, account_id: str) -> tuple[str | None, str 
 
 UNGUARDED_REPLY = (
     "Not sent: this reply draft has no record of when its conversation was last read. Save it "
-    "again with email_draft, then wait for the person's reply."
+    "again with email_draft."
 )
 
 
 GUARD_GUIDANCE = (
     "If message text is withheld, use email_read or ask the person to look in their mail app. "
-    "For new mail, save a new draft and wait for the person's reply. "
+    "For new mail, save a new draft. "
 )
 
 
@@ -135,12 +134,14 @@ class EmailDraftTool(Tool):
             "Save an email as a draft document the person can read, from the account named "
             "by account_id. Gmail accounts append their signature. Nothing is sent. Returns "
             "draft_id and revision, which email_send needs. It is sent from the same account. "
-            "Pass draft_id to replace an open draft; send the whole message again. Pass "
+            "Pass draft_id to replace an open draft; send the whole message again, except its attachments, "
+            "which stay unless you pass attachments. Pass "
             "reply_to_message_id, a message id from the same account, to thread the email under "
             "that message. A replaced draft stays a reply to its earlier message unless you pass "
             "another one; for an email that is not a reply, start a new draft without draft_id. "
-            "Pass workspace file paths in attachments to include them. "
-            f"{AFTER_DRAFT}"
+            "To attach files, pass their paths in attachments; each must be in your exact .threads/<id>/working/ tray. "
+            f"{AFTER_DRAFT} "
+            "To take back a draft you no longer want sent, call draft_withdraw with its draft_id."
         )
 
     @property
@@ -155,8 +156,9 @@ class EmailDraftTool(Tool):
                 "subject": {"type": "string", "description": "One line."},
                 "body": {"type": "string", "description": "The message text, without a signature."},
                 "reply_to_message_id": {"type": "string", "description": "The message id (not the thread id), from email_search or email_read on this account, to reply under. On a mail host the recipient defaults to the message's Reply-To, else its sender, and the subject gets Re: when it lacks it."},
-                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Workspace file paths to attach."},
+                "attachments": {"type": "array", "items": {"type": "string"}, "description": "Files in your exact .threads/<id>/working/ tray: absolute paths, or paths relative to that tray, not to the project root. With draft_id, leave this out to keep the draft's files; a list replaces them all, and [] removes them."},
                 "account_id": MAIL_ACCOUNT_PARAM,
+                **due_fields(),
             },
             "required": ["subject", "body"],
         }
@@ -219,10 +221,13 @@ class EmailDraftTool(Tool):
             subject = reply_subject(subject)
         face, size, font_note = await _font(backend, account_id)
         quiet.extend([font_note] if font_note else [])
-        paths = kwargs.get("attachments") or []
-        limit, applies_to_message = await backend.attachment_limit(account_id) if paths else (None, False)
+        # A save that does not name attachments keeps the ones the open draft already carries.
+        files, check = kwargs.get("attachments"), attachments.inspect
+        if files is None:
+            files, check = draft_target(existing).get("attachments") or [], attachments.keep
+        limit, applies_to_message = await backend.attachment_limit(account_id) if files else (None, False)
         try:
-            attached = await asyncio.to_thread(attachments.inspect, thread_id, paths, limit)
+            attached = await asyncio.to_thread(check, thread_id, files, limit)
         except DraftRefused as exc:
             if str(exc).startswith("Not sent: "):
                 raise DraftRefused("Draft not saved: " + str(exc).removeprefix("Not sent: ")) from None
@@ -246,7 +251,7 @@ class EmailDraftTool(Tool):
         relative = str((await run_in_db(open_draft, thread_id, saved["draft_id"], "email"))["path"])
         result = {
             "draft_id": saved["draft_id"], "revision": saved["revision"], "path": relative,
-            "from": address, "account_id": account_id, "next": AFTER_DRAFT,
+            "from": address, "account_id": account_id, "next": AFTER_DRAFT, "placement": saved["placement"],
         }
         if original:
             result["guard_evidence"] = verdict.evidence_ids
@@ -270,9 +275,8 @@ class EmailSendTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Send a saved email draft from the email account it was written from. Call it only "
-            "when the person's latest message says to send this draft. It goes out only if they "
-            "wrote after the draft's last save and revision matches the one email_draft returned; "
+            "Send a saved email draft from the email account it was written from, when the person "
+            "wants it sent. It goes out only if revision matches the one email_draft returned; "
             "otherwise nothing is sent and the error says what to do."
         )
 
@@ -298,13 +302,13 @@ class EmailSendTool(Tool):
             return "Error: Not sent: couldn't check the draft. Try again."
         if isinstance(prepared, str):
             return prepared
-        backend, account, message, target, guard_read_at = prepared
+        approved, backend, account, message, target, guard_read_at = prepared
         try:
             original = None
             if guard_read_at is not None:
                 original, newer = await new_arrival(backend, str(account["id"]), str(target["reply_to"]), guard_read_at)
                 if newer:
-                    return f"Error: Not sent: a newer message arrived:\n{newer}\n\nSave a new draft and wait for the person's reply."
+                    return f"Error: Not sent: a newer message arrived:\n{newer}\n\nSave a new draft."
             quote_body = await backend.fetch_body(str(account["id"]), original.message_id) if original else None
             body = str(message.get_content())
             face, size, _ = await _font(backend, str(account["id"]))
@@ -315,12 +319,12 @@ class EmailSendTool(Tool):
         except Exception:
             log.exception("email_send guard or composition failed")
             return "Error: Not sent: couldn't check the account or prepare the message. Try again."
-        return await backend.send_email(draft_id, account, message, target, GATE)
+        return await backend.send_email(approved, account, message, target, GATE)
 
     async def _prepare(
         self, thread_id: Any, draft_id: str, revision: str,
-    ) -> tuple[MailBackend, dict, EmailMessage, dict, datetime | None] | str:
-        """The account's backend, the account, the message and the draft's target for an approved draft, or the error."""
+    ) -> tuple[Approved, MailBackend, dict, EmailMessage, dict, datetime | None] | str:
+        """The approval, the account's backend, the account, the message and the draft's target, or the error."""
         row = await run_in_db(open_draft, str(thread_id), draft_id, "email")
         if row is not None and row["state"] == "sending":
             return f"Error: {STILL_SENDING}"
@@ -346,10 +350,10 @@ class EmailSendTool(Tool):
         except (UnicodeDecodeError, ValueError):
             return f"Error: {BAD_DOCUMENT}"
         if not target.get("reply_to"):
-            return backend, account, message, target, None
+            return verdict, backend, account, message, target, None
         if not target.get("guard_read_at"):
             return f"Error: {UNGUARDED_REPLY}"
         guard_read_at = datetime.fromisoformat(target["guard_read_at"])
         if guard_read_at.tzinfo is None:
             guard_read_at = guard_read_at.replace(tzinfo=timezone.utc)
-        return backend, account, message, target, guard_read_at
+        return verdict, backend, account, message, target, guard_read_at

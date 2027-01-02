@@ -1,6 +1,6 @@
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { agentComment, reviewerSession } from '../support/liveConcurrency';
+import { agentComment, reviewerThread } from '../support/liveConcurrency';
 import { openLiveDocument, seedLiveDocument } from '../support/liveDocument';
 import { setDebugVersionOverlay } from '../support/heldComments';
 import { expectDiscussionReachableByScroll, expectNoCardScroller } from '../support/discussionVisible';
@@ -14,7 +14,7 @@ for (const [width, height, project] of [[900, 900, 'chromium-desktop'], [900, 42
   await page.setViewportSize({ width, height });
   await setDebugVersionOverlay(request, false);
   const doc = await seedLiveDocument(request, `reply-visible-${width}-${height}-${theme}`, text);
-  const reviewer = await reviewerSession(request, `${width}-${height}-${theme}`);
+  const reviewer = await reviewerThread(request, `${width}-${height}-${theme}`);
   await agentComment(request, doc, reviewer.id, quote, 'Existing thread. The narrow layout keeps the toolbar, but the comment column moves below the text and the reader loses the line each thread refers to. The narrow layout keeps the toolbar, but the comment column moves below the text.');
   await openLiveDocument(page, doc, 'document line 0');
   await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);

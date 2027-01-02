@@ -6,16 +6,27 @@ import logging
 from pathlib import Path
 import sqlite3
 
-from core.workspace_layout import resolve_project_root
 from infra.database import SchemaVersionError, TransactionOwnershipError
 from infra.db_connection import LaneWriteError
 from infra.db_loop_guard import LoopThreadWriteError
 from registry import service
-from registry.shared_principals import artifact_owner
+from registry.shared_principals import artifact_owner, project_holding, project_roots, require_placed
 from registry.shared_target import SharedTarget
 
 
 logger = logging.getLogger(__name__)
+
+
+def remove_created_parent(path: Path) -> None:
+    """Remove an unpublished category directory, failing on foreign contents."""
+    try:
+        path.rmdir()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise RuntimeError(
+            f"Unpublished shared category contains unexpected files: {path}"
+        ) from exc
 
 
 def recover_intents(db, workspace: Path, recover_one) -> None:
@@ -40,16 +51,14 @@ def recover_intents(db, workspace: Path, recover_one) -> None:
 
 
 def recovery_shared_target(target: Path, row: dict, *, workspace: Path, db) -> SharedTarget:
-    """Rebuild the policy decision already persisted in an interrupted intent."""
+    """Rebuild the policy decision already persisted in an interrupted intent.
+
+    Raises for a file that may belong to a project whose folder doesn't resolve, so its save stays held.
+    """
+    require_placed(target, workspace=workspace, db=db)
     actor = str(row["actor_thread_id"])
-    scope_id = "workspace"
-    for project in db.execute("SELECT id FROM projects").fetchall():
-        project_root = resolve_project_root(workspace, project["id"], db=db)
-        if project_root is not None and target.is_relative_to(
-            project_root.resolve(strict=False)
-        ):
-            scope_id = str(project["id"])
-            break
+    held_by = project_holding(target, project_roots(workspace=workspace, db=db))
+    scope_id = held_by[1] if held_by else "workspace"
     category_root = target.parent
     artifact = service.find_file_identity(str(target), db=db)
     owner = artifact_owner(str(artifact["id"]), db=db) if artifact is not None else None

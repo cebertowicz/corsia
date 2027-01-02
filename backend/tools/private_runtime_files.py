@@ -38,13 +38,18 @@ REVIEWER_OUTPUT_DIR = "reviewer-output"
 _SWEPT_DIRS = (SHELL_ENVELOPE_DIR, HARNESS_MCP_DIR, SEED_DIR, CLI_INSTALLER_DIR, REVIEWER_OUTPUT_DIR)
 
 
-def private_runtime_dir(name: str, state_root: Path | None = None) -> Path:
-    """Return the state-owned, agent-denied 0700 directory ``name``."""
+def private_runtime_path(name: str, state_root: Path | None = None) -> Path:
+    """Where the private directory ``name`` lives, without creating it."""
     if state_root is None:
         from infra import config
 
         state_root = config.STATE_ROOT
-    directory = Path(state_root) / "runtime" / name
+    return Path(state_root) / "runtime" / name
+
+
+def private_runtime_dir(name: str, state_root: Path | None = None) -> Path:
+    """Return the state-owned, agent-denied 0700 directory ``name``."""
+    directory = private_runtime_path(name, state_root)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     directory.chmod(0o700)
     return directory

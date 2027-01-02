@@ -151,7 +151,7 @@ async def test_a_fork_that_never_exits_hands_back_at_its_time_bound(review_env, 
     db, aid = review_env
     row = request(db, aid)
 
-    async def hung(_request_id, _request, cancel_event):
+    async def hung(_request_id, _request, cancel_event, _no_cold):
         if withdrawn:
             await run_in_db(lambda: _withdraw(row["id"]))
             cancel_event.set()
@@ -165,7 +165,8 @@ async def test_a_fork_that_never_exits_hands_back_at_its_time_bound(review_env, 
             await runtime._run(row["id"], None, asyncio.Event())
         assert stored(db, row["id"])["state"] == "withdrawn"
         return
-    await asyncio.wait_for(runtime._run(row["id"], None, asyncio.Event()), timeout=2)
+    # 30 s only catches a hang: a busy machine must not reach it.
+    await asyncio.wait_for(runtime._run(row["id"], None, asyncio.Event()), timeout=30)
     ended = stored(db, row["id"])
     assert (ended["state"], ended["reason"]) == ("handed_back", "time_limit")
     assert public.review_is_open(db, ended["node_id"])

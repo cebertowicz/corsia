@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import stat
 import sys
 import textwrap
@@ -39,10 +40,18 @@ _FAKE_ONESHOT = textwrap.dedent(
 	    '''
 )
 
+# Bound on one fake-process step in a refused-resume test: the 15 s every
+# asyncio.wait_for in test_cc_main_mode.py already uses.
+RESUME_STEP_SECONDS = 15
+# Bound on a whole feed through a refused resume: two launches, one step each. A
+# held fake has no deadline of its own, so its refusal can never come before the
+# test releases it; this is what ends a test that never does.
+RESUME_FEED_SECONDS = 2 * RESUME_STEP_SECONDS
+
 _FAKE_REJECT_RESUME_ONCE = textwrap.dedent(
     '''\
     #!{python}
-    import json, os, sys
+    import json, os, sys, time
     count_path = sys.argv[0] + ".count"
     try:
         with open(count_path) as f:
@@ -52,6 +61,12 @@ _FAKE_REJECT_RESUME_ONCE = textwrap.dedent(
     with open(count_path, "w") as f:
         f.write(str(count + 1))
     if "--resume" in sys.argv and count == 0:
+        # A test can hold this first rejection until its feed hook is ready. The
+        # hold ends only on its release, or when the test process is gone. The
+        # fixture names that process, as it can be gone before this line runs.
+        hold = sys.argv[0] + ".hold"
+        while os.path.exists(hold) and os.getppid() == {test_pid}:
+            time.sleep(0.01)
         sid = sys.argv[sys.argv.index("--resume") + 1]
         sys.stderr.write("No conversation found with session ID: " + sid + "\\n")
         sys.stderr.flush()
@@ -90,6 +105,10 @@ _FAKE_REJECT_RESUME_DELAYED_ONCE = textwrap.dedent(
     with open(count_path, "w") as f:
         f.write(str(count + 1))
     if "--resume" in sys.argv and count == 0:
+        # Held like the fake above.
+        hold = sys.argv[0] + ".hold"
+        while os.path.exists(hold) and os.getppid() == {test_pid}:
+            time.sleep(0.01)
         sid = sys.argv[sys.argv.index("--resume") + 1]
         # Reject around the provider write rather than at spawn.
         time.sleep(0.2)
@@ -196,7 +215,7 @@ def fake_claude_oneshot(tmp_path):
 @pytest.fixture
 def fake_claude_reject_resume_once(tmp_path):
     p = tmp_path / "fake_claude_reject_resume_once"
-    p.write_text(_FAKE_REJECT_RESUME_ONCE.format(python=sys.executable))
+    p.write_text(_FAKE_REJECT_RESUME_ONCE.format(python=sys.executable, test_pid=os.getpid()))
     p.chmod(p.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return str(p)
 
@@ -204,7 +223,7 @@ def fake_claude_reject_resume_once(tmp_path):
 @pytest.fixture
 def fake_claude_reject_resume_delayed_once(tmp_path):
     p = tmp_path / "fake_claude_reject_resume_delayed_once"
-    p.write_text(_FAKE_REJECT_RESUME_DELAYED_ONCE.format(python=sys.executable))
+    p.write_text(_FAKE_REJECT_RESUME_DELAYED_ONCE.format(python=sys.executable, test_pid=os.getpid()))
     p.chmod(p.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return str(p)
 
@@ -212,7 +231,7 @@ def fake_claude_reject_resume_delayed_once(tmp_path):
 @pytest.fixture
 def fake_claude_reject_resume_after_window_once(tmp_path):
     p = tmp_path / "fake_claude_reject_resume_after_window_once"
-    p.write_text(_FAKE_REJECT_RESUME_AFTER_WINDOW_ONCE.format(python=sys.executable))
+    p.write_text(_FAKE_REJECT_RESUME_AFTER_WINDOW_ONCE.format(python=sys.executable, test_pid=os.getpid()))
     p.chmod(p.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return str(p)
 

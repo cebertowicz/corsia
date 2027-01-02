@@ -13,12 +13,13 @@ from plans import public
 from registry.registration_origin import RegistrationOrigin, origin_from_tool_context, resolve_rebind
 from tools.artifact_tool_helpers import default_workspace, tool_path
 from tools.base import Tool
-from tools.delegation import _require_context, _tool_schema
+from tools.delegation import _require_context, _tool_schema, read_context
 from tools.document_comment_target import json_result as _json, resolve_doc_target as _resolve_doc_target
 
 TOOL_DESCRIPTION = (
-    "Ask an agent whose scope this document touches to review it. Runs a short private "
-    "review without interrupting the reviewer; its comments on this document reach the owner. "
+    "Ask an agent whose scope this document touches to review it. "
+    "It runs as a short private review, or, if the reviewer is already working on this document, "
+    "as part of that work. Its comments on this document reach the owner. "
     "If the review cannot finish, it becomes a reviewer plan task. The reviewer comments; it does not do the work. Ask only about a "
     "section that changes the reviewer's area: name that section and your question in `note`. "
     "The reviewer reads only that section and leaves its changes as suggestions. `reviewer` "
@@ -55,13 +56,18 @@ def create_request(actor: reviews.ReviewActor, *, reviewer: str, note: str | Non
         raise ValueError(TARGET_REFUSAL)
     db = get_db()
     try:
+        # Resolved before the write lock, because the project check reads folders on disk;
+        # request_review checks the thread and the document again under the lock.
+        if get_thread_for_user(actor.thread_id, actor.user_id, db=db) is None:
+            raise PermissionError(reviews.THREAD_REFUSAL)
+        aid, _path, _spec = _resolve_doc_target(
+            doc_path=doc_path, artifact_id=artifact_id,
+            # The person asks from any chat, whichever project the document is in.
+            actor_thread_id=actor.thread_id if actor.kind == "agent" else None,
+            user_id=actor.user_id, db=db, allow_register=False)
+        if aid is None:
+            raise ValueError(UNREGISTERED_REFUSAL)
         with write_transaction(db, scope="create_review_adapter") as connection:
-            if get_thread_for_user(actor.thread_id, actor.user_id, db=connection) is None:
-                raise PermissionError(reviews.THREAD_REFUSAL)
-            aid, _path, _spec = _resolve_doc_target(doc_path=doc_path, artifact_id=artifact_id,
-                actor_thread_id=actor.thread_id, user_id=actor.user_id, db=connection, allow_register=False)
-            if aid is None:
-                raise ValueError(UNREGISTERED_REFUSAL)
             # The requester's current task is the server Turn's live node, as artifact registration binds it.
             live = resolve_rebind(connection, actor.thread_id, origin)[0].plan_node_id
             woken: list[str] = []
@@ -127,7 +133,7 @@ class DocReviewRequestTool(Tool):
         }, ["reviewer", "client_id"])
 
     async def execute(self, **kwargs: Any) -> str:
-        context = _require_context(kwargs)
+        context = await read_context(kwargs, _require_context)
         if isinstance(context, str):
             return context
         thread_id, thread = context

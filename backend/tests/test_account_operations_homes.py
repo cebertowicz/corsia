@@ -651,7 +651,7 @@ def test_sign_in_rollback_changes_no_generation_or_evidence(accounts):
 
 
 @pytest.mark.parametrize('provider', ['codex', 'claude-code'])
-@pytest.mark.parametrize('operation', ['checkpoint', 'artifact_review', 'detached'])
+@pytest.mark.parametrize('operation', ['checkpoint', 'artifact_review', 'comment_side_run', 'detached'])
 def test_admitted_operation_freezes_writer_homes_and_rejects_same_row_new_login(vendors, tmp_path, provider, operation):
     from connections.vendor_accounts import set_account_state
     from core.checkpoint_types import CheckpointProviderForkRequest
@@ -761,10 +761,10 @@ async def test_actual_checkpoint_claude_exchange_rechecks_login_after_context_aw
     process = Process()
     if supersede:
         with pytest.raises(AccountAdmissionError):
-            await communicate_fork(process, request, asyncio.Event(), spawned_at=time.monotonic())
+            await communicate_fork(process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=time.monotonic())
         assert [frame['type'] for frame in frames] == ['control_request']
     else:
-        result = await communicate_fork(process, request, asyncio.Event(), spawned_at=time.monotonic())
+        result = await communicate_fork(process, request, asyncio.Event(), kind=CHECKPOINT_KIND, spawned_at=time.monotonic())
         assert b'body' in result.stdout
         assert [frame['type'] for frame in frames] == ['control_request', 'user']
     assert process.returncode == 0
@@ -1075,7 +1075,7 @@ async def test_codex_link_change_requeues_unwritten_input_and_never_resends_writ
     session._proc = None  # Synthetic transport has quiesced; no process exists.
     account = set_account_state(row['id'], 'signed_in', expected_revision=row['revision'], db=db)
     receipt = capture_receipt('codex', account_id=account['id'], db=db)
-    assert cleanup_stale(receipt, quiesced=True, db=db)
+    assert cleanup_stale(receipt, db=db)
     assert mark_discovery(account['id'], receipt=receipt, status='ready', models={'codex/test': {'available': True}}, db=db)
     db.commit()
     with write_transaction(db, scope='test_link_change_recovery'):

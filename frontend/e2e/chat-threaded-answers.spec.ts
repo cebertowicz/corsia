@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { expect, test } from './support/test';
-import { createSession, openAppPastLanding, sidebarThread, waitForWsConnected, TEST_TOKEN } from './support/corsia';
+import { createThread, openAppPastLanding, sidebarThread, waitForWsConnected, TEST_TOKEN } from './support/corsia';
 import { injectMessage, releaseMockGate, seedMockResponses } from './support/mock';
 import { setFocusMode } from './support/focusMode';
+import { landNearEnd } from './support/chatEnd';
 import { closeCommentThread, commentEditor, commentEditorClosed, commentOnMessage, postedComments } from './support/chatComments';
 
 test.use({ seedPerTest: true });
@@ -16,7 +17,7 @@ for (const mode of ['normal', 'focus', 'focus-collapsed'] as const) test(`chat a
   test.skip(process.env.CORSIA_E2E_MOCK !== '1' || test.info().project.name === 'chromium-mobile');
   test.setTimeout(120_000);
   await setFocusMode(request, focus);
-  const thread = await createSession(request, 'Threaded answers proof');
+  const thread = await createThread(request, 'Threaded answers proof');
   const target = await injectMessage(request, thread, { role: 'assistant', content: 'The selected phrase explains the result.', metadata: mode === 'focus-collapsed' ? {} : { for_user: true } }, TEST_TOKEN);
   for (let i = 0; i < (mode === 'normal' ? 55 : 40); i++) await injectMessage(request, thread, { role: 'assistant', content: `Later update ${i}`, metadata: { for_user: true } }, TEST_TOKEN);
   await openAppPastLanding(page);
@@ -142,4 +143,10 @@ for (const mode of ['normal', 'focus', 'focus-collapsed'] as const) test(`chat a
   await closeCommentThread(page, surface);
   await expect(row.locator('[data-highlight-dot]')).toHaveCount(0);
   await page.screenshot({ path: path.join(frames, `read-${mode}.png`), animations: 'disabled' });
+  // The control turned from "1 new" into the plain arrow without changing height. Its leaving still moves nobody.
+  await expect(page.getByRole('button', { name: 'Scroll to the bottom' })).toBeVisible();
+  const landing = await landNearEnd(page, 60);
+  expect(landing.arrowAtStart, 'the plain arrow was showing before the scroll').toBe(true);
+  expect(landing.arrowAtEnd, 'the arrow went').toBe(false);
+  expect(landing.farthest, 'the last answer moved after a scroll to 60px from the end').toBeLessThanOrEqual(0.5);
 });

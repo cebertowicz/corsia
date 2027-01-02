@@ -103,8 +103,79 @@ def test_key_store_entry_names_reach_the_persons_list_and_never_an_agents(connec
     assert person_ref == [{"kind": "env", "name": "A_TOKEN", "entry": entry, "set": False}]
 
 
+def test_connected_app_key_status_matches_credentials_when_value_is_lost(connected_apps_client, monkeypatch, tmp_path):
+    from infra import config, key_store, key_store_values
+
+    client, db, actor = connected_apps_client
+    monkeypatch.setattr(config, 'STATE_ROOT', tmp_path)
+    app = create_app(
+        'Maps', {'command': 'maps', 'key_refs': [{'kind': 'env', 'name': 'MAPS_KEY'}]},
+        {'mode': 'all', 'project_ids': [], 'outside_projects': False}, db=db,
+    )
+    (entry,) = key_entry_names(app['id'], get_app(app['id'], db=db)['config'])
+    key_store.set_value(entry, 'disposable-value', db=db)
+    actor.update({'id': 'user', 'token_kind': 'session'})
+
+    def states():
+        credential = key_store.entry_metadata(entry, db=db)['is_set']
+        app_ref = client.get('/api/mcp/servers').json()['servers'][0]['key_refs'][0]['set']
+        return credential, app_ref
+
+    assert states() == (True, True)
+    (key_store_values.keys_dir() / key_store_values.VALUES_FILE).unlink()
+    assert db.execute('SELECT value_ref FROM key_store_entries WHERE name=?', (entry,)).fetchone()[0]
+    assert states() == (False, False)
+
+
+def test_server_list_checks_all_key_presence_under_one_store_lock(connected_apps_client, monkeypatch, tmp_path):
+    from infra import config, key_store, key_store_values
+
+    client, db, actor = connected_apps_client
+    monkeypatch.setattr(config, 'STATE_ROOT', tmp_path)
+    for name in ('Maps', 'Calendar', 'Notes'):
+        app = create_app(
+            name, {**({'url': 'https://notes.example.test/mcp'} if name == 'Notes' else {'command': name.lower()}),
+                   'key_refs': [{'kind': 'env', 'name': 'KEY'}]},
+            {'mode': 'all', 'project_ids': [], 'outside_projects': False}, db=db,
+        )
+        (entry,) = key_entry_names(app['id'], get_app(app['id'], db=db)['config'])
+        if name != 'Notes':
+            key_store.set_value(entry, 'disposable-value', db=db)
+    actor.update({'id': 'user', 'token_kind': 'session'})
+    original_lock = key_store_values._lock
+
+    class CountingLock:
+        count = 0
+
+        def __enter__(self):
+            self.count += 1
+            original_lock.acquire()
+
+        def __exit__(self, *_args):
+            original_lock.release()
+
+    lock = CountingLock()
+    monkeypatch.setattr(key_store_values, '_lock', lock)
+    original_present = key_store_values.present
+    presence_lock_counts = []
+
+    def counted_present(*args, **kwargs):
+        before = lock.count
+        result = original_present(*args, **kwargs)
+        presence_lock_counts.append(lock.count - before)
+        return result
+
+    monkeypatch.setattr(key_store_values, 'present', counted_present)
+    response = client.get('/api/mcp/servers')
+    assert response.status_code == 200
+    assert {row['name']: row['key_refs'][0]['set'] for row in response.json()['servers']} == {
+        'Maps': True, 'Calendar': True, 'Notes': False,
+    }
+    assert presence_lock_counts == [1]
+
+
 def test_agent_state_guidance_uses_the_persons_connected_apps_words():
-    from api.connected_apps import _agent_next_step
+    from api.connected_app_rows import _agent_next_step
 
     place = "Research's Connected apps"
     cases = {
@@ -116,11 +187,11 @@ def test_agent_state_guidance_uses_the_persons_connected_apps_words():
         "connecting": "Wait for the connection attempt to finish.",
         "working": 'Load its tools with tools_load(server="GitHub").',
         "needs_token": (
-            "GitHub needs a key. Ask the person to open Settings › Keys, find the GitHub key card, and press Set. "
+            "GitHub needs a key. Ask the person to open Settings › Credentials, find the GitHub key card, and press Set. "
             "Please don't paste it here."
         ),
         "token_rejected": (
-            "GitHub didn't accept its key. Ask the person to open Settings › Keys, find the GitHub key card, "
+            "GitHub didn't accept its key. Ask the person to open Settings › Credentials, find the GitHub key card, "
             "and press Replace."
         ),
         "disconnected": "GitHub lost its connection. Open GitHub in Research's Connected apps and press Reconnect.",
@@ -212,6 +283,45 @@ def test_person_can_create_an_all_projects_app_with_the_frontend_body(connected_
     assert created.json()["reach"] == body["reach"]
 
 
+@pytest.mark.parametrize("config", [{"url": "https://mcp.example/mcp"}, {"command": "npx -y @example/app"}])
+def test_connecting_an_app_answers_with_the_row_the_list_shows(connected_apps_client, config) -> None:
+    """Settings draws the new row from this answer, so its name and sign-in facts can't wait for a reload."""
+    client, _db, actor = connected_apps_client
+    actor.clear()
+    actor.update({"id": "user", "token_kind": "session"})
+
+    created = client.post("/api/mcp/servers", json={
+        "name": "Linear", "config": config, "key_refs": [],
+        "reach": {"mode": "all", "project_ids": [], "outside_projects": False},
+    })
+
+    assert created.status_code == 201
+    answer = created.json()
+    assert answer["name"] == "Linear"
+    assert ("sign_in" in answer) == ("url" in config)
+    [listed] = client.get("/api/mcp/servers").json()["servers"]
+    # Only this answer carries the notice for a local app, and the runtime stamps its own time on the state it reached.
+    assert ("notice" in answer) == ("command" in config)
+    answer.pop("notice", None)
+    assert {**answer, "state_since": None} == {**listed, "state_since": None}
+
+
+def test_a_name_another_app_has_is_refused_as_a_class_the_dialog_can_explain(connected_apps_client) -> None:
+    client, _db, actor = connected_apps_client
+    actor.clear()
+    actor.update({"id": "user", "token_kind": "session"})
+    body = {
+        "name": "Files", "config": {"command": "npx -y @example/app"}, "key_refs": [],
+        "reach": {"mode": "all", "project_ids": [], "outside_projects": False},
+    }
+    assert client.post("/api/mcp/servers", json=body).status_code == 201
+
+    refused = client.post("/api/mcp/servers", json=body)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == {"failure_class": "name_collision"}
+
+
 @pytest.mark.parametrize("body,remedy", [
     ({"name": "GitHub", "config": {}}, "needs the command"),
     ({"name": "GitHub", "config": {"name": "GitHub"}}, "needs the command"),
@@ -263,7 +373,7 @@ def test_workspace_corsia_proposes_an_app_for_all_projects(connected_apps_client
     actor["thread_id"] = "workspace"
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
 
@@ -287,7 +397,7 @@ def test_agent_added_apps_and_accounts_have_the_same_reach(connected_apps_client
     client, db, actor = connected_apps_client
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
     actor["thread_id"] = thread_id
@@ -307,7 +417,7 @@ def test_workspace_agent_asked_by_provenance_is_server_resolved(connected_apps_c
     db.execute("UPDATE threads SET title='Asked agent' WHERE id='thread-a'")
     db.execute(
         "INSERT INTO settings(key,value,updated_at) VALUES ('corsia_agent_thread_id', ?, 't')",
-        ('{"session_id":"workspace"}',),
+        ('{"thread_id":"workspace"}',),
     )
     db.commit()
 

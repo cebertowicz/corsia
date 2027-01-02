@@ -133,7 +133,7 @@ def claude(accounts):  # noqa: F811: the shared scope fixture is extended, not r
 
 
 def _rollover_on_with_signed_out_default(db, provider: str, model: str, default, second) -> dict:
-    """The reported shape: a permitted ready sibling, the signed-out default first in the saved order."""
+    """The reported shape: a permitted ready sibling and a signed-out default."""
     _usable(db, provider, default, model)
     _usable(db, provider, second, model)
     set_legacy_policy(PROJECT, provider, allowlist=[default["id"], second["id"]],
@@ -176,8 +176,8 @@ def test_claude_child_binds_the_account_the_project_catalog_projects(claude):
 # --- what the refusal must never become ----------------------------------------------------
 
 
-def test_rollover_off_keeps_a_signed_out_default_refusing_every_surface(accounts):  # noqa: F811
-    """With the switch off nothing moves, and projection and launch name the same refusal."""
+def test_rollover_off_still_places_a_new_child_on_a_usable_account(accounts):  # noqa: F811
+    """A new binding can select a usable account with rollover off."""
     db, default, second, _third = accounts
     set_legacy_policy(PROJECT, "codex", allowlist=[default["id"], second["id"]],
                       default_account_id=default["id"], switch_on_limit=False, db=db)
@@ -186,11 +186,10 @@ def test_rollover_off_keeps_a_signed_out_default_refusing_every_surface(accounts
     _sign_out(db, default)
 
     projected, runnable = _projected(db, "codex", "codex/test")
-    assert projected["account_id"] == default["id"]
-    assert runnable == {"status": "unavailable", "status_reason": "account_signed_out"}
-    with pytest.raises(AccountAdmissionError) as refused:
-        _spawn(db, "codex/test")
-    assert refused.value.reason == "account_signed_out"
+    assert projected['account_id'] == second['id']
+    assert runnable['status'] == 'ready'
+    _spawn(db, 'codex/test')
+    assert _bound(db, 'codex') == second['id']
 
 
 def test_an_explicit_signed_out_account_never_rolls_over(accounts):  # noqa: F811
@@ -238,8 +237,8 @@ def test_a_cross_project_child_never_binds_an_account_the_actor_denies(accounts)
 # --- the deliberate boundary: two policies still answer twice, on purpose -------------------
 
 
-def test_two_projects_with_the_same_policy_still_do_not_move(accounts):  # noqa: F811
-    """Distinct projects keep the plain candidate even when their policies are written identically."""
+def test_two_projects_intersect_policies_before_placement(accounts):  # noqa: F811
+    """Distinct project policies both admit the new binding."""
     db, default, second, _third = accounts
     _usable(db, "codex", default, "codex/test")
     _usable(db, "codex", second, "codex/test")
@@ -250,14 +249,12 @@ def test_two_projects_with_the_same_policy_still_do_not_move(accounts):  # noqa:
 
     projected, _runnable = _projected(db, "codex", "codex/test")
     assert projected["account_id"] == second["id"]
-    with pytest.raises(AccountAdmissionError) as refused:
-        _spawn(db, "codex/test", parent="actor", project=PROJECT)
-    assert refused.value.reason == "account_signed_out"
-    _nothing_landed(db)
+    _spawn(db, 'codex/test', parent='actor', project=PROJECT)
+    assert _bound(db, 'codex') == second['id']
 
 
-def test_a_workspace_actor_into_a_project_does_not_move(accounts):  # noqa: F811
-    """An unprojected actor inherits the workspace policy yet still governs a second scope."""
+def test_a_workspace_actor_and_project_intersect_before_placement(accounts):  # noqa: F811
+    """The actor's workspace policy and destination policy both apply."""
     db, default, second, _third = accounts
     _workspace_parent(db)
     _usable(db, "codex", default, "codex/test")
@@ -266,10 +263,8 @@ def test_a_workspace_actor_into_a_project_does_not_move(accounts):  # noqa: F811
                       default_account_id=default["id"], switch_on_limit=True, db=db)
     _sign_out(db, default)
 
-    with pytest.raises(AccountAdmissionError) as refused:
-        _spawn(db, "codex/test", parent="workspace-parent", project=PROJECT)
-    assert refused.value.reason == "account_signed_out"
-    _nothing_landed(db)
+    _spawn(db, 'codex/test', parent='workspace-parent', project=PROJECT)
+    assert _bound(db, 'codex') == second['id']
 
 
 def test_two_workspace_scopes_are_one_policy_and_move(accounts):  # noqa: F811

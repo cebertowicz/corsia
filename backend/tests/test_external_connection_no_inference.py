@@ -15,7 +15,7 @@ from omlx_provider_fixtures import _patch_httpx, _resp, _Router
 @pytest.mark.parametrize("list_status", [200, 404, 405])
 async def test_catalog_journeys_only_read_metadata(isolated_db, monkeypatch, dialect, count, list_status):
     from api import external_connection_check as check, network_server_helpers as helpers
-    from api.network_servers import AddServerBody, UpdateExternalServerBody
+    from api.network_servers import AddServerBody, UpdateServerBody
     from llm import external_image_input as images, network_discovery as nd, router
     from llm.external_catalog_view import external_catalog_models
 
@@ -60,7 +60,7 @@ async def test_catalog_journeys_only_read_metadata(isolated_db, monkeypatch, dia
     assert all(m["image_input"] is None for m in models)
     # Discovery and connection checks must preserve the person's one-model choice.
     assert await images.set_image_input(sid, "model-000", "yes")
-    await helpers.update_external_server(sid, UpdateExternalServerBody(
+    await helpers.update_external_server(sid, UpdateServerBody(
         base_url="http://127.0.0.1:8000/v1", dialect=dialect,
     ))
     await drain()

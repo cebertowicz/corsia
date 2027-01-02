@@ -111,9 +111,10 @@ async def _command(child, command: str) -> None:
 
 async def test_native_dead_owner_sweep_keeps_a_live_owner(tmp_path):
     """A dead native daemon and its Chrome exit, while the live lock protects its session."""
-    # Socket paths add 80 characters to the root under SOCKET_PATH_LIMIT, so the root stays as short as the real one.
-    with tempfile.TemporaryDirectory(prefix="cn-", dir="/tmp") as short:
-        root = Path(short)
+    # As long as the real root of the longest user id, so real sessions open at the longest socket path.
+    with tempfile.TemporaryDirectory(prefix="corsia-test-", dir="/tmp") as longest:
+        root = Path(longest)
+        assert len(longest) == len("/tmp/corsia-ab-4294967294")
         (tmp_path / "sockets").symlink_to(root, target_is_directory=True)
         dead = live = None
         captured: dict[int, float] = {}

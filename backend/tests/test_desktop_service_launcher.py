@@ -21,13 +21,14 @@ LAUNCHER = BACKEND.parent / "desktop" / "scripts" / "corsia-service"
 def _bundle_with_recording_python(contents: Path) -> Path:
     resources = contents / "Resources"
     (resources / "bin").mkdir(parents=True)
-    (resources / "python" / "bin").mkdir(parents=True)
+    (resources / "python314t" / "bin").mkdir(parents=True)
+    (resources / "python314t" / "libexec").mkdir(parents=True)
     # The launcher asks the bundled backend for its state root, so the fake
     # bundle carries the real resolver, in app-bundle position.
     infra = resources / "backend" / "infra"
     infra.mkdir(parents=True)
     (infra / "__init__.py").write_text("")
-    for module in ("platform_paths.py", "service_file.py", "fs_durability.py"):
+    for module in ("platform_paths.py", "service_file.py", "fs_durability.py", "log_files.py"):
         shutil.copy(BACKEND / "infra" / module, infra / module)
     (contents / "Info.plist").write_text(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -43,9 +44,19 @@ def _bundle_with_recording_python(contents: Path) -> Path:
     launcher = resources / "bin" / "corsia-service"
     shutil.copy(LAUNCHER, launcher)
     launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
-    interpreter = resources / "python" / "bin" / "python3"
-    # Only the service start is faked. Anything else (the launcher's JSON parse
-    # of service.json) runs on a real interpreter.
+    # The server starts through the named interpreter; python3 only runs the
+    # launcher's helper reads, so it refuses a uvicorn start.
+    python3 = resources / "python314t" / "bin" / "python3"
+    python3.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *uvicorn*) echo "server started through python3, not CORSIA" >&2; exit 97 ;;\n'
+        f'  *) exec "{sys.executable}" "$@" ;;\n'
+        "esac\n"
+    )
+    python3.chmod(python3.stat().st_mode | stat.S_IXUSR)
+    interpreter = resources / "python314t" / "libexec" / "CORSIA"
+    # Only the service start is faked. Anything else runs on a real interpreter.
     interpreter.write_text(
         "#!/bin/sh\n"
         'case "$*" in\n'
@@ -55,6 +66,8 @@ def _bundle_with_recording_python(contents: Path) -> Path:
         '    printf "CORSIA_SERVICE_GENERATION=%s\\n" "${CORSIA_SERVICE_GENERATION-unset}"\n'
         '    printf "CORSIA_STATE_DIR=%s\\n" "${CORSIA_STATE_DIR-unset}"\n'
         '    printf "CORSIA_DESKTOP_BUNDLE=%s\\n" "${CORSIA_DESKTOP_BUNDLE-unset}"\n'
+        '    printf "PYTHON_GIL=%s\\n" "${PYTHON_GIL-unset}"\n'
+        '    printf "CORSIA_ONNX_PYTHON=%s\\n" "${CORSIA_ONNX_PYTHON-unset}"\n'
         '    printf "PATH=%s\\n" "$PATH"\n'
         '    printf "GIT_CONFIG_NOSYSTEM=%s\\n" "${GIT_CONFIG_NOSYSTEM-unset}"\n'
         '    printf "GIT_TERMINAL_PROMPT=%s\\n" "${GIT_TERMINAL_PROMPT-unset}"\n'
@@ -95,7 +108,9 @@ def _launch(
         check=True,
         timeout=30,
     )
-    return (state / "logs" / "service.log").read_text()
+    from infra.log_files import logs_dir
+
+    return (logs_dir(state, home=home or _home(state)) / "service.log").read_text()
 
 
 def _service_file(state: Path, content: str | dict) -> None:
@@ -121,6 +136,16 @@ def test_launcher_defaults_state_to_the_app_folder_child_and_exports_no_override
     assert "CORSIA_DESKTOP_BUNDLE=unset" in log
 
 
+def test_launcher_selects_free_threaded_backend_and_classifier_helper(tmp_path):
+    contents = tmp_path / "CORSIA.app" / "Contents"
+    launcher = _bundle_with_recording_python(contents)
+    log = _launch(launcher, tmp_path / "state", env={"PYTHON_GIL": "1"})
+
+    assert "PYTHON_GIL=unset" in log.splitlines()
+    assert any(line.startswith("ARGS=-X gil=0 -m uvicorn ") for line in log.splitlines())
+    assert f"CORSIA_ONNX_PYTHON={contents / 'Resources/python/bin/python3'}" in log.splitlines()
+
+
 def test_launcher_moves_a_preview_flat_folder_into_state_before_starting(tmp_path):
     launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
     state = tmp_path / "state"
@@ -135,9 +160,30 @@ def test_launcher_moves_a_preview_flat_folder_into_state_before_starting(tmp_pat
     assert (app_dir / "state" / "corsia.db").read_text() == "preview database"
     assert not (app_dir / "corsia.db").exists()
     assert not (app_dir / "logs").exists()
-    # The moved log keeps its history and the new start appends to it.
-    assert log.startswith("preview log\n")
+    # The existing preview migration retains the old log; on macOS new output
+    # goes to the new log folder instead of appending to that historical file.
+    old_log = (app_dir / "state" / "logs" / "service.log").read_text()
+    if sys.platform == "darwin":
+        assert old_log == "preview log\n"
+        assert not log.startswith("preview log\n")
+    else:
+        assert old_log.startswith("preview log\n")
     assert (app_dir / "service.json").is_file()
+
+
+def test_launcher_replaces_service_log_symlink(tmp_path):
+    from infra.log_files import logs_dir
+
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    path = logs_dir(state, home=_home(state)) / "service.log"
+    path.parent.mkdir(parents=True)
+    target = tmp_path / "target"
+    target.write_text("untouched")
+    path.symlink_to(target)
+    _launch(launcher, state, "--port", "18788")
+    assert target.read_text() == "untouched"
+    assert path.is_file() and not path.is_symlink()
 
 
 def test_launcher_starts_without_arguments_on_loopback_and_uses_bundle_generation(tmp_path):
@@ -406,6 +452,35 @@ def test_launcher_shared_ownership_fixtures(tmp_path, fixture, self_identity):
         assert "refused to start:" in log
 
 
+@pytest.mark.parametrize("owned", [True, False])
+def test_launcher_logs_the_top_level_spawn_type_without_changing_ownership(tmp_path, owned):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app/Contents")
+    program = str(launcher) if owned else "/foreign/service"
+    job = (
+        "ai.corsia.service = {\n"
+        f" program = {program}\n"
+        " spawn type = interactive (4)\n"
+        " event triggers => {\n"
+        "  spawn type = nested (0)\n"
+        " }\n"
+        "}\n"
+    )
+    fake = tmp_path / "spawn-type-launchctl"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        " list) printf '123 0 ai.corsia.service\\n' ;;\n"
+        f" print) printf '%s' {shlex.quote(job)} ;;\n"
+        "esac\n"
+    )
+    fake.chmod(0o755)
+    log = _launch(launcher, tmp_path / "state", env={"CORSIA_TEST_LAUNCHCTL": str(fake)})
+    assert "spawn type = interactive (4)" in log.splitlines()
+    assert "spawn type = nested" not in log
+    assert ("ARGS=" in log) is owned
+    assert ("refused to start:" in log) is not owned
+
+
 @pytest.mark.parametrize("details", ["state = first registration", "program = /foreign/service"])
 def test_launcher_parses_inherited_xpc_when_parent_is_not_launchd(tmp_path, details):
     launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app/Contents")
@@ -498,6 +573,69 @@ def test_launcher_refuses_a_damaged_service_json_instead_of_opening_the_default_
     assert "refused to start" in result.stderr and "no other state folder was opened" in result.stderr
     assert "CORSIA_STATE_DIR" not in result.stdout and "state_dir=" not in result.stdout
     assert not (app_dir / "state").exists()
+
+
+def _crash_first_service_file_import(launcher: Path) -> None:
+    module = launcher.parent.parent / "backend" / "infra" / "service_file.py"
+    marker = module.parent / "first-import-failed"
+    text = module.read_text()
+    text = text.replace(
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n"
+        "from pathlib import Path as _TestPath\n"
+        f"_marker = _TestPath({str(marker)!r})\n"
+        "if not _marker.exists():\n"
+        "    _marker.touch()\n"
+        "    raise RuntimeError('reader crashed')\n",
+        1,
+    )
+    module.write_text(text)
+
+
+def test_launcher_refuses_when_service_file_reader_crashes(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {"state_dir": str(tmp_path / "adopted")})
+    _crash_first_service_file_import(launcher)
+
+    result = subprocess.run(
+        [str(launcher)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(_home(state)),
+             "CORSIA_TEST_LAUNCHCTL": str(launcher.parent / "launchctl")},
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0
+    assert "refused to start" in result.stderr
+    assert "no other state folder was opened" in result.stderr
+    assert "ARGS=" not in result.stdout
+    assert not (_app_dir(state) / "state").exists()
+
+
+def test_launcher_logs_reader_crash_with_explicit_state(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {"state_dir": str(tmp_path / "adopted")})
+    _crash_first_service_file_import(launcher)
+
+    log = _launch(launcher, state)
+
+    assert "service.json could not be read" in log
+    assert f"CORSIA_STATE_DIR={state}" in log
+    assert "ARGS=-X gil=0 -m uvicorn" in log
+
+
+def test_launcher_accepts_empty_service_file_without_unreadable_note(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {})
+    default_state = _app_dir(state) / "state"
+
+    log = _launch(launcher, default_state, home=_home(state), state_override=False)
+
+    assert f"state_dir={default_state} " in log.splitlines()[0]
+    assert "ARGS=-X gil=0 -m uvicorn" in log
+    assert "could not be read" not in log
 
 
 def test_launcher_refuses_to_start_while_the_app_moves_the_data_folder(tmp_path):

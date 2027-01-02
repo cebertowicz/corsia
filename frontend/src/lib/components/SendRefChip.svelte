@@ -17,7 +17,7 @@
 	}
 </script>
 
-<button class="send-chip" onclick={open} aria-label="Open sent-to thread: {targetTitle}">
+<button class="send-chip press-tint" onclick={open} aria-label="Open sent-to thread: {targetTitle}">
 	<span class="send-label">Sent to</span>
 	<span class="send-kind">{kindName(targetKind)}</span>
 	<span class="send-title">{targetTitle}</span>

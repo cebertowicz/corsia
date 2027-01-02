@@ -31,7 +31,7 @@ describe('loadHostGroups harness cards', () => {
 	it('says the CLI cards failed instead of showing an empty page, and clears it on success', async () => {
 		stubFetch(false, 'ready');
 		await loadHostGroups();
-		expect(get(harnessInventoryError)).toMatch(/Could not load the Claude Code and Codex models/);
+		expect(get(harnessInventoryError)).toMatch(/Couldn’t load the Claude Code and Codex models/);
 		expect(get(hostGroups).some((g) => g.key === 'agent-clis')).toBe(false);
 
 		stubFetch(true, 'ready');
@@ -50,7 +50,7 @@ describe('loadHostGroups harness cards', () => {
 
 		await loadHostGroups();
 
-		expect(get(harnessInventoryError)).toMatch(/Could not load the Claude Code and Codex models/);
+		expect(get(harnessInventoryError)).toMatch(/Couldn’t load the Claude Code and Codex models/);
 		expect(get(hostGroups).some((group) => group.key === 'agent-clis')).toBe(false);
 	});
 

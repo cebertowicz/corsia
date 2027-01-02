@@ -3,11 +3,12 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page } from '@playwright/test';
 import {
-	createSession,
+	createThread,
 	loginByUrl,
 	saveEvidenceScreenshot,
 	TEST_TOKEN,
 } from '../support/corsia';
+import { openFilesButton } from '../support/documentBar';
 import { installPaintedFrames, type EachPaintedFrame } from '../support/paintedFrames';
 import { syntheticPng } from '../support/syntheticImages';
 
@@ -29,7 +30,7 @@ const link = (page: Page) => page.locator('.cm-md-link-open', { hasText: 'the se
 
 async function selectTab(page: Page, title: string, touch: boolean): Promise<void> {
 	if (touch) {
-		await page.getByRole('button', { name: /Files \(2\)/ }).click();
+		await openFilesButton(page, 2).click();
 		await page.getByRole('dialog', { name: 'Open side panel items' })
 			.getByRole('button', { name: title, exact: true }).click();
 		return;
@@ -107,7 +108,7 @@ async function armReturnSampler(page: Page): Promise<void> {
 						top: visibleLine ? visibleLine.getBoundingClientRect().top : null,
 						editor: Boolean(scroller),
 						scrollerVisible: Boolean(box && style && style.visibility !== 'hidden' && style.display !== 'none'),
-						commentText: document.querySelector<HTMLElement>('.comment-status')?.textContent?.trim() ?? '',
+						commentText: document.querySelector<HTMLElement>('[data-comments-entry]')?.textContent?.trim() ?? '',
 						tabReadOnly: Boolean(document.querySelector('.tab-ro')),
 					};
 				};
@@ -182,14 +183,14 @@ for (const width of [1440, 393]) {
 				});
 				const page = await context.newPage();
 				await page.emulateMedia({ colorScheme: scheme });
-				const sessionTitle = `tab-scroll-place-${width}-${scheme}-${Date.now()}`;
-				const sessionId = await createSession(request, sessionTitle);
+				const threadTitle = `tab-scroll-place-${width}-${scheme}-${Date.now()}`;
+				const threadId = await createThread(request, threadTitle);
 
 				const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 				const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 				const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
 				expect(workspaceRoot).toEqual(expect.any(String));
-				const dir = path.join(workspaceRoot, sessionTitle);
+				const dir = path.join(workspaceRoot, threadTitle);
 				const indexPath = path.join(dir, 'INDEX.md');
 				fs.mkdirSync(dir, { recursive: true });
 				fs.writeFileSync(indexPath, INDEX);
@@ -197,7 +198,7 @@ for (const width of [1440, 393]) {
 
 				try {
 					const registered = await request.post(`/api/files/register?${query()}`, {
-						data: { path: indexPath, thread_id: sessionId },
+						data: { path: indexPath, thread_id: threadId },
 					});
 					expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 					const artifact = (await registered.json()).artifact;
@@ -214,12 +215,12 @@ for (const width of [1440, 393]) {
 							},
 							splitWidth: null,
 						})),
-						{ threadId: sessionId, artifactId: artifact.id, tabPath: indexPath },
+						{ threadId, artifactId: artifact.id, tabPath: indexPath },
 					);
 
 					await loginByUrl(page);
 					if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-					await page.getByText(sessionTitle).first().click();
+					await page.getByText(threadTitle).first().click();
 					const scroller = page.locator('.cm-scroller');
 					await expect(scroller).toBeVisible();
 					await heightSettled(page, scroller);
@@ -246,7 +247,7 @@ for (const width of [1440, 393]) {
 					expect(Math.abs(secondBefore.scrollTop - before.scrollTop)).toBeGreaterThan(200);
 					expect(secondBefore.line).toContain('Second filler');
 					if (touch) {
-						await page.getByRole('button', { name: /Files \(2\)/ }).click();
+						await openFilesButton(page, 2).click();
 						await armReturnSampler(page);
 						await page.getByRole('dialog', { name: 'Open side panel items' })
 							.getByRole('button', { name: 'INDEX.md', exact: true }).click();
@@ -347,7 +348,7 @@ async function armImageSampler(page: Page, durationMs: number, noticeAtFrame = 0
 					if (++frame < noticeAtFrame) return void requestAnimationFrame(open);
 					const notice = document.createElement('div');
 					notice.className = 'live-block';
-					notice.textContent = 'This write is still settling. The file may already have changed; saving on the server is not confirmed.';
+					notice.textContent = 'Still saving. If it doesn’t finish, open Details to reload the latest version.';
 					document.querySelector('.document-header')?.append(notice);
 				};
 				requestAnimationFrame(open);
@@ -355,7 +356,8 @@ async function armImageSampler(page: Page, durationMs: number, noticeAtFrame = 0
 			target.__imageSamples = new Promise<ImageFrame[]>((resolve) => {
 				const frames: ImageFrame[] = [];
 				const startedAt = performance.now();
-				const name = (el: HTMLElement) => el.querySelector('[role="tab"]')?.textContent?.trim() ?? '';
+				// The tab name element's title attribute holds the full name; its text can draw shortened (MiddleName).
+				const name = (el: HTMLElement) => el.querySelector<HTMLElement>('.tab-title')?.getAttribute('title') ?? '';
 				const measure = (): ImageFrame => {
 					const scroller = document.querySelector<HTMLElement>('.cm-scroller');
 					const box = scroller?.getBoundingClientRect();
@@ -444,13 +446,13 @@ for (const width of [1440, 393]) {
 			test.skip(testInfo.project.name !== 'chromium-desktop', 'Sizes are set by the spec itself');
 			const context = await browser.newContext({ baseURL: testInfo.project.use.baseURL, viewport: { width, height }, hasTouch: touch });
 			const page = await context.newPage();
-			const sessionTitle = `tab-image-place-${width}-${Date.now()}`;
-			const sessionId = await createSession(request, sessionTitle);
+			const threadTitle = `tab-image-place-${width}-${Date.now()}`;
+			const threadId = await createThread(request, threadTitle);
 			const tree = await (await request.get(`/api/files/tree?${query()}`)).json();
 			const roots: Array<{ kind: string; path: string }> = tree.roots ?? [];
 			const workspaceRoot = (roots.find((root) => root.kind === 'workspace') ?? roots[0])?.path;
 			expect(workspaceRoot).toEqual(expect.any(String));
-			const dir = path.join(workspaceRoot, sessionTitle);
+			const dir = path.join(workspaceRoot, threadTitle);
 			fs.mkdirSync(path.join(dir, 'shots'), { recursive: true });
 			fs.writeFileSync(path.join(dir, 'walkthrough.md'), WALKTHROUGH);
 			fs.writeFileSync(path.join(dir, 'OTHER.md'), ['# Other', '', wrapped('Other', 6)].join('\n'));
@@ -460,7 +462,7 @@ for (const width of [1440, 393]) {
 			try {
 				const tabs = [];
 				for (const title of ['walkthrough.md', 'OTHER.md']) {
-					const registered = await request.post(`/api/files/register?${query()}`, { data: { path: path.join(dir, title), thread_id: sessionId } });
+					const registered = await request.post(`/api/files/register?${query()}`, { data: { path: path.join(dir, title), thread_id: threadId } });
 					expect(registered.ok(), `register failed: ${registered.status()}`).toBeTruthy();
 					tabs.push({
 						instanceId: `tab-${title}`, artifactId: (await registered.json()).artifact.id, path: path.join(dir, title), title,
@@ -475,11 +477,11 @@ for (const width of [1440, 393]) {
 						threads: { [threadId]: { tabs, activeTabId: 'tab-walkthrough.md', visible: true, activeSurface: 'artifact' } },
 						splitWidth: null,
 					}));
-				}, { threadId: sessionId, tabs });
+				}, { threadId, tabs });
 
 				await loginByUrl(page);
 				if (touch) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
-				await page.getByText(sessionTitle).first().click();
+				await page.getByText(threadTitle).first().click();
 				const scroller = page.locator('.cm-scroller').first();
 				await expect(page.locator('.cm-content').first()).toContainText('Walkthrough paragraph 1');
 				const docImage = page.locator('.cm-md-image img').first();
@@ -536,12 +538,12 @@ for (const width of [1440, 393]) {
 				report.reopenedTop = reopenedTop;
 				const tabsSheet = () => page.getByRole('dialog', { name: 'Open side panel items' });
 				if (touch) {
-					await page.getByRole('button', { name: /^Files \(2\)/ }).click();
+					await openFilesButton(page, 2).click();
 					await tabsSheet().getByRole('button', { name: 'OTHER.md', exact: true }).click();
 				} else await page.getByRole('tab', { name: 'OTHER.md', exact: true }).click();
 				await expect(page.locator('.cm-content').first()).toContainText('Other paragraph 1');
 				if (touch) {
-					await page.getByRole('button', { name: /^Files \(2\)/ }).click();
+					await openFilesButton(page, 2).click();
 					await armImageSampler(page, 1_000);
 					await tabsSheet().getByRole('button', { name: 'walkthrough.md', exact: true }).click();
 				} else {

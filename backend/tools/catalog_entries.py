@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tools.catalog_automation_entries import AUTOMATION_CATALOG_ENTRIES
+from tools.catalog_delegation_entries import DELEGATION_CATALOG_ENTRIES
 from tools.catalog_consent_entries import CONSENT_CATALOG_ENTRIES
 from tools.catalog_entry import ToolCatalogEntry
 from tools.post_update_text import REPLACE_RULE
@@ -25,7 +26,7 @@ POST_UPDATE_WORTH_SENDING = (
 )
 
 POST_UPDATE_ATTENTION_GUIDANCE = (
-    "Working steps fold while replies and marked messages show. "
+    "Working steps collapse while replies and marked messages show. "
     + POST_UPDATE_WORTH_SENDING
     + " Silence never answers; raise a plan decision for a choice. " + REPLACE_RULE
 )
@@ -73,7 +74,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         activity="Reading checkpoints",
     ),
     "request_checkpoint": _Entry(
-        "history", summary="Fold 32,768+ tokens after a finished phase",
+        "history", summary="Checkpoint 32,768+ tokens after a finished phase",
         activity="Requesting checkpoint",
     ),
     "bulletin_disposition": _Entry(
@@ -150,7 +151,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     **WORKSPACE_GIT_CATALOG_ENTRIES,
     "conversation_set_project": _Entry(
         "projects", status="substrate", authority="project-scope",
-        summary="Attach this conversation to a project, or detach it",
+        summary="Move a chat to a project, or out of one (the CORSIA agent only)",
         activity="Setting project",
     ),
     "project_create": _Entry(
@@ -176,18 +177,19 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         "memory", status="suspect", summary="List knowledge base entries",
         activity="Listing knowledge",
     ),
-    "browser_open": _Entry(
-        "browser", summary="Open a URL in the browser", activity="Opening",
-    ),
+    "browser_open": _Entry("browser", summary="Open a URL in the browser", activity="Opening"),
     "browser_snapshot": _Entry(
         "browser", summary="Read the page's tree and element refs; list or switch tabs",
         activity="Reading page",
     ),
-    "browser_click": _Entry(
-        "browser", summary="Click a page element", activity="Clicking",
-    ),
+    "browser_click": _Entry("browser", summary="Click a page element", activity="Clicking"),
     "browser_fill": _Entry("browser", summary="Fill a text input", activity="Filling"),
-    "browser_run_steps": _Entry("browser", summary="Run setup steps from a System or installed skill", activity="Running setup"),
+    "browser_input": _Entry("browser", summary="Press a key, choose a dropdown option, scroll, hover, go back or forward", activity="Using the page"),
+    "browser_run_steps": _Entry(
+        # In the web pack: the browser pack is at the ten-tool limit a pack may hold, and this tool is only
+        # called where a skill names it, so ordinary browser work does not need to load it.
+        "web", summary="Run setup steps from a System or installed skill", activity="Running setup",
+    ),
     "browser_screenshot": _Entry(
         "browser", summary="Save a page screenshot", activity="Taking screenshot",
     ),
@@ -201,33 +203,13 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     "browser_wait": _Entry(
         "browser", summary="Wait for an element or a delay", activity="Waiting",
     ),
+    "browser_upload": _Entry(
+        # In the web pack: the browser pack is at the ten-tool limit a pack may hold. The tools_load
+        # index still lists it, and a call before loading returns its schema.
+        "web", summary="Attach files to a page's file upload field", activity="Attaching files",
+    ),
     "browser_close": _Entry(
         "browser", summary="Close the browser session", activity="Closing browser",
-    ),
-    "delegate_create_thread": _Entry(
-        "delegation", status="substrate",
-        summary="Create a visible chat or a hidden subagent thread",
-        activity="Creating thread",
-    ),
-    "delegate_send": _Entry(
-        "delegation", status="substrate",
-        summary="Send a message into another thread",
-        activity="Messaging",
-    ),
-    "delegate_status": _Entry(
-        "delegation", status="substrate",
-        summary="Read a delegated thread's status and recent messages",
-        activity="Checking agent",
-    ),
-    "delegate_set_model": _Entry(
-        "delegation", status="substrate", authority="model-switch",
-        summary="Change a running thread's model or harness in place",
-        activity="Switching model",
-    ),
-    "delegate_task": _Entry(
-        "delegation", status="substrate",
-        summary="Delegate a self-contained task to a new subagent",
-        activity="Delegating",
     ),
     "model_catalog": _Entry(
         "delegation", status="substrate",
@@ -271,7 +253,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "email_send": _Entry(
         "email", status="active", authority="conductor-api", serious_effect=True, account_bound=True,
-        summary="Send a saved email draft after the person says to send it",
+        summary="Send a saved email draft when the person wants it sent",
         activity="Sending email",
     ),
     "calendar_list": _Entry(
@@ -286,7 +268,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "calendar_send_invite": _Entry(
         "email", status="active", authority="conductor-api", serious_effect=True, account_bound=True,
-        summary="Send a saved invite draft after the person says to send it; attendees get emails",
+        summary="Send a saved invite draft when the person wants it sent; attendees get emails",
         activity="Sending invite",
     ),
     "google_workspace": _Entry(
@@ -368,6 +350,11 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         summary="Change an artifact's description, visibility or pin",
         activity="Updating artifact",
     ),
+    "draft_withdraw": _Entry(
+        "artifacts", status="active",
+        summary="Take back an unsent draft you saved, so the person no longer sees it as an ask",
+        activity="Withdrawing draft",
+    ),
     "artifact_reconcile": _Entry(
         "artifacts", status="substrate",
         summary="Preview or apply artifact pane repairs",
@@ -385,7 +372,7 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
     ),
     "artifact_rehome": _Entry(
         "artifacts", status="substrate", authority="artifact-ownership",
-        summary="Transfer an artifact's ownership to another thread",
+        summary="Transfer an artifact's ownership to the person or another thread",
         activity="Transferring artifact",
     ),
     "artifact_release": _Entry(
@@ -393,8 +380,14 @@ TOOL_CATALOG: dict[str, ToolCatalogEntry] = {
         summary="Release an artifact's ownership",
         activity="Releasing artifact",
     ),
+    "keep_file": _Entry(
+        "artifacts", authority="keep-write",
+        summary="Keep a file or folder from cleanup",
+        activity="Keeping file",
+    ),
     **HOST_ACCESS_CATALOG_ENTRIES,
     **MICROSOFT_CATALOG_ENTRIES, **MAILHOST_CATALOG_ENTRIES, **MESSAGES_CATALOG_ENTRIES,
     **LIBRARY_CATALOG_ENTRIES,
     **CONSENT_CATALOG_ENTRIES,
+    **DELEGATION_CATALOG_ENTRIES,
 }

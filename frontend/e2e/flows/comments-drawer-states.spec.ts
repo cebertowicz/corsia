@@ -3,9 +3,9 @@ import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { TEST_TOKEN } from '../support/corsia';
-import { openComments, openResolved, resolvedEntry } from '../support/commentDrawer';
+import { closeResolved, openComments, openResolved, resolvedEntry } from '../support/commentDrawer';
 import { isolatedDb } from '../support/imageRegionComments';
-import { comment, deleteSeededThreads, journey, open, seed, settled, shot, type Case, type Doc } from '../support/reviewFixtures';
+import { anchorPassage, comment, deleteSeededThreads, journey, open, seed, settled, shot, type Case, type Doc } from '../support/reviewFixtures';
 
 /**
  * The comments drawer in each state a person can reach, on the real composed canvas: the inline drawer
@@ -18,7 +18,7 @@ test.afterEach(({ request }) => deleteSeededThreads(request));
 const drawerOf = (page: Page) => page.locator('[data-doc-comments-drawer]');
 /** The list is showing its threads. Read from a thread, not the list: the margin column's own box is 0 px tall, its cards placed beside their lines. */
 const listShown = (drawer: Locator) => expect(drawer.locator('[data-comment-id]').first()).toBeVisible();
-const pill = (page: Page) => page.locator('.comment-status');
+const pill = (page: Page) => page.locator('[data-comments-entry]');
 /** A margin card at rest is a short preview that counts its replies; picking it (by its header: its jump button lies under it) shows them. A list row or a sheet shows them already. */
 async function showReplies(drawer: Locator) {
 	const card = drawer.getByRole('region', { name: /^Comment by / }).first();
@@ -47,17 +47,29 @@ async function resolve(request: APIRequestContext, commentId: string) {
 	const patched = await request.patch(`/api/comments/${commentId}`, { params: { token: TEST_TOKEN }, data: { resolved: true } });
 	expect(patched.ok(), await patched.text()).toBeTruthy();
 }
-/** A document the files API reports as not writable: a workspace bootstrap file under the workspace's context folder. */
+/** A document the files API reports as not writable: a generated System projection file under the workspace's .corsia folder. */
+let readOnlyFileCursor = 0;
 async function seedReadOnly(request: APIRequestContext, baseTitle: string): Promise<Doc> {
 	const doc = await seed(request, baseTitle);
 	const roots = await request.get('/api/files/tree', { params: { token: TEST_TOKEN } });
 	const workspace = (await roots.json()).roots.find((root: { kind: string }) => root.kind === 'workspace').path as string;
-	const name = `${doc.name.replace(/\s+/g, '-')}`, docPath = path.join(workspace, 'context', name);
-	fs.mkdirSync(path.dirname(docPath), { recursive: true });
-	fs.writeFileSync(docPath, doc.text);
+	// The projection's own files: the files API reports every generated System resource under the
+	// workspace's .corsia folder as not writable, which is the state this fixture needs.
+	const contextDir = path.join(workspace, '.corsia', 'context');
+	const projected = fs.readdirSync(contextDir).filter((entry) => entry.endsWith('.md')).sort();
+	expect(projected.length, 'the workspace holds a projected System context file').toBeGreaterThan(0);
+	// Each case takes the next projected file: registering the same path twice reuses one artifact,
+	// and an earlier case's comments would then show in this case's drawer.
+	expect(readOnlyFileCursor, 'every read-only case has its own projected file').toBeLessThan(projected.length);
+	const name = projected[readOnlyFileCursor++], docPath = path.join(contextDir, name);
+	const text = fs.readFileSync(docPath, 'utf8');
 	const registered = await request.post('/api/files/register', { params: { token: TEST_TOKEN }, data: { path: docPath, thread_id: doc.threadId } });
 	expect(registered.ok(), await registered.text()).toBeTruthy();
-	return { ...doc, name, docPath, artifactId: (await registered.json()).artifact.id as string };
+	// The fixture's own premise, checked where it is built: the files API must answer that this path is not writable.
+	const revision = await request.get(`/api/files/revision?token=${TEST_TOKEN}&path=${encodeURIComponent(docPath)}`);
+	expect(revision.ok(), await revision.text()).toBeTruthy();
+	expect((await revision.json()).writable, `${docPath} is a System projection file`).toBe(false);
+	return { ...doc, name, docPath, text, artifactId: (await registered.json()).artifact.id as string };
 }
 journey('filters, replies and a jump near the end of the document', FINE_AND_PHONE, async ({ page, request, info, mode, theme }) => {
 	const doc = await seed(request, `Drawer states ${mode} ${theme}`);
@@ -72,7 +84,13 @@ journey('filters, replies and a jump near the end of the document', FINE_AND_PHO
 	const drawer = drawerOf(page);
 	await listShown(drawer);
 	await settled(page);
-	if (mode === 'phone') await expect(drawer.locator('.drawer-heading h2')).toHaveText('Comments 2');
+	if (mode === 'phone') {
+		// The sheet's heading carries the count on its Open button, beside the title, with no switch row under it.
+		await expect(drawer.locator('.drawer-heading h2')).toHaveText('Comments');
+		await expect(drawer.locator('.drawer-heading').getByRole('button', { name: 'Open · 2' })).toHaveAttribute('aria-pressed', 'true');
+		await expect(drawer.locator('.drawer-switch')).toHaveCount(1);
+		await expect(drawer.locator('.drawer-heading .drawer-switch')).toHaveCount(1);
+	}
 	await expect(drawer.locator('.ct-reply-count')).toContainText('2 replies');
 	await showReplies(drawer);
 	await expect(drawer.getByText('Agreed, ring two waits for the canary.')).toBeVisible();
@@ -86,31 +104,28 @@ journey('filters, replies and a jump near the end of the document', FINE_AND_PHO
 	}
 	await shot(page, 'rs-13b-thread-replies-rendered', info);
 
-	// The resolved thread sits behind the header's Resolved entry. Beside the text the open list stays as it was. On a phone
-	// the comments sheet is modal and covers that header, so a person's tap there lands on the backdrop and closes the sheet,
-	// and their next tap opens the resolved thread.
+	// The sheet remains modal over Details; the status switch is inside the comments drawer.
 	await expect(resolvedEntry(drawer)).toContainText('Resolved · 1');
-	// The entry is in the document header, outside the drawer: found from the page, it stays reachable once the phone sheet closes.
-	const resolved = page.locator('[data-resolved-entry]');
-	await expect(resolved).toHaveCount(1);
+	await expect(resolvedEntry(drawer)).toHaveCount(1);
 	await expect(drawer.locator('[data-drawer-filter]'), 'a text document has no filter').toHaveCount(0);
 	const resolvedRegion = page.getByRole('region', { name: /^Resolved comment by / });
-	// A person's tap at the header's Resolved entry, wherever a modal sheet may cover it.
-	const box = (await resolved.boundingBox())!;
-	const tap = () => info.project.use.hasTouch ? page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2) : page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 	if (mode === 'phone') {
+		const details = page.locator('[data-document-details]');
+		const box = (await details.boundingBox())!;
+		const tap = () => info.project.use.hasTouch ? page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2) : page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 		await tap();
 		await expect(drawer).toBeHidden();
 		await tap();
-		await expect(resolved).toHaveAttribute('aria-expanded', 'true');
-	} else await openResolved(drawer);
-	await expect(resolvedRegion).toHaveCount(1);
-	await shot(page, 'rs-14-resolved-entry-open', info);
-	if (mode === 'phone') {
-		await page.getByRole('dialog', { name: 'Resolved comments' }).getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(details).toHaveAttribute('aria-expanded', 'true');
+		await details.click();
 		await openComments(page);
 		await listShown(drawer);
-	} else await resolved.click();
+	}
+	await openResolved(drawer);
+	await expect(resolvedEntry(drawer)).toHaveAttribute('aria-pressed', 'true');
+	await expect(resolvedRegion).toHaveCount(1);
+	await shot(page, 'rs-14-resolved-entry-open', info);
+	await closeResolved(drawer);
 	await expect(page.getByRole('region', { name: /^Resolved comment by / })).toHaveCount(0);
 	await expect(drawer.locator('[data-comment-jump]')).toHaveCount(2);
 
@@ -177,7 +192,7 @@ journey('the empty and the resolved-empty drawer', FINE_AND_PHONE, async ({ page
 	await shot(page, 'rs-19-empty', info);
 });
 
-journey('with nothing resolved the drawer offers no Resolved entry and no filter', [['1440 light pane closed', 'closed', 'light'], ['393 light', 'phone', 'light']], async ({ page, request, info, mode, theme }) => {
+journey('with nothing resolved the drawer shows an empty Resolved view and no filter', [['1440 light pane closed', 'closed', 'light'], ['393 light', 'phone', 'light']], async ({ page, request, info, mode, theme }) => {
 	const doc = await seed(request, `Drawer resolved empty ${mode} ${theme}`);
 	await comment(request, doc, 'Ring two should wait.', 2);
 	await comment(request, doc, 'Add a rollback line.', 5);
@@ -185,15 +200,19 @@ journey('with nothing resolved the drawer offers no Resolved entry and no filter
 	await openComments(page);
 	const drawer = drawerOf(page);
 	await expect(drawer.locator('[data-comment-jump]')).toHaveCount(2);
-	await expect(resolvedEntry(drawer)).toHaveCount(0);
+	await expect(resolvedEntry(drawer)).toBeVisible();
+	await expect(resolvedEntry(drawer)).toContainText('Resolved · 0');
 	await expect(drawer.locator('[data-drawer-filter]')).toHaveCount(0);
+	await openResolved(drawer);
+	await expect(drawer.getByText('No resolved comments.')).toBeVisible();
 	await settled(page);
 	await shot(page, 'rs-20-nothing-resolved', info);
 });
 
 journey('a read-only document lists comments without writing controls', [['1440 light pane closed', 'closed', 'light'], ['393 light', 'phone', 'light']], async ({ page, request, info, mode, theme }) => {
 	const doc = await seedReadOnly(request, `Drawer read only ${mode} ${theme}`);
-	const first = await comment(request, doc, 'Ring two should wait.', 2);
+	// The comment anchors into a passage that is really in the projection file.
+	const first = await comment(request, doc, 'Ring two should wait.', anchorPassage(doc.text));
 	await reply(request, doc, first, 'Agreed, ring two waits for the canary.');
 	await open(page, doc, mode, theme);
 	await openComments(page);
@@ -227,9 +246,9 @@ journey('a failed refresh offers Retry, and Retry reads as Loading', [['1440 lig
 	try {
 		reads = 'fail';
 		await reply(request, doc, first, 'Agreed, ring two waits for the canary.');
-		await expect(drawer.getByText(/Couldn't load comments/)).toBeVisible({ timeout: 15_000 });
+		await expect(drawer.getByText(/Couldn’t load comments/)).toBeVisible({ timeout: 15_000 });
 		await settled(page);
-		await expect(drawer.getByText("Couldn't load comments. Check the connection and retry.")).toBeVisible();
+		await expect(drawer.getByText("Couldn’t load comments. Check the connection and retry.")).toBeVisible();
 		await expect(drawer).not.toContainText('Failed to fetch');
 		await shot(page, 'rs-22a-load-failed-retry', info);
 		reads = 'hold';

@@ -19,6 +19,7 @@ import infra.presence_records as presence_records
 import ws as ws_endpoint
 from api import thread_seen
 from infra import presence, thread_updates
+from infra import presence_time
 from infra.auth import require_user
 from tests.presence_helpers import USER, at, claim, new_thread, pdb, release, row
 from ws import presence_control
@@ -100,14 +101,14 @@ def test_dot_and_divider_use_the_same_committed_seen_boundary(pdb):
     _update(pdb, thread, at(20), "after-exit")
 
     committed = row(pdb, thread)
-    assert presence.seen_boundary(committed) == presence.iso(at(10))
+    assert presence_time.seen_boundary(committed) == presence.iso(at(10))
     assert _dot(pdb, thread) is True
     assert thread_updates.visit_divider(pdb, USER, thread) == {
         "since": presence.iso(at(10)), "first_seq": None,
     }
 
     assert _mark(pdb, thread, unread=False, when=at(30))
-    assert presence.seen_boundary(row(pdb, thread)) == presence.iso(at(30))
+    assert presence_time.seen_boundary(row(pdb, thread)) == presence.iso(at(30))
     assert _dot(pdb, thread) is False
     assert thread_updates.visit_divider(pdb, USER, thread) == {
         "since": presence.iso(at(30)), "first_seq": None,

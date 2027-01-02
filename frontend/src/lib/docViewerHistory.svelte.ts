@@ -1,7 +1,10 @@
 import { tick, untrack } from 'svelte';
+import { fromStore } from 'svelte/store';
 import { restoreVersion, type DocVersion } from '$lib/docHistory';
 import type { DocViewerTarget } from '$lib/docViewerTarget';
 import { existingDraft, flushDraft } from '$lib/stores/docSaveQueue';
+import { docSaveDrafts } from '$lib/stores/docSaveDrafts';
+import { lookForVersions, recordedVersions } from '$lib/stores/recordedVersions';
 import { contentWidth, widenForHistory } from '$lib/imageViewerPane';
 import { emitProductEvent } from '$lib/product_events';
 import { RequestRefused } from '$lib/api/docs';
@@ -21,8 +24,12 @@ export function createViewerHistory(source: {
 	liveText?: () => string | null;
 }) {
 	let open = $state(false);
-	// The server says on open whether this file's versions are recorded; History is fetched only once opened.
-	let available = $state(false);
+	// The open's answers: the latest version holds this file, and the path CORSIA keeps its versions under, if it does.
+	let inLatest = $state(false);
+	let historyPath = $state<string | null>(null);
+	const known = fromStore(recordedVersions);
+	// A tab opened through a link holds the link's path, which its own saves name; the live document names the file's.
+	const available = $derived(inLatest || (historyPath !== null && [historyPath, source.target()?.path ?? ''].some((path) => known.current.has(path))));
 	// A restore is pending, so the document's save line reads "Saving…"; the History surface sets it and reads it here.
 	let restoring = $state(false);
 	// The column was up when History opened (opening it closes the comments), so closing History puts it back.
@@ -30,7 +37,7 @@ export function createViewerHistory(source: {
 
 	$effect(() => {
 		if (!source.key()) return;
-		return () => { open = false; available = false; restoring = false; columnWas = false; };
+		return () => { open = false; inLatest = false; historyPath = null; restoring = false; columnWas = false; };
 	});
 
 	$effect(() => {
@@ -40,6 +47,12 @@ export function createViewerHistory(source: {
 		if (!canvas) return;
 		const { width, inset } = untrack(() => contentWidth(canvas));
 		return widenForHistory(width, inset);
+	});
+
+	const drafts = fromStore(docSaveDrafts);
+	$effect(() => {
+		// A held close needs its reason seen (`docSaveGone`), and an open version stands where the text and that reason are.
+		if (open && drafts.current[source.target()?.instanceId ?? '']?.failure?.bringIntoView) untrack(close);
 	});
 
 	function close(): void {
@@ -74,7 +87,13 @@ export function createViewerHistory(source: {
 		get open() { return open; },
 		get available() { return available; },
 		get restoring() { return restoring; },
-		setAvailable: (value: boolean) => { available = value; },
+		/** The open's answers. It reads the latest version only, so a recorded file missing there is asked about. */
+		setAvailable: (latest: boolean, recordedAt: string | null) => {
+			inLatest = latest;
+			historyPath = recordedAt;
+			const document = source.target();
+			if (recordedAt !== null && !available && document) void lookForVersions(document);
+		},
 		setRestoring: (busy: boolean) => { restoring = busy; },
 		close, toggle, restore,
 	};

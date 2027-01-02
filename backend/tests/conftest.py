@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import faulthandler
 import functools
 import gc
 import os
@@ -14,11 +15,17 @@ import sys
 import textwrap
 import threading
 
+import psutil
 import pytest
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(__file__))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
+
+from tests import keep_chrome_hidden  # noqa: E402 - needs the path above
+from tests.chrome_start_report import pytest_terminal_summary  # noqa: E402, F401 - pytest finds the hook by its name here
+
+keep_chrome_hidden.install()
 
 
 _TEST_MODEL_WINDOWS = [
@@ -195,6 +202,36 @@ def _seed_test_model_catalog(conn: sqlite3.Connection) -> None:
 
 
 @pytest.fixture
+def denied_bootstrap(tmp_path):
+    """A saved workspace config in a folder this process may not open.
+
+    Really denied, not a fake path that raises: ``Path.exists()`` stopped
+    raising for a denied file in Python 3.14, and a fake hid that.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root opens any folder")
+    folder = tmp_path / "denied-home"
+    folder.mkdir()
+    config = folder / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    folder.chmod(0)
+    yield config
+    folder.chmod(0o700)
+
+
+@pytest.fixture
+def move_clock(monkeypatch):
+    """Move the clock since psutil was loaded: the boot time, a wall-clock value, moves with it."""
+    boot_time = psutil.boot_time()
+
+    def move(seconds: float) -> None:
+        monkeypatch.setattr(psutil._psplatform, "boot_time", lambda: boot_time + seconds)
+
+    move(0)
+    return move
+
+
+@pytest.fixture
 def measurement_clock(monkeypatch):
     """Pin the Measurement page's today to Tuesday 2026-09-29, so seeded September data sits in
     known periods: the last completed week is 2026-09-21 and the last completed day 2026-09-28."""
@@ -216,10 +253,38 @@ def newer_build_available(monkeypatch):
     return status
 
 
+@pytest.fixture
+def use_database(monkeypatch):
+    """``use_database(path)`` points the real opener at a database file the test has made.
+
+    Never replace ``infra.database.get_db`` instead: a module first imported during the test
+    would keep the replacement after the patch is undone (#4385). The pool is reset before and
+    after because ``get_db`` reopens only when the path changes, and pytest can give the next
+    case of a parametrized test the same path once it has deleted this one's folder.
+    """
+    from infra import config, database
+
+    def use(path) -> None:
+        # See the note in the isolated_db fixture: WAL here, so no pooled connection converts the file.
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+
+        def reconfigure() -> None:
+            monkeypatch.setattr(config, "DB_PATH", path)
+            monkeypatch.setattr(database, "DB_PATH", path)
+
+        _reset_db_pool(database, reconfigure=reconfigure)
+
+    yield use
+
+    _reset_db_pool(database)
+
+
 @pytest.fixture()
 def isolated_db(tmp_path, monkeypatch):
     import infra.database as db_mod
     from auth_fixtures import seed_test_accounts
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "test.db"
 
@@ -231,7 +296,7 @@ def isolated_db(tmp_path, monkeypatch):
         # test would otherwise flush into the next test's fresh database.
         monkeypatch.setattr("plans.tool_dispatches._UNATTRIBUTED_COUNTS", {})
 
-        from infra.schema import SCHEMA_SQL
+        new_database(db_path)
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
         # Match what startup does: WAL is a persistent, database-level property, so
@@ -240,7 +305,9 @@ def isolated_db(tmp_path, monkeypatch):
         # waits out, so a worker opening its first connection during another
         # thread's write would fail instantly with "database is locked".
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA_SQL)
+        # Startup's step after the schema (``init_db``): the per-node usage groups' triggers.
+        from core.node_usage_groups import ensure as ensure_node_usage_groups
+        ensure_node_usage_groups(conn)
         from events.observe_rules import sync_shipped_rules
         sync_shipped_rules(conn)
         _seed_model_profiles(conn)
@@ -254,6 +321,29 @@ def isolated_db(tmp_path, monkeypatch):
     yield db_path
 
     _reset_db_pool(db_mod)
+
+
+@pytest.fixture
+def unfinished_statement_refusal(tmp_path):
+    """The refusal SQLite really raises when a commit meets one of the writer's own statements
+    still running (#3725): SQLITE_BUSY, and no other writer holding anything, so waiting it out
+    clears nothing. Returns the error; each call makes its own database."""
+
+    def refusal() -> sqlite3.OperationalError:
+        db = sqlite3.connect(tmp_path / "unfinished-statement.db")
+        try:
+            db.execute("CREATE TABLE unfinished_rows (id INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO unfinished_rows VALUES (?)", [(1,), (2,)])
+            db.commit()
+            cursor = db.execute("UPDATE unfinished_rows SET id=id RETURNING id")
+            assert cursor.fetchone() is not None  # a row is left, so the statement is still running
+            with pytest.raises(sqlite3.OperationalError, match="SQL statements in progress") as refused:
+                db.commit()
+        finally:
+            db.close()
+        return refused.value
+
+    return refusal
 
 
 @pytest.fixture
@@ -326,15 +416,17 @@ class _NoClose:
 def main_db(tmp_path, monkeypatch, _cc_runtime_cleanup):
     from auth_fixtures import seed_test_accounts
     from vendor_account_fixtures import seed_signed_in_defaults
-    from infra.schema import SCHEMA_SQL
+    from tests.schema_template import new_database
 
     db_path = tmp_path / "m.db"
+    new_database(db_path)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     # See the note in the isolated_db fixture: WAL here, so a pooled connection
     # opened during another thread's write never converts the file.
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(SCHEMA_SQL)
+    from core.node_usage_groups import ensure as ensure_node_usage_groups
+    ensure_node_usage_groups(conn)
     _seed_model_profiles(conn)
     _seed_test_model_catalog(conn)
     seed_test_accounts(conn)
@@ -428,18 +520,36 @@ def _no_held_usage_between_tests():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_noted_password_pages_between_tests():
+    """The notes are process-wide and many browser tests reuse a thread and visit name; each test starts with none."""
+    shown = sys.modules.get("host_access.browser_shown_password")
+    if shown is not None:
+        shown._visits.clear()
+    yield
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _imported_bindings_bound_before_any_patch():
     """Load modules that bind patched dependencies by name before test fixtures run.
 
     Tests replace these source-module attributes. A lazy first import inside a
     replacement would retain that fake for the rest of the worker after the patch
-    restores, so every such consumer is bound here once against the normal getter.
+    restores, so every such consumer is bound here once against the real function.
     """
+    import api.thread_runtime  # noqa: F401
+    import core.context_preview  # noqa: F401
+    import doceditor.feedback_delivery  # noqa: F401
     import infra.checkpoint_install_preflight  # noqa: F401
     import infra.checkpoint_queries  # noqa: F401
+    import infra.execution_class  # noqa: F401
+    import infra.runtime_truth  # noqa: F401
+    import infra.send_service  # noqa: F401
+    import llm.providers.omlx_cache  # noqa: F401
     import llm.providers.omlx_lifecycle  # noqa: F401
     import llm.providers.omlx_settings  # noqa: F401
+    import subagents.cc_destination  # noqa: F401
+    import subagents.cc_spawn  # noqa: F401
     yield
 
 
@@ -588,7 +698,11 @@ _TEARDOWN_LIMIT_SECONDS = 180.0
 
 
 def _report_stuck_teardown(item) -> None:
-    """Name the stuck test and its pending tasks, then interrupt the run."""
+    """Name the stuck test, its pending tasks and every thread's stack, then interrupt the run.
+
+    A teardown stuck in a blocking call or a thread join has no pending task to
+    show, so the thread stacks are what name the stuck call (#4223).
+    """
     capture = item.config.pluginmanager.getplugin("capturemanager")
     try:
         # Teardown output is captured; the report must reach the real stderr.
@@ -599,7 +713,9 @@ def _report_stuck_teardown(item) -> None:
                          if isinstance(obj, asyncio.Task) and not obj.done()]:
                 print(f"--- {task!r}", file=sys.stderr)
                 task.print_stack(file=sys.stderr)
+            print("thread stacks:", file=sys.stderr)
             sys.stderr.flush()
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
     finally:
         signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 

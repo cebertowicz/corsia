@@ -14,7 +14,9 @@ def _validate_parent(
     connection: sqlite3.Connection,
     plan_id: str,
     parent_id: str | None,
+    kind: str,
 ) -> None:
+    """Refuse a parent that may not hold a new child of ``kind``."""
     if parent_id is None:
         return
     parent = service._node_row(connection, parent_id)
@@ -33,7 +35,25 @@ def _validate_parent(
             "use add_follow_up on it"
         )
     if parent["kind"] == "task":
-        raise service.PlanInputError("task nodes are leaves and cannot contain children")
+        if parent["workflow_step"] is None:
+            raise service.PlanInputError("task nodes are leaves and cannot contain children unless they are workflow steps")
+        from plans.workflow_fields import creation_payload
+
+        by = creation_payload(connection, parent_id).get("workflow_by")
+        if by == "person":
+            raise service.PlanInputError(
+                "The person does that step, so the agent's work goes in its own step or task."
+            )
+        if by == "reviewer":
+            raise service.PlanInputError(
+                "A reviewer does that step independently, so it cannot contain author subtasks."
+            )
+        if kind != "task":
+            # A step's children settle so the step can do its own check; a phase or
+            # track never settles, so it would hold the step open for good.
+            raise service.PlanInputError(
+                f"A workflow step holds tasks only, not a {kind}: add its smaller pieces as tasks."
+            )
 
 
 def _next_order(
@@ -102,7 +122,7 @@ def _validate_node_input(
         raise service.PlanInputError(
             "watchdog budget seconds must be a positive integer"
         )
-    _validate_parent(connection, plan_id, parent_id)
+    _validate_parent(connection, plan_id, parent_id, kind)
     if (
         follow_up_of is not None
         and service._node_row(connection, follow_up_of)["plan_id"] != plan_id
@@ -132,24 +152,29 @@ def _open_order_slot(
     if order_key is not None and order_key < 0:
         raise service.PlanInputError("order key must be non-negative")
     open_siblings = aggregates.open_siblings_sql(connection)
-    key = None
-    if order_key is not None:
-        displaced = connection.execute(
-            "SELECT order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
-            f"AND {open_siblings} ORDER BY order_key,id LIMIT 1 OFFSET ?",
-            (plan_id, parent_id, order_key),
-        ).fetchone()
-        key = None if displaced is None else int(displaced["order_key"])
-    if key is None:
-        key = _next_order(connection, plan_id, parent_id)
+    displaced = None if order_key is None else connection.execute(
+        "SELECT id, order_key FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {open_siblings} ORDER BY order_key,id LIMIT 1 OFFSET ?",
+        (plan_id, parent_id, order_key),
+    ).fetchone()
+    if displaced is None:
+        return _next_order(connection, plan_id, parent_id)
+    key = int(displaced["order_key"])
+    # Open siblings can share a key, and their ids then order them. One that shares the
+    # displaced key and sorts above it stays above, so the new node takes the next key.
+    tied = connection.execute(
+        "SELECT EXISTS(SELECT 1 FROM plan_nodes WHERE plan_id=? AND parent_id IS ? "
+        f"AND {open_siblings} AND order_key=? AND id<?)",
+        (plan_id, parent_id, key, displaced["id"]),
+    ).fetchone()[0]
     writer_context.execute(
         # An insert shifts its siblings' order, which is not their change:
         # their revisions stay put (see service.touch_node).
-        connection, "UPDATE plan_nodes SET order_key=order_key+1 WHERE plan_id=? AND parent_id IS ? "
-        f"AND order_key>=? AND {open_siblings}",
-        (plan_id, parent_id, key),
+        connection, "UPDATE plan_nodes SET order_key=order_key+1+? WHERE plan_id=? AND parent_id IS ? "
+        f"AND (order_key,id)>=(?,?) AND {open_siblings}",
+        (tied, plan_id, parent_id, key, displaced["id"]),
     )
-    return key
+    return key + tied
 
 
 def _insert_node_row(
@@ -163,56 +188,23 @@ def _insert_node_row(
     intent,
     intent_node_id,
 ) -> None:
-    """Insert against the current node shape or its pre-v51 migration predecessor.
+    """Insert one node row in the current node shape.
 
     The one creation write of a node, so it also runs the aggregate hook: the new
     row joins its parent's counts and every ancestor's, in the same transaction.
     """
-    workflow_columns = {"workflow_ref", "workflow_version", "workflow_step", "difficulty"}
-    present_columns = {row[1] for row in connection.execute("PRAGMA table_info(plan_nodes)")}
-    if not {"intent", "intent_node_id"} <= present_columns and (intent, intent_node_id) != (None, None):
-        raise service.PlanInputError("task intent requires schema version 138")
-    if workflow_columns <= present_columns:
-        if {"intent", "intent_node_id"} <= present_columns:
-            writer_context.execute(
-                connection, "INSERT INTO plan_nodes "
-                "(id,plan_id,parent_id,order_key,kind,title,description,intent,intent_node_id,workflow_ref,"
-                "workflow_version,workflow_step,difficulty,size,acceptance_criteria,"
-                "checkpoint_exception,assignee,spawn_kind,watchdog_budget_seconds,"
-                "follow_up_of,requirements_revision,commitment_id,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    *base_values[:7], intent, intent_node_id, workflow_ref, workflow_version, workflow_step,
-                    difficulty, size, *base_values[7:],
-                ),
-            )
-        else:
-            writer_context.execute(
-                connection, "INSERT INTO plan_nodes "
-                "(id,plan_id,parent_id,order_key,kind,title,description,workflow_ref,"
-                "workflow_version,workflow_step,difficulty,size,acceptance_criteria,"
-                "checkpoint_exception,assignee,spawn_kind,watchdog_budget_seconds,"
-                "follow_up_of,requirements_revision,commitment_id,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    *base_values[:7], workflow_ref, workflow_version, workflow_step, difficulty, size,
-                    *base_values[7:],
-                ),
-            )
-    else:
-        if any(value is not None for value in (workflow_ref, workflow_version, workflow_step, difficulty)):
-            raise service.PlanInputError("workflow fields require schema version 51")
-        if size is not None:
-            raise service.PlanInputError("size requires schema version 91")
-        # Mid-ladder migrations use the current plan service before v51 runs.
-        writer_context.execute(
-            connection, "INSERT INTO plan_nodes "
-            "(id,plan_id,parent_id,order_key,kind,title,description,"
-            "acceptance_criteria,checkpoint_exception,assignee,spawn_kind,"
-            "watchdog_budget_seconds,follow_up_of,requirements_revision,"
-            "commitment_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            base_values,
-        )
+    writer_context.execute(
+        connection, "INSERT INTO plan_nodes "
+        "(id,plan_id,parent_id,order_key,kind,title,description,intent,intent_node_id,workflow_ref,"
+        "workflow_version,workflow_step,difficulty,size,acceptance_criteria,"
+        "checkpoint_exception,assignee,spawn_kind,watchdog_budget_seconds,"
+        "follow_up_of,requirements_revision,commitment_id,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            *base_values[:7], intent, intent_node_id, workflow_ref, workflow_version, workflow_step,
+            difficulty, size, *base_values[7:],
+        ),
+    )
     aggregates.apply(connection, base_values[0], at=base_values[-1])
 
 
@@ -258,12 +250,34 @@ def _creation_values(
     )
 
 
-def _mark_born_later(connection: sqlite3.Connection, plan_id: str, node_id: str) -> None:
-    """Mark the new task Later and arm its plan's first review."""
-    from plans import later_review
+def _mark_born_later(
+    connection: sqlite3.Connection, plan_id: str, node_id: str, *,
+    kind: str, parent_id: str | None, requested: bool | None,
+) -> None:
+    """Mark a new task Later when it is born there, and arm its plan's first review.
 
+    A node joining an item with open tasks takes the item's side; otherwise the
+    side the caller named (``later_fields.birth_flag``).
+    """
+    from plans import later_fields, later_review
+
+    if not later_fields.birth_flag(connection, node_id, kind, parent_id, requested):
+        return
     service.touch_node(connection, node_id, later=1)
     later_review.arm(connection, plan_id)
+
+
+def _conductor_kind(connection, plan_id: str, actor_id: str | None, provenance: str) -> dict[str, str | None]:
+    """A conductor add's coordinator kind for its creation event, else nothing.
+
+    The boundary authorized this add with the same rule, so the kind is set.
+    """
+    from plans.conductor_add import ADD_PROVENANCE, coordinator_kind
+
+    if provenance != ADD_PROVENANCE:
+        return {}
+    owner = connection.execute("SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone()
+    return {"conductor_kind": coordinator_kind(connection, owner, actor_id)}
 
 
 def create_node(
@@ -292,18 +306,23 @@ def create_node(
     intent: str | None = None,
     intent_node_id: str | None = None,
     commitment_id: str | None = None,
-    later: bool = False,
+    later: bool | None = None,
     person_step: bool = True,
     announce: bool = True,
     required_step: bool = False,
     workflow_by: str = "agent",
     workflow_gate: str | None = None,
     workflow_gate_mode: str | None = None,
+    workflow_settle: str | None = None,
+    stated: dict[str, str] | None = None,
 ) -> PlanNode:
     """Validate and insert a node without opening another transaction.
 
     ``required_step`` marks a workflow run's required step in its creation
     event, the one record ``plans.workflow_fields.refuse_required_skip`` reads.
+    ``workflow_settle`` is a review step's settle script name (``plans.review_settle_script``).
+    ``later`` is the side of the cut the caller named, or None (``_mark_born_later``).
+    ``stated`` is what the agent said at add (``boundary_fields.STATED_FIELDS``), kept on this event only.
     """
     (
         base_values, workflow_ref, workflow_version, workflow_step, difficulty, size,
@@ -319,17 +338,11 @@ def create_node(
     )
     _insert_node_row(connection, base_values, workflow_ref, workflow_version, workflow_step, difficulty, size,
                      intent, intent_node_id)
-    if later:
-        _mark_born_later(connection, plan_id, node_id)
-    from plans.conductor_add import ADD_PROVENANCE, coordinator_kind
-
+    _mark_born_later(connection, plan_id, node_id, kind=kind, parent_id=parent_id, requested=later)
     service._event(
         connection, node_id, "node_created", actor_id=actor_id, provenance=provenance,
         payload={
-            # The boundary authorized this add with the same rule, so the kind is set.
-            **({"conductor_kind": coordinator_kind(connection, connection.execute(
-                "SELECT owner_kind, owner_id FROM plans WHERE id=?", (plan_id,)).fetchone(), actor_id)}
-               if provenance == ADD_PROVENANCE else {}),
+            **_conductor_kind(connection, plan_id, actor_id, provenance),
             "checkpoint_exception": checkpoint_exception, "workflow_ref": workflow_ref,
             "workflow_version": workflow_version, "workflow_step": workflow_step,
             "difficulty": difficulty, "size": size, "follow_up_of": follow_up_of,
@@ -340,6 +353,8 @@ def create_node(
             **({"workflow_by": workflow_by} if workflow_by != "agent" else {}),
             **({"workflow_gate": workflow_gate} if workflow_gate else {}),
             **({"workflow_gate_mode": workflow_gate_mode} if workflow_gate_mode else {}),
+            **({"workflow_settle": workflow_settle} if workflow_settle else {}),
+            **(stated or {}),
         },
     )
     return service._node_from_row(connection, service._node_row(connection, node_id))

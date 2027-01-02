@@ -232,11 +232,11 @@ def test_exact_tool_labels_only_older_epochs_historical(fresh_db):
 def _run_search(fresh_db, **params) -> str:
     """Execute the history-search tool against the in-memory database."""
     import tools.query_search as search_module
-    from infra import database
+    from infra import agent_pool_search, database, search_pool_route
     from tools.query_search import SearchHistoryTool
 
-    async def _inline(fn):
-        return fn()
+    async def _inline(fn, *args):
+        return fn(*args)
 
     class _KeepOpen:
         def __init__(self, conn):
@@ -249,15 +249,19 @@ def _run_search(fresh_db, **params) -> str:
             pass
 
     original_db, original_run = database.get_db, search_module.run_in_db
-    original_bulk = search_module.run_bulk
+    original_bulk, original_read = search_module.run_bulk, search_module.run_read
+    original_search, original_route = agent_pool_search.search, search_pool_route._use_pool
     database.get_db = lambda: _KeepOpen(fresh_db)
-    search_module.run_in_db = search_module.run_bulk = _inline
+    agent_pool_search.search = lambda payload: agent_pool_search.search_in_db(fresh_db, payload)
+    search_pool_route._use_pool = False
+    search_module.run_in_db = search_module.run_bulk = search_module.run_read = _inline
     try:
         return asyncio.run(SearchHistoryTool().execute(**params))
     finally:
         database.get_db = original_db
         search_module.run_in_db = original_run
-        search_module.run_bulk = original_bulk
+        search_module.run_bulk, search_module.run_read = original_bulk, original_read
+        agent_pool_search.search, search_pool_route._use_pool = original_search, original_route
 
 
 def test_search_tool_labels_only_older_epoch_as_historical(fresh_db):

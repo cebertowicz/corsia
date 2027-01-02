@@ -57,7 +57,7 @@ async function createProject(request: APIRequestContext, name: string, accent: s
 	return project as { id: string; accent_color: string };
 }
 
-async function createSession(request: APIRequestContext, title: string, projectId: string) {
+async function createThread(request: APIRequestContext, title: string, projectId: string) {
 	const response = await request.post(`/api/threads?token=${tok}`, {
 		data: { title, project_id: projectId, model: 'mock/test-model' },
 	});
@@ -67,12 +67,12 @@ async function createSession(request: APIRequestContext, title: string, projectI
 }
 
 async function createAgent(request: APIRequestContext, title: string, projectId: string) {
-	const sessionId = await createSession(request, title, projectId);
-	const response = await request.patch(`/api/agents/${sessionId}?token=${tok}`, {
+	const threadId = await createThread(request, title, projectId);
+	const response = await request.patch(`/api/agents/${threadId}?token=${tok}`, {
 		data: { responsibility: `Owns ${title}`, active: true },
 	});
 	expect(response.ok()).toBeTruthy();
-	return sessionId;
+	return threadId;
 }
 
 async function openProjectScope(page: import('@playwright/test').Page, projectName: string) {
@@ -107,7 +107,7 @@ test.describe('@flow:agents-nav-management @surface:navigation compact Agent dra
 			agentIds.push(await createAgent(request, title, project.id));
 		}
 		const conversationTitle = `Reachable conversation ${stamp}`;
-		const conversationId = await createSession(request, conversationTitle, project.id);
+		const conversationId = await createThread(request, conversationTitle, project.id);
 
 		// Unread is the server's seen state (backend/api/thread_seen.py: a thread must have
 		// been opened before Mark unread has a record to write), so open eight Agents and then

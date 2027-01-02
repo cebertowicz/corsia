@@ -8,7 +8,7 @@ import re
 import pytest
 
 from infra.platform_paths import WorkspaceSelection
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture
@@ -49,19 +49,19 @@ def freshness_scope(isolated_db, tmp_path, monkeypatch):
             "t",
         ),
     )
-    owner = make_session(
-        db, project_id="project-alpha", title="Documents & Artifacts", prefix="owner"
+    owner = make_thread(
+        db, project_id="project-alpha", title="Drawings & Archivists", prefix="owner"
     )
-    other = make_session(
+    other = make_thread(
         db, project_id="project-alpha", title="Other Lane", prefix="other"
     )
-    conductor = make_session(
+    conductor = make_thread(
         db, project_id="project-alpha", title="Conductor", prefix="conductor"
     )
-    worker = make_session(
+    worker = make_thread(
         db, project_id="project-alpha", title="Worker", prefix="worker"
     )
-    foreign = make_session(
+    foreign = make_thread(
         db,
         project_id="project-alpha",
         title="Foreign",
@@ -127,7 +127,7 @@ def test_mark_verified_allows_owner_worker_conductor_and_user_but_names_owner_on
         assert metadata["last_verified_at"] == moment.isoformat()
         assert metadata["last_verified_by"] == principal
 
-    with pytest.raises(PermissionError, match="owned by Documents & Artifacts"):
+    with pytest.raises(PermissionError, match="owned by Drawings & Archivists"):
         mark_verified(artifact["id"], scope["other"], db=scope["db"])
 
 
@@ -199,7 +199,7 @@ async def test_artifact_update_exposes_mark_verified_and_refuses_non_owner(
     denied = await tool.execute(
         artifact["id"], mark_verified=True, _thread_id=scope["other"]
     )
-    assert "owned by Documents & Artifacts" in denied
+    assert "owned by Drawings & Archivists" in denied
 
 
 @pytest.mark.asyncio
@@ -228,7 +228,7 @@ async def test_read_annotation_is_outside_numbered_content_and_only_on_first_pag
 
     lines = first.splitlines()
     assert lines[0] == (
-        "[Shared document · Owner: Documents & Artifacts · verified 94 days ago "
+        "[Shared document · Owner: Drawings & Archivists · verified 94 days ago "
         "· review overdue] Its owner clears this after checking it against current "
         f"sources with `artifact_update(artifact_id=\"{artifact['id']}\", "
         "mark_verified=true)`; editing its Verified at header does not count."
@@ -342,4 +342,4 @@ async def test_unverified_read_names_the_one_action_that_clears_it(freshness_sco
 
     mark_verified(artifact["id"], scope["owner"], db=scope["db"])
     verified = (await tool.execute(str(path), _thread_id=scope["owner"])).splitlines()[0]
-    assert verified == "[Shared document · Owner: Documents & Artifacts · verified 0 days ago]"
+    assert verified == "[Shared document · Owner: Drawings & Archivists · verified 0 days ago]"

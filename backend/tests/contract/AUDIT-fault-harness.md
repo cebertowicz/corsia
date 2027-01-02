@@ -394,7 +394,7 @@ the way SIGKILL does — the crash only stops the *current call stack*.
   `active_turns` and `messages` rows with raw `INSERT`, bypassing
   `persist_turn_start`, `insert_message` and the sequence allocator. Observable
   artifact: the boot pass's system-interrupt message lands with `seq=1` in a
-  session that already has a `seq=1` user message. Hard rule 4 says prefer real
+  thread that already has a `seq=1` user message. Hard rule 4 says prefer real
   production writers; the stranded states this scenario generates are not proven
   reachable by any production writer.
 * No scenario goes through `infra/send_service.py` / `ws/turn.py`, so the real

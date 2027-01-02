@@ -24,11 +24,15 @@ vi.mock('$lib/stores/viewport', async () => {
 import ImageCommentLightbox from './ImageCommentLightbox.svelte';
 import ArtifactDocumentImageOverlay from './ArtifactDocumentImageOverlay.svelte';
 import SnapshotOverlayHost from './SnapshotOverlayHost.test.svelte';
-import { RequestRefused } from '$lib/api/docs';
+import { postComment, RequestRefused } from '$lib/api/docs';
 import { clearTabViewState, openTabDocumentImage, tabDocumentImage } from '$lib/stores/tabViewState';
 import { docComments } from '$lib/stores/docComments';
 import { deliveryConfirmation } from '$lib/stores/deliveryConfirmation';
 import { prefersReducedMotion } from '$lib/stores/viewport';
+import { imageDraftKey, keptCommentDrafts, replyDraftKey } from '$lib/stores/keptCommentDrafts.svelte';
+import { user } from '$lib/stores/auth';
+import { unsentComments } from '$lib/stores/unsentComments.svelte';
+import { createMentionSelection } from '$lib/components/comments/mentionSelection';
 
 const SRC = '/api/files/content?path=%2Fws%2Fshot.png&raw=true';
 const row = (id: string, number: number, x: number) => ({
@@ -69,6 +73,8 @@ beforeEach(() => {
 		return this.hasAttribute('data-image-regions') ? new DOMRect(24, 50, 500, 250) : measured.call(this);
 	});
 	docComments.set({});
+	// Text a test left in a comment box stays with its image for the page's life; each test is a fresh page.
+	keptCommentDrafts.reset();
 	mocks.fetchComments.mockReset().mockResolvedValue({
 		comments: [row('first', 1, 0.1), row('second', 3, 0.6)],
 		feedback: { owner_label: null, undelivered_batches: [] },
@@ -96,7 +102,7 @@ describe('ImageCommentLightbox', () => {
 		const post = vi.fn().mockRejectedValueOnce(new RequestRefused('409', 'diagram_changed')).mockResolvedValue('new-comment');
 		openTabDocumentImage('thread', 'tab', { ...snapshot, src: 'blob:old', diagramSource: 'old' });
 		component = mount(SnapshotOverlayHost, { target: host, props: { comments: {
-			artifactId: 'art-img', projectId: null, readOnly: false, post, refreshDiagram: vi.fn(async () => snapshot),
+			artifactId: 'art-img', projectId: null, readOnly: false, post, placeOf: () => null, refreshDiagram: vi.fn(async () => snapshot),
 		} } });
 		await settle();
 		const img = host.querySelector<HTMLImageElement>('.pad img')!;
@@ -121,7 +127,7 @@ describe('ImageCommentLightbox', () => {
 		expect(document.body.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Keep this');
 		document.body.querySelector<HTMLButtonElement>('button.submit')!.click();
 		await settle();
-		expect(post.mock.calls.map((args) => args[6])).toEqual(['old', 'new']);
+		expect(post.mock.calls.map((args) => args[7])).toEqual(['old', 'new']);
 		clearTabViewState('thread', 'tab');
 	});
 	it('shows the document jump control for replies arriving while its image is open', async () => {
@@ -129,7 +135,7 @@ describe('ImageCommentLightbox', () => {
 		component = mount(ArtifactDocumentImageOverlay, { target: host, props: {
 			image: { src: SRC, alt: 'Mock screen', from: 0, to: 10, scrollTop: 0, top: 0, viewId: {} },
 			target: { instanceId: 'tab', path: '/doc.md', name: 'doc.md', projectId: null, threadId: null, artifactId: 'art-img' },
-			comments: { artifactId: 'art-img', projectId: null, readOnly: false, post: vi.fn(), refreshDiagram: vi.fn(async () => null) },
+			comments: { artifactId: 'art-img', projectId: null, readOnly: false, post: vi.fn(), placeOf: () => null, refreshDiagram: vi.fn(async () => null) },
 			onBack: vi.fn(), onPlace: vi.fn(), onReplyJump: jump,
 		} });
 		await settle();
@@ -152,7 +158,7 @@ describe('ImageCommentLightbox', () => {
 		component = mount(ArtifactDocumentImageOverlay, { target: host, props: {
 			image: { src: SRC, alt: 'Mock screen', from: 0, to: 10, scrollTop: 0, top: 0, viewId: {} },
 			target: { instanceId: 'tab', path: '/doc.md', name: 'doc.md', projectId: null, threadId: null, artifactId: 'art-img' },
-			comments: { artifactId: 'art-img', projectId: null, readOnly: false, post: vi.fn(), refreshDiagram: vi.fn(async () => null) },
+			comments: { artifactId: 'art-img', projectId: null, readOnly: false, post: vi.fn(), placeOf: () => null, refreshDiagram: vi.fn(async () => null) },
 			onBack: vi.fn(), onPlace: vi.fn(), onReplyJump: vi.fn(),
 		} });
 		await settle();
@@ -254,6 +260,31 @@ describe('ImageCommentLightbox', () => {
 		expect(props.draftOpen).toBe(false);
 	});
 
+	// Path 15: of every way out of a new comment's box, only the Cancel the person presses drops what they typed.
+	it('path 15: pressing Cancel drops the typed text, so the next box on the image starts empty', async () => {
+		const props = $state({ src: SRC, alt: 'Mock screen', artifactId: 'art-img', draftOpen: false });
+		await render(props);
+		const openBox = async () => {
+			commentButton()!.click();
+			await settle();
+			host.querySelector<HTMLElement>('[data-image-regions] .surface')!
+				.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+			await settle();
+			return document.body.querySelector<HTMLTextAreaElement>('textarea')!;
+		};
+		const textarea = await openBox();
+		textarea.value = 'Drop this one';
+		textarea.dispatchEvent(new Event('input', { bubbles: true }));
+		await settle();
+		expect(props.draftOpen).toBe(true);
+
+		document.body.querySelector<HTMLButtonElement>('.actions button.cancel')!.click();
+		await settle();
+		expect(document.body.querySelector('textarea')).toBeNull();
+		expect(props.draftOpen).toBe(false);
+		expect((await openBox()).value).toBe('');
+	});
+
 	describe('the drawer and the image, linked', () => {
 		let scrollTo: ReturnType<typeof vi.fn>;
 		let scrollIntoView: ReturnType<typeof vi.fn>;
@@ -353,6 +384,19 @@ describe('ImageCommentLightbox', () => {
 			tag(1).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
 			await settle();
 			expect(document.activeElement?.classList.contains('ct-input')).toBe(true);
+		});
+
+		it('keeps a reply typed on a thread when the viewer goes away and comes back', async () => {
+			// Picking a tag lands focus on its card's Reply field.
+			const field = () => document.activeElement as HTMLTextAreaElement;
+			const pick = async () => { tag(1).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 })); await settle(); expect(field().classList.contains('ct-input')).toBe(true); };
+			await render({ src: SRC, alt: 'Mock screen', artifactId: 'art-img' });
+			await pick();
+			field().value = 'half a reply'; field().dispatchEvent(new Event('input', { bubbles: true })); await settle();
+			unmount(component!); component = null;
+			await render({ src: SRC, alt: 'Mock screen', artifactId: 'art-img' });
+			await pick();
+			expect(field().value).toBe('half a reply');
 		});
 
 		it('does not focus a reply whose anchor is outside the canvas', async () => {
@@ -529,7 +573,7 @@ describe('ImageCommentLightbox', () => {
 			await settle();
 			document.body.querySelector<HTMLButtonElement>('button.submit')!.click();
 			await settle();
-			expect(post).toHaveBeenCalledWith({ x: 0, y: 0, w: 1, h: 1 }, 'Too dark', [], []);
+			expect(post).toHaveBeenCalledWith({ x: 0, y: 0, w: 1, h: 1 }, 'Too dark', [], [], { clientId: expect.any(String), again: false });
 		});
 
 		it('opens at the comment it was opened on, its card at its tag', async () => {
@@ -542,9 +586,76 @@ describe('ImageCommentLightbox', () => {
 			expect(document.body.querySelector('[data-popover] [data-comment-id="also-here"], [data-popover] .ct')).not.toBeNull();
 		});
 
+		// The overlay is keyed by the image it shows: Back to the document, or the next image, unmounts it.
+		it('keeps a reply typed on a thread when the overlay goes away and comes back', async () => {
+			for (const name of ['scrollTo', 'scrollIntoView']) {
+				Object.defineProperty(Element.prototype, name, { configurable: true, value: vi.fn() });
+				onTestFinished(() => { delete (Element.prototype as unknown as Record<string, unknown>)[name]; });
+			}
+			const field = () => document.body.querySelector<HTMLTextAreaElement>('[data-popover] .ct-input')!;
+			await render({ src: SRC, alt: 'Mock', artifactId: 'art-doc', inDocument: inDocument(), focus: { id: 'here' } });
+			field().value = 'half a reply'; field().dispatchEvent(new Event('input', { bubbles: true })); await settle();
+			unmount(component!); component = null;
+			await render({ src: SRC, alt: 'Mock', artifactId: 'art-doc', inDocument: inDocument(), focus: { id: 'here' } });
+			expect(field().value).toBe('half a reply');
+		});
+
 		it('opened to move a stale pin, starts placing it again', async () => {
 			await render({ src: SRC, alt: 'Mock', artifactId: 'art-doc', inDocument: inDocument(), focus: { id: 'here', move: true } });
 			expect(commentButton()!.getAttribute('aria-pressed')).toBe('true');
 		});
+	});
+});
+
+describe('a kept draft on the image comes back in its box on its area when the image opens', () => {
+	const REGION = { x: 0.1, y: 0.2, w: 0.3, h: 0.1 };
+	const key = imageDraftKey('art-img');
+	const button = () => [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((el) => /Sending…|Comment|Posting…/.test(el.textContent ?? '') && el.classList.contains('submit'));
+	beforeEach(() => { vi.mocked(postComment).mockReset(); user.set({ id: 'person-1', name: 'person-1' } as never); });
+	afterEach(() => { user.set(null); });
+
+	it('resumes pressed replies for the opened image, leaving unpressed replies alone', async () => {
+		user.set(null);
+		const pressed = replyDraftKey(key, 'first'), typed = replyDraftKey(key, 'second');
+		const tags = createMentionSelection('reply');
+		keptCommentDrafts.keepReply(pressed, 'reply', tags);
+		keptCommentDrafts.claim(pressed, 'reply', tags, undefined, { artifactId: 'art-img', threadId: null });
+		keptCommentDrafts.keepReply(typed, 'reply', tags);
+		const open = vi.spyOn(unsentComments, 'open').mockImplementation(() => {});
+		await render({ src: SRC, alt: 'Mock screen', artifactId: 'art-img' });
+		expect(open).toHaveBeenCalledWith(pressed);
+		expect(open).not.toHaveBeenCalledWith(typed);
+		expect(keptCommentDrafts.get(typed)?.body).toBe('reply');
+		keptCommentDrafts.forget(pressed);
+		keptCommentDrafts.forget(typed);
+		open.mockRestore();
+	});
+
+	it('pressed before a reload: it reads Sending… with its words, and posts on its area under its press’s id', async () => {
+		const selection = createMentionSelection('Label this arrow');
+		keptCommentDrafts.keep(key, 'Label this arrow', selection, undefined, REGION);
+		const press = keptCommentDrafts.claim(key, 'Label this arrow', selection, undefined, { artifactId: 'art-img', threadId: null, name: 'shot.png' });
+		let land!: () => void;
+		vi.mocked(postComment).mockImplementation((_artifact, fields) => new Promise((resolve) => {
+			land = () => resolve({ ...row(String(fields.client_id), 3, 0.1), id: String(fields.client_id), body: 'Label this arrow' } as never);
+		}));
+		await render({ src: SRC, alt: 'Mock screen', artifactId: 'art-img' });
+		expect(document.body.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Label this arrow');
+		expect(button()?.textContent).toBe('Sending…');
+		expect(vi.mocked(postComment)).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(postComment).mock.calls[0][0]).toBe('art-img');
+		expect(vi.mocked(postComment).mock.calls[0][1]).toMatchObject({ client_id: press.clientId, body: 'Label this arrow', region: REGION });
+		land();
+		await settle();
+		expect(keptCommentDrafts.get(key)).toBeUndefined();
+	});
+
+	it('typed but never pressed: it comes back with its words on its area and nothing is sent', async () => {
+		keptCommentDrafts.keep(key, 'Label this arrow', createMentionSelection('Label this arrow'), undefined, REGION);
+		await render({ src: SRC, alt: 'Mock screen', artifactId: 'art-img' });
+		expect(document.body.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Label this arrow');
+		expect(button()?.textContent).toBe('Comment');
+		expect(vi.mocked(postComment)).not.toHaveBeenCalled();
+		expect(keptCommentDrafts.get(key)).toMatchObject({ body: 'Label this arrow', region: REGION });
 	});
 });

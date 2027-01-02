@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import uuid
 
-import pytest
 
 from auth_fixtures import OWNER_TOKEN
 
 
-pytestmark = pytest.mark.integration
 _AUTH = "?token=" + OWNER_TOKEN
 
 

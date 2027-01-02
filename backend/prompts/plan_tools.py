@@ -31,6 +31,21 @@ USER_TASKS_DESCRIPTION = (
     "for choices. You may close or settle user tasks."
 )
 
+#: The plan decision tool's description.
+DECISION_DESCRIPTION = (
+    "Author structured plan decisions for the user, with 2-4 A/B/C/D "
+    "options; a delegated worker's parent reviews its decision before raise; "
+    "an agent with no parent calls parent_review, then raise, itself. "
+    "pick \"any\" is for independent items; tradeoffs get their own decision. "
+    "Decisions are for choices someone switching in cold could make from the "
+    "card alone. If the context has to explain background first (terms, figures "
+    "or side effects the options depend on), or they need to see something laid "
+    "out (a layout, a design, a draft), it is not a card: write a brief and put it "
+    "in front of them (plan_update block_node, owner_kind user, ask_artifact_id). "
+    "A step only the person's hands can take (sign in, pay) is never one, even "
+    "with a 'drop it' option; plan_update says where it goes."
+)
+
 #: The next steps after a thread cannot mutate another agent's plan.
 FOREIGN_PLAN_MUTATION = (
     "Only the CORSIA agent or a project conductor may add, insert or reorder top-level tasks "
@@ -111,7 +126,7 @@ TASK_STATE = "task is {state}"
 NODE_KIND = "node is a {kind}"
 DECISION_OWNED = "owned by an open user decision"
 USER_ASSIGNED = "assigned to the user"
-#: A person's gate step named to start next; fits ``close_next_bounds.REASON_MAX_BYTES``.
+#: A person's gate step named to start next; sent whole, as every fixed refusal reason is.
 PERSON_GATE_NAMED = "the person's review: ask with block_node (owner_kind user, ask_artifact_id: what they review)"
 OTHER_EXECUTOR = "run by a different executor"
 
@@ -272,34 +287,6 @@ def mark_done_slot_held(holder_title: str, holder_id: str, node_id: str) -> str:
     """Return the mark_done refusal for pending work another task's slot holds up."""
     return _MARK_DONE_SLOT_HELD.format(
         title=holder_title, holder=holder_id, node=node_id,
-    )
-
-
-#: ``rank`` on an ``add`` that lands below ready top-level work (T1): where the
-#: new task sits, and what runs first. Guidance only; nothing is refused.
-TRIAGE_RANK = (
-    "{rank} of {total} open. Ready above it: {above}. Work runs in plan order; "
-    "reorder it to order_key={key} only if it outranks them."
-)
-#: ``jumped`` on a named start that passes ready top-level work (T2).
-TRIAGE_JUMPED = (
-    "Started ahead of ready '{title}' ({node}), ranked {rank} of {total}. If this "
-    "outranks it, reorder node_id={top} order_key={key} so the plan says so."
-)
-
-
-def triage_rank(rank: int, total: int, above: list[tuple[str, str]], key: int) -> str:
-    """Return the ``rank`` line; ``above`` holds up to two (title, id), topmost first."""
-    names = ", ".join(f"'{title}' ({node})" for title, node in above)
-    return TRIAGE_RANK.format(rank=rank, total=total, above=names, key=key)
-
-
-def triage_jumped(
-    title: str, node_id: str, rank: int, total: int, top_id: str, key: int,
-) -> str:
-    """Return the ``jumped`` line for the ready task a start passed over."""
-    return TRIAGE_JUMPED.format(
-        title=title, node=node_id, rank=rank, total=total, top=top_id, key=key,
     )
 
 

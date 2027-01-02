@@ -283,7 +283,7 @@ def test_agent_minutes_pool_a_measured_period_without_presence_as_zero():
 
 def test_the_index_and_the_series_start_coverage_on_the_same_local_day(isolated_db):
     """A first visit just after UTC midnight is the previous evening for a Pacific viewer."""
-    from api.measurement_presence import first_presence_period
+    from api.measurement_presence import presence_coverage
     from api.measurement_scope import resolve_grain
     from infra.database import get_db
     from tests.test_measurement_api import _measurement_client
@@ -308,7 +308,7 @@ def test_the_index_and_the_series_start_coverage_on_the_same_local_day(isolated_
                 "VALUES ('size-event','size-node','test','accepted','active','accepted','2026-09-21T03:00:00Z')"
             )
         db.commit()
-        series_start = first_presence_period(db, "steve", resolve_grain("days", "America/Los_Angeles"))
+        series_start = presence_coverage(db, "steve", "America/Los_Angeles").start_period(resolve_grain("days", "America/Los_Angeles"))
     finally:
         db.close()
     response = _measurement_client().get(

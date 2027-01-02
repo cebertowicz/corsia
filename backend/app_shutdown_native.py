@@ -131,14 +131,14 @@ async def shutdown_native_turn(
 
 async def shutdown_native_turns(logger):
     """Join the exact Native owner snapshot, including task-only residue."""
-    session_ids = remaining_native_owners()
+    thread_ids = remaining_native_owners()
     snapshots = {
         thread_id: (
             state._active_turns.get(thread_id),
             state._active_turn_tasks.get(thread_id),
             state._active_llm_tasks.get(thread_id),
         )
-        for thread_id in session_ids
+        for thread_id in thread_ids
     }
     try:
         from core.native_turn_control import cancel_and_join_native_turn

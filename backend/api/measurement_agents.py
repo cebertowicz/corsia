@@ -31,7 +31,7 @@ from api.measurement_queries import (
 from api.measurement_agent_attention import query_root_active
 from api.measurement_agents_projects import project_summaries as _project_summaries
 from api.measurement_agent_cost import DOLLARS_PER_HOUR, dollars_metric, query_task_hour_cost
-from api.measurement_models import two_windows
+from api.measurement_chain_costs import two_windows
 from api.measurement_findings import FINDING_METRICS, _findings, _severity_key
 from api.measurement_scope import query_params
 from core.measurement_scope import Grain

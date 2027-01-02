@@ -19,6 +19,8 @@ def _with_defaults(record: dict, account: dict) -> dict:
                                   'harness_version': None, 'receipt': None,
                                   'cache_receipt': None, 'models': {}})
     record.setdefault('auth_projection', {'failed': None, 'stale': [], 'homes': {}})
+    # ``None`` is not a verdict: an account nobody has checked yet has no opinion about its login.
+    record.setdefault('check', None)
     return record
 
 
@@ -117,6 +119,49 @@ def mark_discovery(account_id: str, *, receipt: ReceiptFence, status: str,
     return True
 
 
+def _fence(receipt: ReceiptFence) -> dict:
+    return {'account_revision': receipt.account_revision, 'login_seq': receipt.login_seq}
+
+
+def current_check(account: dict) -> dict | None:
+    """The account's login-check record for its current login, or ``None`` when it has none.
+
+    A record written for another login is not evidence: a new sign-in bumps ``login_seq``, so
+    an old failure fences itself out with no clearing code anywhere.
+    """
+    from connections.account_receipts import account_receipt
+
+    receipt = account_receipt(account)
+    if receipt is None:
+        return None
+    check = discovery_view(account).get('check')
+    return check if isinstance(check, dict) and check.get('receipt') == _fence(receipt) else None
+
+
+def check_verdict(account: dict) -> bool | None:
+    """Whether the account's last completed login check succeeded: ``None`` when none has run.
+
+    Only a check that reached its vendor answers at all: an unfinished check stores nothing, so
+    ``None`` covers both an account signed in before this record existed and one never checked.
+    """
+    check = current_check(account)
+    return None if check is None else check.get('ok') is True
+
+
+def mark_check(account_id: str, receipt: ReceiptFence, *, ok: bool, db) -> bool:
+    """Publish the outcome of the account's last completed login check, fenced to its login.
+
+    This is the only writer of that verdict, and only a check that reached its vendor calls it.
+    ``ok`` is True when the read proved the login answered; nothing here reads an error string.
+    """
+    if not receipt_is_current(receipt, db=db) or receipt.account_id != account_id:
+        return False
+    record = discovery_record(get_account(account_id, db=db))
+    record['check'] = {'ok': bool(ok), 'observed_at': utc_now_iso(), 'receipt': _fence(receipt)}
+    store_record(account_id, record, db=db)
+    return True
+
+
 # Readiness consumes the projection owner's stored failure without reinterpretation.
 def readiness_reason(account: dict, *, model: str | None = None) -> str | None:
     """One evaluator for claim, catalog and batched advisory readers.
@@ -142,9 +187,14 @@ def readiness_reason(account: dict, *, model: str | None = None) -> str | None:
         return failed['cause']
     if any(item.get('phase') == 'pending' for item in projection['stale']):
         return 'codex_auth_projection_changed'
+    # A check that reached its vendor and did not prove the login answers for the whole account:
+    # ready means the last real use or check succeeded, whatever the failure said. Absence of a
+    # check is not absence of evidence: discovery made through this login stands on its own.
+    check = record.get('check')
+    if isinstance(check, dict) and check.get('receipt') == _fence(receipt) and check.get('ok') is not True:
+        return 'account_login_unverified'
     discovery = record['discovery']
-    if discovery.get('status') != 'ready' or discovery.get('receipt') != {
-            'account_revision': receipt.account_revision, 'login_seq': receipt.login_seq}:
+    if discovery.get('status') != 'ready' or discovery.get('receipt') != _fence(receipt):
         return 'account_model_not_discovered'
     if model is not None and model not in discovery.get('models', {}):
         return 'account_model_not_discovered'

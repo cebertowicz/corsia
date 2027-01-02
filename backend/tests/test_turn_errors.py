@@ -225,7 +225,7 @@ def test_recovered_next_step_uses_the_real_recovery_stamp():
         )
         claim = db.execute("SELECT * FROM messages WHERE id='claim'").fetchall()
 
-        assert stamp_at_turn_start(db, "t", claim) == ["error"]
+        assert stamp_at_turn_start(db, "t", "now", claim) == ["error"]
         history = [{
             "id": "error",
             "metadata": db.execute(
@@ -252,7 +252,7 @@ def test_limit_result_keeps_existing_error_recovery_barrier():
             "VALUES ('claim','t','system','wake','{\"type\":\"context_event\"}','z',3)"
         )
         claim = db.execute("SELECT * FROM messages WHERE id='claim'").fetchall()
-        assert stamp_at_turn_start(db, "t", claim) == []
+        assert stamp_at_turn_start(db, "t", "now", claim) == []
 
 
 def test_held_applies_only_to_the_error_of_the_latest_failed_turn():
@@ -437,9 +437,9 @@ def test_last_turn_error_queries_seek_their_indexes_without_sorting():
     with closing(_db()) as db:
         placeholders = ",".join("?" for _ in ERROR_TYPES)
         for sql, params, index in (
-            (_LATEST_TURN_SQL, ("t",), "idx_active_turns_session"),
+            (_LATEST_TURN_SQL, ("t",), "idx_active_turns_thread"),
             (_LAST_TURN_ERROR_SQL.format(placeholders=placeholders),
-             ("t", "2000-01-01T00:00:00", *ERROR_TYPES), "idx_messages_session (thread_id=? AND created_at>?)"),
+             ("t", "2000-01-01T00:00:00", *ERROR_TYPES), "idx_messages_thread (thread_id=? AND created_at>?)"),
         ):
             plan = db.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall()
             detail = " ".join(str(row[3]) for row in plan)

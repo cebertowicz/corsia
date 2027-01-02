@@ -87,7 +87,7 @@ def test_display_renders_despite_duplicate_assistant_step_ids() -> None:
     assert [row.get("role") for row in display] == ["assistant", "assistant"]
 
 
-def _insert_session(thread_id: str = "thread-1") -> None:
+def _insert_thread(thread_id: str = "thread-1") -> None:
     from infra.database import get_db
 
     now = datetime.now(timezone.utc).isoformat()
@@ -147,7 +147,7 @@ def test_retry_accepts_vendor_login_stamped_input(isolated_db, monkeypatch, stat
     from api import thread_messages
     from infra.database import get_db
 
-    _insert_session("retry-account")
+    _insert_thread("retry-account")
     _insert_ambiguous_message("retry-account", "account-input")
     db = get_db()
     try:
@@ -165,7 +165,9 @@ def test_retry_accepts_vendor_login_stamped_input(isolated_db, monkeypatch, stat
         db.commit()
     finally:
         db.close()
-    monkeypatch.setattr(thread_messages, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_messages, "authenticate_async", _auth_stub)
     app = FastAPI()
     app.include_router(thread_messages.router)
     with TestClient(app) as client:
@@ -195,7 +197,7 @@ def _failed_input_app(monkeypatch):
     from api import thread_messages
     from infra.database import get_db
 
-    _insert_session("retry-twice")
+    _insert_thread("retry-twice")
     _insert_ambiguous_message("retry-twice", "failed-once")
     db = get_db()
     try:
@@ -205,7 +207,9 @@ def _failed_input_app(monkeypatch):
         db.commit()
     finally:
         db.close()
-    monkeypatch.setattr(thread_messages, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub2(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(thread_messages, "authenticate_async", _auth_stub2)
     app = FastAPI()
     app.include_router(thread_messages.router)
     return app
@@ -361,7 +365,7 @@ async def test_retry_revives_a_blocked_native_message(
     from api import thread_inbox_actions
     from infra.database import get_db
 
-    _insert_session("native-thread")
+    _insert_thread("native-thread")
     db = get_db()
     try:
         db.execute(
@@ -425,7 +429,7 @@ async def test_failed_revival_restores_the_retry_control(
     from infra.database import get_db
     from infra.send_types import SendRejected
 
-    _insert_session("native-thread-3")
+    _insert_thread("native-thread-3")
     db = get_db()
     try:
         db.execute(
@@ -487,7 +491,7 @@ async def test_retry_revives_a_blocked_message_on_every_harness(
     from infra.database import get_db
     import infra.send_service as send_service
 
-    _insert_session("retry-thread")
+    _insert_thread("retry-thread")
     db = get_db()
     try:
         db.execute("UPDATE threads SET model=? WHERE id='retry-thread'", (model,))
@@ -524,7 +528,7 @@ async def test_retry_resends_a_failed_input_verbatim(isolated_db, monkeypatch) -
     import infra.send_service as send_service
 
     content = "  keep my edges \n"
-    _insert_session("verbatim-thread")
+    _insert_thread("verbatim-thread")
     db = get_db()
     try:
         db.execute(
@@ -561,7 +565,7 @@ async def test_retry_resends_a_comments_only_send(isolated_db, monkeypatch) -> N
     from infra.database import get_db
     import infra.send_service as send_service
 
-    _insert_session("comments-thread")
+    _insert_thread("comments-thread")
     comments = [{"cid": "c2.1", "seq": 1, "from_off": 0, "to_off": 4, "quote": "text", "note": "why?"}]
     db = get_db()
     try:

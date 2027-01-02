@@ -240,7 +240,8 @@ def after_correction(db, source_node_id: str) -> None:
         (source_node_id,),
     ).fetchall():
         steps = {row["workflow_step"] for row in db.execute(
-            "SELECT id,workflow_step FROM plan_nodes WHERE parent_id=? AND workflow_step IS NOT NULL", (phase["id"],),
+            "SELECT id,workflow_step FROM plan_nodes WHERE plan_id=? AND parent_id=? AND workflow_step IS NOT NULL",
+            (phase["plan_id"], phase["id"]),
         ) if creation_payload(db, row["id"]).get("workflow_gate") == "acceptance"}
         project = project_of(db, phase["plan_id"])
         for step in sorted(steps):

@@ -28,8 +28,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from api.files_roots import scope_roots
-from infra import config
+from api.files_roots import card_roots
 from infra.chat_comment_answers import chat_not_drawn_sql, saved_answer_fields
 from infra.queries import get_thread_for_user
 from registry.chat_cards import ask_cards
@@ -165,9 +164,7 @@ def attach_cards(db, thread_id: str, user_id: str, thread_row, messages: list[di
         text = saved[row["id"]]["chat_visible_content"] if row["id"] in saved else row.get("content")
         if isinstance(text, str) and text:
             if bases is None:
-                origin, bases = scope_roots(thread_row["project_id"], db)
-                # A project thread's path written from the workspace root names the same file.
-                fallback = config.WORKSPACE.resolve() if thread_row["project_id"] else None
+                origin, bases, fallback = card_roots(thread_row["project_id"], db)
             # An artifact asked in a Turn is covered by that ask: the reference is marked, never dropped.
             turn_id = _loads(row.get("metadata")).get("turn_id")
             asked_here = asked_in_turn.get(turn_id, {}) if isinstance(turn_id, str) else {}
@@ -183,9 +180,15 @@ def attach_cards(db, thread_id: str, user_id: str, thread_row, messages: list[di
             row["cards"] = cards
 
 
-def attach_result_cards(db, thread_id: str, user_id: str, result) -> None:
-    """``attach_cards`` for a page read's result, whichever shape the read returned."""
+def attach_result_cards(db, thread_id: str, user_id: str, result, thread=None) -> None:
+    """``attach_cards`` for a page read's result, whichever shape the read returned.
+
+    ``thread`` is a caller's own read of the thread row: a batch that authorized once
+    passes it, so N pages cost no more ownership reads than one page does.
+    """
     if result is None:
         return
     page = result["messages"] if isinstance(result, dict) else result[0]
-    attach_cards(db, thread_id, user_id, get_thread_for_user(thread_id, user_id, db=db), page)
+    if thread is None:
+        thread = get_thread_for_user(thread_id, user_id, db=db)
+    attach_cards(db, thread_id, user_id, thread, page)

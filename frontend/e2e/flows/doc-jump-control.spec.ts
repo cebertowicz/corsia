@@ -3,14 +3,15 @@ import { mkdirSync } from 'node:fs';
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closeComments, expectCommentsShown } from '../support/commentDrawer';
+import { closeComments, expectCommentsShown, openComments } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
-import { chatComposer, createSession, loginByUrl, replacePreviousFixtureThread, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
+import { chatComposer, createThread, loginByUrl, replacePreviousFixtureThread, sendButton, sidebarThread, TEST_TOKEN, waitForWsConnected } from '../support/corsia';
 import { injectMessage, seedMockResponses } from '../support/mock';
 import { DOC, DOC_IMAGE_NATURAL, overlay, putSheetAway, seedImageDocument } from '../support/docImageComments';
-import { headerSend, holdDocumentComments, seedHeldComments } from '../support/heldComments';
+import { headerSend, headerSentStatus, holdDocumentComments, seedHeldComments, shownHeaderSend } from '../support/heldComments';
 import { hitBox } from '../support/hitBox';
+import { enterDocumentEdit } from '../support/documentReading';
 
 
 const TAG = '@surface:doc-jump-control';
@@ -48,10 +49,10 @@ const CHAT = [
 
 const IMAGE_THREAD_TITLE = 'Walkthrough review';
 
-// One backend serves every test in the run and outlives each of them, so a fixed session title means the
+// One backend serves every test in the run and outlives each of them, so a fixed thread title means the
 // sidebar carries several rows with the same words by the later tests: `sidebarThread`'s exact getByText then
 // hits strict mode, and a `.first()` on a title opens whichever row the list happens to put first, which is
-// another test's document. Each test titles its own session, and every place that opens a thread by title
+// another test's document. Each test titles its own thread, and every place that opens a thread by title
 // uses that test's title, so a collision fails visibly instead of reading somebody else's state.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;
@@ -387,7 +388,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize(size);
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `j1-${theme}-${width}`, 'launch-plan.md', [8, 10]);
 			const heldFrom = TEXT.indexOf(SECTIONS[0].anchor);
@@ -399,12 +400,27 @@ for (const theme of ['light', 'dark'] as const) {
 			await expect(page.locator('.doc .cm-content')).toContainText('Q4 launch plan');
 			// Opened at the top: both replies are below the fold, so the bottom band offers the jump once.
 			await expectControl(page, '2 new');
-			await expect(headerSend(page)).toBeVisible();
+			// On a phone the modal comments sheet hides the jump; on desktop both controls remain visible.
+			const beforeSheet = await controlFace(page);
+			await expect(await shownHeaderSend(page)).toBeVisible();
 			const sendBox = await hitBox(headerSend(page));
+			if (width <= 768) {
+				await expect(page.locator('[data-doc-comments-drawer]')).toBeVisible();
+				await expect(controlButton(page)).toHaveCount(0);
+				await closeComments(page);
+				await expect(controlButton(page)).toBeVisible();
+				const restored = await controlFace(page);
+				for (const key of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(restored[key] - beforeSheet[key]), `jump ${key} after closing the sheet`).toBeLessThanOrEqual(1);
+			} else {
+				const controlBounds = await controlFace(page);
+				expect(controlBounds.height, 'the jump target is at least its touch target high').toBeGreaterThanOrEqual(minControlHeight(width));
+				expect(controlBounds.width, 'the jump target is at least 44px wide').toBeGreaterThanOrEqual(44);
+				expect(controlBounds.x < sendBox.x + sendBox.width && sendBox.x < controlBounds.x + controlBounds.width && controlBounds.y < sendBox.y + sendBox.height && sendBox.y < controlBounds.y + controlBounds.height, 'held-comment Send stays clear of the jump control').toBe(false);
+				await closeComments(page);
+			}
 			const controlBounds = await controlFace(page);
 			expect(controlBounds.height, 'the jump target is at least its touch target high').toBeGreaterThanOrEqual(minControlHeight(width));
 			expect(controlBounds.width, 'the jump target is at least 44px wide').toBeGreaterThanOrEqual(44);
-			expect(controlBounds.x < sendBox.x + sendBox.width && sendBox.x < controlBounds.x + controlBounds.width && controlBounds.y < sendBox.y + sendBox.height && sendBox.y < controlBounds.y + controlBounds.height, 'held-comment Send stays clear of the jump control').toBe(false);
 
 			// The label is the count alone; the thread it points at is named in the accessible name, and it is the first reply below the fold.
 			await expect(controlButton(page)).toHaveText(/^[↑↓]\d+ new$/);
@@ -427,6 +443,8 @@ for (const theme of ['light', 'dark'] as const) {
 			expect(anchorBox.y + anchorBox.height).toBeLessThanOrEqual(noticeBounds.y);
 
 			// Move the editing caret to the end: the last line must remain visible above the notice.
+			// A caret needs Edit; a touch opening is Reading, so choose Edit here (a no-op with a mouse).
+			await enterDocumentEdit(page);
 			await page.locator('.doc .cm-content').click();
 			await page.keyboard.press('ControlOrMeta+End');
 			await page.keyboard.press('ArrowLeft');
@@ -488,7 +506,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `extremes-${width}`, 'launch-plan.md', []);
 		const token = 'launchreadiness'.repeat(20);
@@ -528,7 +546,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `viewed-partial-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -568,7 +586,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `fetch-failure-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -604,10 +622,10 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `activity-${width}`, 'launch-plan.md', [8, 10]);
-		const reviewerId = await createSession(request, 'Review colleague');
+		const reviewerId = await createThread(request, 'Review colleague');
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
 		await openThread(page, threadTitle);
 		await expectControl(page, '2 new');
@@ -656,7 +674,7 @@ for (const width of [1440, 393]) {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `keyboard-${width}-${key}`, 'launch-plan.md', [8, 10]);
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -704,7 +722,7 @@ for (const width of [1440, 393]) {
 				skipMismatchedProject(width, testInfo.project.name);
 				await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 				await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-				const threadId = await createSession(request, threadTitle);
+				const threadId = await createThread(request, threadTitle);
 				await replacePreviousFixtureThread(request, threadId);
 				const doc = await seedTextDocument(page, request, threadId, `focus-${width}-${route}-${reduced}`, 'launch-plan.md', [8, 10]);
 				await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -753,7 +771,7 @@ for (const width of [393]) {
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `modal-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -788,7 +806,7 @@ test(`${TAG} list popover 1440px: the control still jumps while the list is open
 	test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 	skipMismatchedProject(1440, testInfo.project.name);
 	await page.setViewportSize({ width: 1440, height: 900 });
-	const threadId = await createSession(request, threadTitle);
+	const threadId = await createThread(request, threadTitle);
 	await replacePreviousFixtureThread(request, threadId);
 	// Two replies far apart: after the first jump the second thread's line is still below the fold, so the control stays.
 	const doc = await seedTextDocument(page, request, threadId, 'list-popover-1440', 'launch-plan.md', [5, 11]);
@@ -836,23 +854,24 @@ for (const theme of ['light', 'dark'] as const) {
 			seconds = 0;
 			await freezeClock(page);
 			const seeded = await seedImageDocument(page, request, 'launch-walkthrough', width === 393 ? null : 420);
-			await replacePreviousFixtureThread(request, seeded.sessionId);
-			sqlite([['UPDATE threads SET title=? WHERE id=?', [imageThreadTitle, seeded.sessionId]]]);
+			await replacePreviousFixtureThread(request, seeded.threadId);
+			sqlite([['UPDATE threads SET title=? WHERE id=?', [imageThreadTitle, seeded.threadId]]]);
 			const image = '![Mock screen](shots/screen.png)';
 			const from = DOC.indexOf(image);
 			const ids: string[] = [];
+			// Left waiting, as with "Deliver immediately" off, so opening the document has two comments to send.
 			for (const [index, region] of [{ x: 0.1, y: 0.15, w: 0.25, h: 0.2 }, { x: 0.55, y: 0.5, w: 0.25, h: 0.2 }].entries()) {
 				const root = await request.post(`/api/artifacts/${seeded.artifactId}/comments`, {
 					params: { token: TEST_TOKEN },
-					data: { body: index === 0 ? 'Is this the final header?' : 'Does the save button move here?', anchor_text: image, from_off: from, to_off: from + image.length, region, delivery_policy: 'immediate' },
+					data: { body: index === 0 ? 'Is this the final header?' : 'Does the save button move here?', anchor_text: image, from_off: from, to_off: from + image.length, region, delivery_policy: 'document-held' },
 				});
 				expect(root.ok(), await root.text()).toBeTruthy();
 				ids.push((await root.json()).comment.id as string);
 			}
 			tidy(seeded.artifactId);
-			addAgentReply(seeded.artifactId, ids[0], seeded.sessionId, 'Yes, the header is final. I attached the export.');
-			addAgentReply(seeded.artifactId, ids[1], seeded.sessionId, 'It stays where it is; only its label changed.');
-			for (const message of IMAGE_CHAT) await injectMessage(request, seeded.sessionId, message, TEST_TOKEN);
+			addAgentReply(seeded.artifactId, ids[0], seeded.threadId, 'Yes, the header is final. I attached the export.');
+			addAgentReply(seeded.artifactId, ids[1], seeded.threadId, 'It stays where it is; only its label changed.');
+			for (const message of IMAGE_CHAT) await injectMessage(request, seeded.threadId, message, TEST_TOKEN);
 			await loginByUrl(page);
 			if (width <= 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await sidebarThread(page, imageThreadTitle).click();
@@ -865,8 +884,16 @@ for (const theme of ['light', 'dark'] as const) {
 			await expectControlPoints(page, 2, 'above');
 			await holdTimers(page, false);
 			// Opening the document delivers the two pin comments; its header says so, and no notice joins the jump control's cell.
-			await expect(page.locator('.document-header .feedback-controls [role="status"]')).toHaveText(/^2 comments sent/);
+			await expect(headerSentStatus(page)).toHaveText(/^2 comments sent/);
+			await holdTimers(page, true);
+			const entry = page.locator('[data-comments-entry]');
+			await expect(entry.locator('[data-comments-sent] .bar-sent .sent-check')).toBeVisible();
+			await expect(entry.locator('.bar-sent > span')).toHaveCount(width === 393 ? 0 : 1);
+			const sentWidth = (await entry.boundingBox())!.width;
 			await expect(page.locator('.toast').filter({ hasText: /comments? sent/ })).toHaveCount(0);
+			await holdTimers(page, false);
+			await expect(entry.locator('[data-comments-sent]')).toHaveCount(0);
+			expect((await entry.boundingBox())!.width, 'the receipt does not change the control width').toBe(sentWidth);
 
 			await holdTimers(page, true);
 			if (width === 1440) await page.evaluate(() => {
@@ -941,7 +968,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize(size);
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `j4-${theme}-${width}`, LONG_NAME, [11]);
 			await stageWorkspace(page, threadId, doc.docPath, LONG_NAME, 'artifact');
@@ -954,7 +981,7 @@ for (const theme of ['light', 'dark'] as const) {
 			for (let index = 0; index < 11; index += 1) addAgentReply(doc.artifactId, doc.roots[index], threadId, SECTIONS[index].reply, 'Maya Chen — Customer Support Operations');
 			await reloadComments(page, doc.artifactId);
 			// The backend pushes the new queue to the chat beside the document; here it is read again.
-			await page.evaluate(async () => (await import('/src/lib/stores/attentionDock.svelte.ts')).reload());
+			await page.evaluate(async () => (await import('/src/lib/stores/attentionQueueState.svelte.ts')).reload());
 			await expectControl(page, '12 new');
 
 			// Beside the comments pill: both stay whole and clear of each other.
@@ -986,7 +1013,7 @@ for (const [theme, width] of [['light', 1440], ['dark', 393]] as const) {
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: theme });
 		const still = (state: string) => stillPath(width, theme, state);
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `sight-${theme}-${width}`, 'launch-plan.md', [8, 10]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1026,7 +1053,7 @@ for (const [theme, width] of [['light', 1440], ['dark', 393]] as const) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: theme });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, `hidden-${theme}-${width}`, 'launch-plan.md', [2]);
 		await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1061,7 +1088,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `multi-${theme}-${width}`, 'launch-plan.md', [8]);
 			addAgentReply(doc.artifactId, doc.roots[8], threadId, 'The handover is ready.');
@@ -1110,7 +1137,7 @@ test.describe('jump control motion evidence', () => {
 				skipMismatchedProject(width, testInfo.project.name);
 				await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 				await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-				const threadId = await createSession(request, threadTitle);
+				const threadId = await createThread(request, threadTitle);
 				await replacePreviousFixtureThread(request, threadId);
 				const doc = await seedTextDocument(page, request, threadId, `motion-${width}-${reduced}`, 'launch-plan.md', []);
 				await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1172,7 +1199,7 @@ test.describe('the jump control and held Send controls', () => {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1' || !info.project.name.endsWith('mobile'));
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `r5-send-${theme}`, 'launch-plan.md', [8, 10]);
 			await holdDocumentComments(request);
@@ -1181,7 +1208,7 @@ test.describe('the jump control and held Send controls', () => {
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
 			await openThread(page, threadTitle);
 			await expectControl(page, '2 new');
-			const send = headerSend(page);
+			const send = await shownHeaderSend(page);
 			await expect(send).toBeVisible();
 			await page.waitForTimeout(500); // Let the sender's entrance slot finish before measuring.
 			const geometry = await send.evaluate(node => {
@@ -1196,7 +1223,7 @@ test.describe('the jump control and held Send controls', () => {
 			const cdp = await page.context().newCDPSession(page);
 			await cdp.send('DOM.enable'); await cdp.send('CSS.enable');
 			const { root } = await cdp.send('DOM.getDocument');
-			const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.document-header .sending-now button' });
+			const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-doc-comments-drawer] .sending-now button' });
 			expect(nodeId).toBeGreaterThan(0);
 			const beforeColor = await send.evaluate(node => getComputedStyle(node).backgroundColor);
 
@@ -1217,7 +1244,7 @@ test.describe('the jump control and held Send controls', () => {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1' || !info.project.name.endsWith('mobile'));
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `r5-scrim-${reduced}`, 'launch-plan.md', [8, 10]);
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
@@ -1261,13 +1288,14 @@ test.describe('the jump control and the document toolbar', () => {
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1' || !info.project.name.endsWith('mobile'));
 			await page.setViewportSize({ width: 393, height: 852 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const doc = await seedTextDocument(page, request, threadId, `r6-no-held-${theme}`, 'launch-plan.md', [8, 10]);
 			await stageWorkspace(page, threadId, doc.docPath, 'launch-plan.md', 'artifact');
 			await openThread(page, threadTitle);
 			await expectControl(page, '2 new');
-			await expect(page.locator('.document-header .sending-now')).toHaveCount(0);
+			await openComments(page);
+			await expect(headerSend(page)).toHaveCount(0);
 
 		});
 	}
@@ -1276,7 +1304,7 @@ test.describe('the jump control and the document toolbar', () => {
 		test.skip(process.env.CORSIA_E2E_MOCK !== '1' || info.project.name.endsWith('mobile'));
 		await page.setViewportSize({ width: 1600, height: 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const doc = await seedTextDocument(page, request, threadId, 'r6-held-420', 'launch-plan.md', [8, 10]);
 		await holdDocumentComments(request);
@@ -1286,9 +1314,10 @@ test.describe('the jump control and the document toolbar', () => {
 		await openThread(page, threadTitle);
 		await expectControl(page, '2 new');
 		await page.waitForTimeout(600);
+		await openComments(page);
 		const geometry = await headerSend(page).evaluate(node => {
 			const rect = node.getBoundingClientRect();
-			const canvas = node.closest('.document-canvas')!.getBoundingClientRect();
+			const canvas = document.querySelector('.document-canvas')!.getBoundingClientRect();
 			const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
 			return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, canvasX: canvas.x, canvasWidth: canvas.width, whole: rect.x >= canvas.x && rect.right <= canvas.right && rect.y >= canvas.y && rect.bottom <= canvas.bottom, hit: !!hit && (hit === node || node.contains(hit)) };
 		});

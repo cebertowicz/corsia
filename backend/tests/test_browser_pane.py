@@ -98,6 +98,8 @@ def screencast(monkeypatch):
     async def idle_targets(*_args):
         await asyncio.Future()
     monkeypatch.setattr(browser_pane, "watch_targets", idle_targets)
+    # The file-dialog watch opens its own page connection; test_browser_file_chooser_real covers it on real Chrome.
+    monkeypatch.setattr(browser_pane, "watch_file_chooser", idle_targets)
     return cast
 
 
@@ -110,25 +112,33 @@ def test_open_url_accepts_http_and_https_only():
         assert error.value.status_code == 422
 
 
-def test_open_rejects_missing_auth():
+@pytest.mark.asyncio
+async def test_open_rejects_missing_auth():
     with pytest.raises(HTTPException) as error:
-        browser._owned_thread("thread-1")
+        await browser._owned_thread("thread-1")
     assert error.value.status_code == 401
 
 
-def test_open_rejects_foreign_thread(monkeypatch):
-    monkeypatch.setattr(browser, "authenticate", lambda _token: {"id": "user-1"})
+@pytest.mark.asyncio
+async def test_open_rejects_foreign_thread(monkeypatch):
+
+    async def signed_in(_token):
+        return {"id": "user-1"}
+
+    monkeypatch.setattr(browser, "authenticate_async", signed_in)
     monkeypatch.setattr(browser, "get_thread_for_user", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(browser, "get_db", lambda: SimpleNamespace(close=lambda: None))
     with pytest.raises(HTTPException) as error:
-        browser._owned_thread("thread-1", "Bearer valid")
+        await browser._owned_thread("thread-1", "Bearer valid")
     assert error.value.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_stream_closes_for_foreign_thread(monkeypatch):
     pane = FakePane()
-    monkeypatch.setattr(browser_stream, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(browser_stream, "authenticate_async", _auth_stub)
     monkeypatch.setattr(browser_stream, "_user_owns_thread", lambda *_args: False)
     await browser_stream.browser_stream_endpoint(pane, "foreign-thread")
     assert pane.accepted
@@ -167,10 +177,8 @@ class RenderedOwner:
             self.commands.append(tuple(args))
             if tuple(args) == ("get", "cdp-url"):
                 return _raw({"cdpUrl": "ws://browser.test/devtools/browser/1"})
-            if tuple(args) == ("get", "title"):
-                return _raw({"title": "Current"})
-            assert tuple(args) == ("get", "url")
-            return _raw({"url": "https://example.test/current"})
+            assert args[0] == "eval"
+            return _raw({"result": "https://example.test 1.5"})
 
         return await browser_cdp.page_endpoint(run)
 
@@ -200,14 +208,24 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
 
     owner = RenderedOwner()
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
-    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda _endpoint, _expected_url, _title: "ws://page.test/current")
+    monkeypatch.setattr(browser_pane.browser_cdp, "page_targets", lambda _endpoint: [
+        {"url": "https://example.test/current", "webSocketDebuggerUrl": "ws://page.test/current"}])
+    monkeypatch.setattr(browser_pane.browser_cdp, "ran_script",
+                        lambda _tab, _name, ready, _listening: asyncio.sleep(0, ready.set() or True))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_mouse_event", recorder("mouse"))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_key_event", recorder("key"))
-    monkeypatch.setattr(browser_pane.browser_cdp, "watch_page_metadata", no_metadata)
-    connected, inputs = [], []
+    monkeypatch.setattr(browser_pane.browser_page_metadata, "watch_page_metadata", no_metadata)
+    connected, inputs, pressed, ahead = [], [], [], []
     pane_connected = browser_control.pane_connected
-    monkeypatch.setattr(browser_control, "pane_connected", lambda *args, **kwargs: connected.append(args) or pane_connected(*args, **kwargs))
-    monkeypatch.setattr(browser_control, "person_input", inputs.append)
+    monkeypatch.setattr(browser_control, "pane_connected", lambda *args, **kwargs: connected.append((*args, kwargs["page"])) or pane_connected(*args, **kwargs))
+
+    def person_input(thread_id, *, typed=False):
+        inputs.append(thread_id)
+        if typed:
+            pressed.append(delivered[-1][2:])
+
+    monkeypatch.setattr(browser_control, "person_input", person_input)
+    monkeypatch.setattr(browser_control, "person_typing", lambda _thread, **_kind: ahead.append(len(delivered)))
     with pytest.raises(WebSocketDisconnect):
         await browser_stream._relay(pane, "thread-1", "user-1")
     # Every person event reached the page target in the order typed, so nothing could overtake
@@ -215,8 +233,12 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
     assert len(screencast.started) == 1
     # Each one is noted for an open password step's re-probe, which uses this pane's own probe.
     assert inputs == ["thread-1"] * len(click + keys)
-    [(_thread, token, _report, probe)] = connected
+    # Each key press asks for a look for a shown password field before the page has the key, and again once it does.
+    assert pressed == [("keyDown", event["key"]) for event in keys if event["eventType"] == "keyDown"]
+    assert ahead == [len(click) + at for at, event in enumerate(keys) if event["eventType"] == "keyDown"]
+    [(_thread, token, _report, probe, page)] = connected
     assert probe.func is browser_pane.password_probe and probe.args == ("thread-1", token)
+    assert page.func is browser_pane.page_target and page.args == ("thread-1", token)
     assert delivered == [
         ("mouse", "ws://page.test/current", "mousePressed", None),
         ("mouse", "ws://page.test/current", "mouseReleased", None),
@@ -230,13 +252,16 @@ async def test_a_pane_resolves_its_page_target_once_through_the_agent_commands_r
     calls = []
     owner = RenderedOwner()
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
-    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda endpoint, expected_url, title: calls.append((endpoint, expected_url, title)) or "ws://page.test/current")
+    monkeypatch.setattr(browser_pane.browser_cdp, "page_targets", lambda endpoint: calls.append(endpoint) or [
+        {"url": "https://example.test/current", "webSocketDebuggerUrl": "ws://page.test/current"}])
+    monkeypatch.setattr(browser_pane.browser_cdp, "ran_script",
+                        lambda _tab, _name, ready, _listening: asyncio.sleep(0, ready.set() or True))
     browser_pane.clear_page_endpoint("thread-1", "pane-1")
     try:
         assert await browser_pane._page_endpoint("thread-1", "pane-1", "failed") == "ws://page.test/current"
         assert await browser_pane._page_endpoint("thread-1", "pane-1", "failed") == "ws://page.test/current"
-        assert owner.commands == [("get", "cdp-url"), ("get", "url"), ("get", "title")]
-        assert calls == [("ws://browser.test/devtools/browser/1", "https://example.test/current", "Current")]
+        assert [command[0] for command in owner.commands] == ["get", "eval"]
+        assert calls == ["ws://browser.test/devtools/browser/1"]
     finally:
         browser_pane.clear_page_endpoint("thread-1", "pane-1")
 
@@ -481,7 +506,8 @@ async def test_a_newer_pane_size_supersedes_an_older_connections(monkeypatch):
 @pytest.mark.asyncio
 async def test_agent_close_remains_available_while_a_pane_is_connected(monkeypatch):
     closed = []
-    async def close(thread_id):
+    async def close(thread_id, *, agent_close=False):
+        assert agent_close is True
         closed.append(thread_id)
         return "Browser session closed."
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "close_browser", close)
@@ -554,7 +580,9 @@ async def test_has_session_reports_only_an_open_browser():
 
 
 def _authenticated_pane(monkeypatch, *, open_browser):
-    monkeypatch.setattr(browser_stream, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub2(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(browser_stream, "authenticate_async", _auth_stub2)
     monkeypatch.setattr(browser_stream, "_user_owns_thread", lambda *_args: True)
     monkeypatch.setattr(browser_pane, "is_open", lambda _thread_id: asyncio.sleep(0, result=open_browser))
     monkeypatch.setattr(browser_pane, "watch_page_metadata", lambda *_args: asyncio.Future())
@@ -760,7 +788,7 @@ def _password_page_owner(monkeypatch, opened):
 
     async def password_field(endpoint, _known):
         return browser_control.PasswordProbe("visit-1", "login.example.test", frozenset({42}), endpoint,
-                                             present_nodes=frozenset({42}))
+                                             present_nodes=frozenset({42}), shown_nodes=frozenset({42}))
 
     async def open_step(_thread_id, step):
         lifecycle._steps[_thread_id] = step

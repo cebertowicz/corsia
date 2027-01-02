@@ -228,6 +228,14 @@ def _end(item: Settle, reason: str | None, event_refused: bool,
             return None
         if outcome == RETURNED or rule_runs.took(conn, item.event_id, item.owner):
             return outcome, False
+        if outcome == NO_RESULT and item.facts.get("worker_thread"):
+            from infra.failed_wake_surface import failed_wake_reported_to
+
+            turn = last_turn(conn, str(item.facts["worker_thread"]))
+            if turn is not None and turn["status"] == "error" and failed_wake_reported_to(
+                conn, item.owner, turn_id=str(turn["id"]),
+            ):
+                return outcome, False
         workflow = item.facts.get("workflow") or "a workflow"
         said = (f"A rule couldn’t start {workflow}: {stored}" if outcome == REFUSED
                 else f"The agent a rule started for {workflow} returned no result: {reason}")

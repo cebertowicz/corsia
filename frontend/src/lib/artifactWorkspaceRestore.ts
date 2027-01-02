@@ -25,9 +25,11 @@ export function restoreWorkspace(
 	const tabs: ArtifactTab[] = [];
 	for (const entry of value.tabs) {
 		if (!entry || typeof entry !== 'object') continue;
-		// Auxiliary conversations and legacy discussion identities are scoped to
-		// the authenticated browser session and never restored across accounts.
-		if (entry.kind === 'legacy-discussion' || entry.kind === 'subagent') continue;
+		// Auxiliary conversations, legacy discussion identities and decisions are scoped to
+		// the authenticated browser session and never restored across accounts. A decision's
+		// identity is a queue row that only exists while it waits, so a restored tab would
+		// have nothing to read.
+		if (entry.kind === 'legacy-discussion' || entry.kind === 'subagent' || entry.kind === 'decision') continue;
 		if (entry.kind === 'browser' && typeof entry.threadId === 'string') {
 			tabs.push({
 				kind: 'browser',

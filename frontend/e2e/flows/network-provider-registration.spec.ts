@@ -31,7 +31,8 @@ test('@flow:settings @surface:settings network registration shows its endpoint a
 		await openSettingsSection(page, 'Providers'); // the phone opens Settings on its section list
 		// The header button exists whether or not an earlier spec left a provider; the empty state's own button does not.
 		await page.getByRole('button', { name: 'Add provider', exact: true }).click();
-		await page.getByRole('button', { name: /^oMLX on another Mac/ }).click();
+		// On a server that is not a Mac there is no "other" Mac, so the button says "a Mac".
+		await page.getByRole('button', { name: process.platform === 'darwin' ? /^oMLX on another Mac/ : /^oMLX on a Mac/ }).click();
 		const dialog = page.getByRole('dialog').last();
 		await dialog.getByPlaceholder('100.64.1.5  ·  macbook-m4.local').fill('127.0.0.1');
 		await dialog.getByPlaceholder('8000', { exact: true }).fill(String(bound.port));

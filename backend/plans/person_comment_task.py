@@ -18,8 +18,9 @@ from infra.config import WORKSPACE
 from plans import artifact_links, node_states, notifications, review_evidence, review_requests, service, user_ask
 from plans.feedback_items import artifact_name
 from registry import models as registry_models
+from registry.document_supervisor import owner_kind
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
-from registry.shared_principals import document_scope
+from registry.shared_principals import document_scope, scope_conductor
 
 PROVENANCE = 'document.person_comment_task'
 # Close reasons, one per cause; each stays true on the closed node.
@@ -50,7 +51,9 @@ def _owner(db, artifact: dict | None):
     if not artifact or artifact.get('relationship_state') not in OWNER_REGISTRATION_STATES:
         return None
     owner = artifact.get('parent_thread_id')
-    if owner == 'ui':
+    if owner and owner.startswith('project:'):
+        owner = scope_conductor(owner.removeprefix('project:'), db=db)
+    elif owner_kind(owner) == 'person':
         owner = _supervisor(db, artifact)
     return db.execute('SELECT id, user_id, title FROM threads WHERE id=?', (owner,)).fetchone() if owner else None
 
@@ -109,6 +112,18 @@ def _open_task(db, artifact_id: str) -> tuple[str | None, str | None]:
         (artifact_id, PROVENANCE),
     ).fetchone()
     return (str(row['id']), str(row['owner_id'])) if row else (None, None)
+
+
+def documents_with_open_task(db, artifact_ids) -> set[str]:
+    """Of these documents, the ones with an open comment task, in one read."""
+    rows = db.execute(
+        f"""SELECT DISTINCT l.artifact_id FROM plan_node_artifact_links l
+             JOIN plan_nodes n ON n.id=l.node_id
+            WHERE l.provenance=? AND l.artifact_id IN (SELECT value FROM json_each(?))
+              AND {node_states.open_sql('n')}""",
+        (PROVENANCE, json.dumps(list(artifact_ids))),
+    ).fetchall()
+    return {str(row['artifact_id']) for row in rows}
 
 
 def _close(db, node_id: str, reason: str) -> bool:

@@ -11,7 +11,7 @@ from infra import project_repo_policy
 from infra.conductor import set_project_conductor
 from infra.database import get_db
 from infra.measure_registry import REGISTRY
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 
 
 def test_real_repository_api_changes_reconcile_automatically(isolated_db, tmp_path, monkeypatch):
@@ -23,7 +23,7 @@ def test_real_repository_api_changes_reconcile_automatically(isolated_db, tmp_pa
     subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/Example/Repo.git"],
                    check=True, capture_output=True)
-    mk_session("api-owner", project_id="api-project")
+    mk_thread("api-owner", project_id="api-project")
     db = get_db()
     db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('api-project','Screen','t','t')")
     db.commit()
@@ -32,7 +32,9 @@ def test_real_repository_api_changes_reconcile_automatically(isolated_db, tmp_pa
     monkeypatch.setattr(install, "owner_root", lambda owner, project_id, conn: project / ".threads" / owner)
     monkeypatch.setattr(project_repos, "_workspace_dir_for", lambda _: project)
     monkeypatch.setattr(project_repos, "get_db", lambda: db)
-    monkeypatch.setattr(project_repos, "authenticate", lambda _: True)
+    async def _auth_stub(_):
+        return True
+    monkeypatch.setattr(project_repos, "authenticate_async", _auth_stub)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     async def run_now(callback):
         return callback()

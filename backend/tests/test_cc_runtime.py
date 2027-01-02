@@ -938,7 +938,7 @@ class TestDeadChildResume:
         await rt.retire(thread_id)
 
     @pytest.mark.asyncio
-    async def test_feed_none_for_non_cc_session(self, child_db):
+    async def test_feed_none_for_non_cc_thread(self, child_db):
         import subagents.cc_runtime as rt
         child_db.execute(
             "INSERT INTO threads (id, user_id, model, created_at, updated_at) "
@@ -958,9 +958,6 @@ class TestLockLifecycle:
         import subagents.cc_runtime as rt
         import subagents.cc_runtime_lifecycle as lifecycle
 
-        assert rt._finalize is lifecycle.finalize
-        assert rt._emit_logical_close is lifecycle.emit_logical_close
-        assert rt._close_live is lifecycle.retire_live
         assert rt.stop is lifecycle.stop
         assert rt.is_live is lifecycle.is_live
         assert rt.has_pending_or_live is lifecycle.has_pending_or_live
@@ -970,6 +967,7 @@ class TestLockLifecycle:
     async def test_finalize_does_not_touch_spawn_lock(self):
         import types
         import subagents.cc_runtime as rt
+        from subagents import cc_runtime_lifecycle
 
         lock = rt._LIVE.lock("lock-test")
 
@@ -980,7 +978,7 @@ class TestLockLifecycle:
         )
         rt._LIVE.put("lock-test", live_stub)
 
-        rt._finalize("lock-test", lambda s, m: None)
+        cc_runtime_lifecycle.finalize("lock-test", lambda s, m: None)
 
         assert "lock-test" not in rt._LIVE
         assert rt._LIVE.existing_lock("lock-test") is lock, (

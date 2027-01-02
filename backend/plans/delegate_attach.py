@@ -55,14 +55,48 @@ NOT_ATTACHED = (
 )
 
 
+#: What a worker handed a reviewer step reads first, written from the plan, not by the author.
+REVIEWER_BRIEF = (
+    'You are the reviewer for the workflow step "{title}". Judge the work against this step and '
+    "what was asked, not against how its author describes it.\n\nWhat was asked: {intent}\n\n"
+    "The step's check, as of hand-over: {check}"
+)
+REVIEWER_HOW = "\n\nHow to review: {instruction}"
+#: How a reviewer whose verdict settles the step reports it: told here, at hand-over, not in every turn's tool schema.
+REVIEWER_VERDICT = (
+    "\n\nWhen you finish, submit your plan task with request_review and verdict 'pass' or 'fail', "
+    "with your findings in evidence, worst first. The verdict settles the review; you change nothing yourself."
+)
+#: The author's own message, kept as help in finding the work.
+AUTHOR_NOTE = (
+    "From the author, to help you find the work (where it is, what changed); "
+    "it is not what you judge against:\n\n{message}"
+)
+
+
 @dataclass(frozen=True)
 class Step:
-    """The plan task a worker will take over, or already took on a send retry."""
+    """The plan task a worker will take over, or already took on a send retry.
+
+    ``brief`` is a reviewer step's own brief, set on every hand-over of it and left out
+    of a send to the worker already on it.
+    """
 
     plan_id: str
     node_id: str
     title: str
     already_attached: bool = False
+    brief: str | None = None
+
+    def lead(self, message: str, task_line: str) -> str:
+        """The worker's message with the system's ``task_line`` outside the author's text.
+
+        A reviewer step reads its brief, then the task line, then the author's text as a
+        note, so the pointer to the live plan read is never part of what the author wrote.
+        """
+        if self.brief is None:
+            return f"{message}\n\n{task_line}"
+        return f"{self.brief}\n\n{task_line}\n\n{AUTHOR_NOTE.format(message=message)}"
 
 
 def kept(requested: Any) -> bool:
@@ -86,6 +120,8 @@ def choose(parent_thread_id: str, requested: Any, *, db=None) -> Step | None:
 def _choose(
     db, parent_thread_id: str, requested: Any, *, attached_worker: str | None = None,
 ) -> Step | None:
+    from plans import review_settle_script
+
     wanted = requested.strip() if isinstance(requested, str) else None
     plan = db.execute(
         "SELECT id FROM plans WHERE owner_kind='thread' AND owner_id=?",
@@ -101,13 +137,11 @@ def _choose(
                 " your task ids, 'none', or omit it for your current task"
             )
         _require_open(node, attached_worker=attached_worker)
-        return _step(
-            node,
-            already_attached=(
-                attached_worker is not None
-                and node["spawned_thread_id"] == attached_worker
-            ),
+        already = (
+            attached_worker is not None and node["spawned_thread_id"] == attached_worker
+            and not review_settle_script.awaits_new_hand_over(db, node)
         )
+        return _step(node, already_attached=already, brief=None if already else _reviewer_brief(db, node))
     if plan is None:
         return None
     current = selection_validity.attributed_selection(db, parent_thread_id)
@@ -116,7 +150,36 @@ def _choose(
     node = db.execute(
         "SELECT * FROM plan_nodes WHERE id=?", (current["node_id"],),
     ).fetchone()
-    return _step(node) if node["spawned_thread_id"] is None else None
+    return _step(node, brief=_reviewer_brief(db, node)) if node["spawned_thread_id"] is None else None
+
+
+def _reviewer_brief(db, node) -> str | None:
+    """The brief of a workflow step another agent checks, from the step and its run's intent.
+
+    The check comes from the plan so the reviewer does not inherit the author's
+    framing of the work. None for any other task.
+    """
+    from plans import handoff_brief, intent_creation, workflow_fields
+    from plans.close_next_bounds import REVISION_BRIEF_MAX_BYTES
+
+    if node["workflow_step"] is None or workflow_fields.creation_payload(db, str(node["id"])).get("workflow_by") != "reviewer":
+        return None
+    source = intent_creation.canonical(db, str(node["id"]))
+    brief = REVIEWER_BRIEF.format(
+        title=node["title"], intent=source["intent"] or source["title"], check=node["acceptance_criteria"],
+    )
+    if node["description"]:
+        # The worker reads from its own plan, never the step's, so a cut names the step's thread.
+        field = handoff_brief.bounded_field(db, node, own_plan_id="")
+        brief += REVIEWER_HOW.format(
+            instruction=field(str(node["description"]), REVISION_BRIEF_MAX_BYTES, what="description"),
+        )
+    from plans import review_settle
+
+    # Every review step's reviewer hands in a verdict, including one its settle script settles.
+    if review_settle.review_step(workflow_fields.creation_payload(db, str(node["id"]))):
+        brief += REVIEWER_VERDICT
+    return brief
 
 
 def _require_open(node, *, attached_worker: str | None = None) -> None:
@@ -143,9 +206,9 @@ def is_doing_open_step(db, thread_id: str, node_id: str) -> bool:
     ).fetchone() is not None
 
 
-def _step(node, *, already_attached: bool = False) -> Step:
+def _step(node, *, already_attached: bool = False, brief: str | None = None) -> Step:
     return Step(
-        str(node["plan_id"]), str(node["id"]), str(node["title"]), already_attached,
+        str(node["plan_id"]), str(node["id"]), str(node["title"]), already_attached, brief,
     )
 
 
@@ -156,7 +219,9 @@ def choose_for_send(
 
     Only a task the caller names is handed over, and only to a worker it
     started that holds no other open task; anything else raises
-    ``PlanInputError`` so nothing is sent.
+    ``PlanInputError`` so nothing is sent. A worker already on the task takes it
+    over again only when its review is left with nothing to settle it
+    (``review_settle_script.awaits_new_hand_over``).
     """
     wanted = requested.strip() if isinstance(requested, str) else ""
     if not wanted or kept(wanted):
@@ -173,9 +238,9 @@ def choose_for_send(
         step = _choose(
             connection, parent_thread_id, wanted, attached_worker=child_thread_id,
         )
-        if step is not None and step.already_attached:
+        if step is None or step.already_attached:
             return step
-        if has_open_structured_attachment(child_thread_id, db=connection):
+        if has_open_structured_attachment(child_thread_id, besides=step.node_id, db=connection):
             raise PlanInputError(
                 f"worker {child_thread_id} still holds an open task; settle or"
                 " close it before handing it another, or send without plan_node_id"
@@ -198,31 +263,41 @@ def send_note(parent_thread_id: str, child_thread_id: str, *, db=None) -> str | 
 
 def hand_over(
     step: Step, child_thread_id: str, parent: dict, *, via: str = "delegate_task", db=None,
+    version: str | None = None,
 ):
     """Attach the worker to ``step`` as the caller, through the one attach path."""
     with service._connection(db) as connection:
-        return _hand_over(connection, step, child_thread_id, parent, via)
+        return _hand_over(connection, step, child_thread_id, parent, via, version)
 
 
-def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str):
+def _hand_over(db, step: Step, child_thread_id: str, parent: dict, via: str,
+               version: str | None = None):
     revision = db.execute(
         "SELECT revision FROM plan_nodes WHERE id=?", (step.node_id,),
     ).fetchone()["revision"]
+    params: dict = {
+        "node_id": step.node_id,
+        "expected_revision": int(revision),
+        "spawned_thread_id": child_thread_id,
+    }
+    from plans import review_settle_script
+
+    # The boundary decides whether this step needs a version; a blank one names none,
+    # and is left out so it reads there as absent, not as a malformed field.
+    named = review_settle_script.named_version(version)
+    if named is not None:
+        params["version"] = named
     return mutate(
         step.plan_id,
         "attach_spawned_thread",
-        {
-            "node_id": step.node_id,
-            "expected_revision": int(revision),
-            "spawned_thread_id": child_thread_id,
-        },
+        params,
         actor=PlanActor(
             thread_id=str(parent["id"]),
             user_id=str(parent["user_id"] or ""),
             project_id=parent.get("project_id"),
         ),
         provenance=f"tool.{via}",
-        mutation_id=automated_mutation_keys.attach(via, child_thread_id, step.node_id),
+        mutation_id=automated_mutation_keys.attach(via, child_thread_id, step.node_id, int(revision)),
         db=db,
     )
 

@@ -257,7 +257,7 @@ describe('RailScopedSection agent zone', () => {
 		expect(text).not.toContain('Visible Chat');
 	});
 
-	it('shows the conductor spinner when its hidden session is active', () => {
+	it('shows the conductor spinner when its hidden thread is active', () => {
 		applyLifecycle('conductor-1', CONDUCTOR_TURN);
 		renderRail();
 

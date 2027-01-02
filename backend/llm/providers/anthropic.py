@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 import json_repair
@@ -34,6 +34,9 @@ from llm.providers.anthropic_translation import (
     _translate_tools_for_anthropic_sdk,
 )
 
+if TYPE_CHECKING:
+    from llm.router import LLMResponse
+
 __all__ = [
     "anthropic_completion",
     "_adaptive_thinking_kwargs", "_effort_enum_for", "_effort_level_from",
@@ -53,9 +56,9 @@ _SDK_MAX_RETRIES = 0
 #: The Messages API requires ``max_tokens``, so this adapter cannot omit it the
 #: way the generic and OpenAI transports do (#1043). It is the one output limit
 #: CORSIA sends without a caller budget; no sampling knob is ever sent. The
-#: ceiling comes from the model's own catalog maximum; this anchor is only the
-#: floor used when the catalog reports none. Discovering a real per-model
-#: maximum is #1287.
+#: limit is the model's own catalog maximum. This value is sent only when the
+#: catalog has none, as for a model on a server the person added: a number above
+#: what that server allows can get the whole request refused.
 _REQUIRED_MAX_TOKENS_FALLBACK = 8192
 
 
@@ -122,7 +125,7 @@ async def anthropic_completion(
         on_reasoning_chunk=on_reasoning_chunk,
         on_content_chunk=on_content_chunk,
         on_tool_call_chunk=on_tool_call_chunk, on_response_started=on_response_started,
-        retry_transient_errors=retry_transient_errors,
+        retry_transient_errors=retry_transient_errors, api_base=api_base,
     )
     # Adaptive models carry the mapped level; a budget model carries the level
     # that produced its budget; nothing in the request means nothing was sent.
@@ -145,7 +148,7 @@ async def _messages_with_retries(
     on_reasoning_chunk,
     on_content_chunk,
     on_tool_call_chunk, on_response_started,
-    retry_transient_errors: bool,
+    retry_transient_errors: bool, api_base: str | None = None,
 ) -> "LLMResponse":
     """Dispatch with transient retries and the I7 overflow discovery re-entry."""
     from llm.router import _is_transient_error, provider_error_response
@@ -161,10 +164,10 @@ async def _messages_with_retries(
                     on_reasoning_chunk=on_reasoning_chunk,
                     on_content_chunk=on_content_chunk,
                     on_tool_call_chunk=on_tool_call_chunk,
-                    on_response_started=on_response_started,
+                    on_response_started=on_response_started, api_base=api_base,
                 )
             response = await client.messages.create(**create_kwargs)
-            return _parse_response(response, model=model)
+            return _parse_response(response, model=model, api_base=api_base)
         except Exception as e:
             from llm.base import _humanize_error
             from llm.provider_overflow import (
@@ -229,7 +232,7 @@ def _is_transient_anthropic_error(e: Exception) -> bool:
     return False
 
 
-def _parse_response(response: Any, *, model: str) -> "LLMResponse":
+def _parse_response(response: Any, *, model: str, api_base: str | None = None) -> "LLMResponse":
     """Translate an Anthropic SDK ``Message`` into an ``LLMResponse``.
 
     Maps ``stop_reason`` to the OpenAI-flavoured ``finish_reason`` strings
@@ -280,7 +283,7 @@ def _parse_response(response: Any, *, model: str) -> "LLMResponse":
             ))
 
     finish_reason = _map_stop_reason(getattr(response, "stop_reason", None))
-    usage = _annotate_usage(_parse_usage(getattr(response, "usage", None)), model)
+    usage = _annotate_usage(_parse_usage(getattr(response, "usage", None)), model, api_base)
     reasoning_content = "".join(reasoning_parts) or None
     reasoning_provenance: dict[str, Any] | None = None
     reported_model = (

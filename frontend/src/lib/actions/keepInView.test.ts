@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keepInView } from './keepInView';
+import { onReaderPlaced } from '$lib/components/messageListScrollControl';
 
 // A sheet's scroller whose visible height can shrink while its content stays put, a card at the end of that content,
 // and the card's reply field. Geometry is in content pixels; the scroller's top sits at a fixed place on screen.
@@ -52,6 +53,48 @@ function sheet() {
 }
 
 describe('keepInView', () => {
+	it('gives up the room it leaves clear under a field only as far as the field itself needs it', () => {
+		const clearance = (room: number) => {
+			height = room;
+			const { field } = sheet();
+			const action = keepInView(field, { enabled: false, clearAfter: 70 });
+			action.update({ enabled: true, clearAfter: 70 });
+			const margin = parseFloat(field.style.scrollMarginBlockEnd);
+			action.destroy();
+			document.body.replaceChildren();
+			return margin;
+		};
+		// The field is 40px tall: with 100px of room it leaves 60px, not 70, so the whole field stays in view.
+		expect(clearance(100)).toBe(60);
+		expect(clearance(497)).toBe(70);
+		// A field taller than the room keeps the whole clearance, so its end and the line under it show.
+		expect(clearance(30)).toBe(70);
+	});
+
+	it('gives up the end margin the field\'s own CSS asks for the same way, so a field that fits is never cut at its top', () => {
+		const clearance = (room: number) => {
+			height = room;
+			const { field } = sheet();
+			// jsdom computes no scroll margins, so the field's stylesheet margin (ReplyField's 4px) is read through a stub.
+			const computed = window.getComputedStyle;
+			const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+				const real = computed(element, pseudo);
+				return element === field ? new Proxy(real, { get: (target, key) => key === 'scrollMarginBlockEnd' ? '4px' : Reflect.get(target, key) }) : real;
+			});
+			const action = keepInView(field, { enabled: false });
+			spy.mockRestore();
+			action.update({ enabled: true });
+			const margin = parseFloat(field.style.scrollMarginBlockEnd);
+			action.destroy();
+			document.body.replaceChildren();
+			return margin;
+		};
+		// A 40px field in 41.5px of room keeps one whole pixel under it, not four.
+		expect(clearance(41.5)).toBe(1);
+		expect(clearance(497)).toBe(4);
+		expect(clearance(30)).toBe(4);
+	});
+
 	it('keeps a picked card in view while its sheet shrinks, though its own scroll is read only after a further shrink', () => {
 		const { owner, card, field, reveals, shrink } = sheet();
 		const action = keepInView(field, { enabled: false, whole: card });
@@ -80,6 +123,32 @@ describe('keepInView', () => {
 		shrink(290);
 		expect(reveals).toHaveBeenCalledTimes(1);
 		action.destroy();
+	});
+
+	// A scroll the browser makes on its own after a sheet's last shrink reads the field as below the end (the sheet is
+	// 290 tall, the field's end is at 490), and the resize that follows is the last one: the reveal that would correct it
+	// must still run when the field has focus, and must not when the person is reading elsewhere.
+	const scrolledByTheBrowserThenResized = (focused: boolean) => {
+		height = 290;
+		const { owner, card, field, reveals, shrink } = sheet();
+		const action = keepInView(field, { enabled: false, whole: card });
+		action.update({ enabled: true, whole: card });
+		expect(reveals).toHaveBeenCalledTimes(1);
+		if (focused) field.focus();
+		expect(document.activeElement === field).toBe(focused);
+		scrollTop = 0;
+		owner.dispatchEvent(new Event('scroll'));
+		shrink(290);
+		action.destroy();
+		return reveals;
+	};
+
+	it('brings a focused field back on a resize even after a scroll of the browser\'s own read it as out of view', () => {
+		expect(scrolledByTheBrowserThenResized(true)).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not bring an unfocused field back on that same resize', () => {
+		expect(scrolledByTheBrowserThenResized(false)).toHaveBeenCalledTimes(1);
 	});
 
 	it('brings the field back when the person types at its end, and not when they type inside it', () => {
@@ -150,6 +219,24 @@ describe('keepInView', () => {
 		keyboardUp(700);
 		expect(field.getBoundingClientRect().bottom).toBe(700);
 		expect(scrollTop).toBe(359);
+		action.destroy();
+	});
+
+	it('tells the transcript it placed the reader, for typing and for the keyboard, and only when it moved the transcript', () => {
+		const { owner, field, action, keyboardUp } = readingWithKeyboard();
+		const placed = vi.fn();
+		const stop = onReaderPlaced(owner, placed);
+		field.focus();
+		field.dispatchEvent(new Event('input'));
+		expect(placed).not.toHaveBeenCalled(); // the field was in view already
+		scrollTop = 100; // a streaming reply carried the field off
+		field.dispatchEvent(new Event('input'));
+		expect(scrollTop).toBe(0);
+		expect(placed).toHaveBeenCalledTimes(1);
+		keyboardUp(700);
+		expect(scrollTop).toBe(359);
+		expect(placed).toHaveBeenCalledTimes(2);
+		stop();
 		action.destroy();
 	});
 

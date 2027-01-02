@@ -126,6 +126,34 @@ async def test_stop_while_count_is_off_loop_cannot_admit_a_write(ownership_scope
 
 @pytest.mark.asyncio
 async def test_damage_first_found_by_eviction_compaction_retires_publisher(ownership_scope, tmp_path, monkeypatch):
+    await evict_damaged_store(ownership_scope, tmp_path, monkeypatch)
+
+
+@pytest.mark.asyncio
+async def test_compaction_damage_retires_publisher_when_its_job_ends_before_being_chained(
+        ownership_scope, tmp_path, monkeypatch):
+    # On Python 3.14 (not 3.11) a job already done when asyncio chains its result
+    # resumes the awaiting coroutine at once, before the store's queued damage
+    # callback; a free-threaded worker can finish that early. Make it finish first.
+    import concurrent.futures
+    loop_type = type(asyncio.get_running_loop())
+    real = loop_type.run_in_executor
+    def run_in_executor(self, executor, func, *args):
+        # to_thread submits functools.partial(context.run, job, *job_args).
+        job = (getattr(func, "args", ()) or (None,))[0]
+        if getattr(job, "__name__", "") != "compact":
+            return real(self, executor, func, *args)
+        done = concurrent.futures.Future()
+        try:
+            done.set_result(func(*args))
+        except Exception as error:
+            done.set_exception(error)
+        return asyncio.wrap_future(done, loop=self)
+    monkeypatch.setattr(loop_type, "run_in_executor", run_in_executor)
+    await evict_damaged_store(ownership_scope, tmp_path, monkeypatch)
+
+
+async def evict_damaged_store(ownership_scope, tmp_path, monkeypatch):
     manager, entry, _ = await opened(ownership_scope, tmp_path, monkeypatch)
     actor = WriteActor(ownership_scope["owner"], "project-alpha")
     try:

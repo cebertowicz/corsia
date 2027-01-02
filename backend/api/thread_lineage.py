@@ -1,4 +1,4 @@
-"""Tool-lineage fetch for the session-messages pager: result children of the selected anchors."""
+"""Tool-lineage fetch for the thread-messages pager: result children of the selected anchors."""
 
 from __future__ import annotations
 

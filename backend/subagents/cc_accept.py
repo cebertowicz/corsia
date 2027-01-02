@@ -17,13 +17,12 @@ from core.turn_core import (
     bind_preadmitted_turn, persist_turn_start_bound, terminal_error_detail,
 )
 from core.turn_activity import turn_activity_frame
+from infra.send_types import StoppedBeforeWrite
 from subagents import cc_trust
 from subagents.cc_process_exit import _CommittedTerminalFailure, claim_terminal
-from subagents.cc_event_context_usage import (
-    consume_and_attach_terminal_context_usage,
-)
+from subagents.cc_event_context_usage import consume_and_attach_terminal_context_usage
 from subagents.cc_input_settlement import settle_input_delivery, settle_unverified_input_write
-from subagents.cc_runtime_errors import ResumeVerdictOwnsWrite
+from subagents.cc_runtime_errors import CCProcessExitedBeforeWrite, ResumeVerdictOwnsWrite
 from subagents.cc_runtime_state import Broadcast, _Live, activate_bound_turn
 
 log = logging.getLogger("subagents.cc_runtime")
@@ -94,6 +93,7 @@ def _bind_turn(live: _Live, frame, identity: TurnIdentity) -> None:
     live.last_assistant_message_id = None
     live.last_call_usage = None
     live.turn_usage = None
+    live.provider_refused_reset_at = None
     live.unreceipted_calls = 0
     live.reasoning_provenance = None
     live.reasoning_provider_message_id = None
@@ -115,6 +115,7 @@ async def _admit_turn(
     def unbind(identity: TurnIdentity) -> None:
         if live.corsia_turn == identity:
             live.corsia_turn = None
+            live.checkpoint_wait_scope = CheckpointWaitScope()  # a Stop of this Turn is not the next one's
 
     if preadmitted_turn is not None:
         if preadmitted_turn.turn_id != turn_id:
@@ -190,9 +191,7 @@ async def _feed_frame(
     async with live.event_lock:
         try:
             if live.checkpoint_wait_scope.stop_requested:
-                raise asyncio.CancelledError(
-                    "Claude Code Stop requested before provider write"
-                )
+                raise asyncio.CancelledError("Claude Code Stop requested before provider write")
             feed_kwargs: dict[str, Any] = (
                 {"media_projection": media_projection}
                 if media_projection is not None else {}
@@ -212,11 +211,27 @@ async def _feed_frame(
         except BaseException as error:
             if not observation.write_observed:
                 stopped = live.checkpoint_wait_scope.stop_requested
+                if not stopped and live.resume_verdict is not None and isinstance(
+                    error, (CCProcessExitedBeforeWrite, BrokenPipeError, ConnectionResetError)
+                ):
+                    async def fail_prewrite(cause: BaseException = error) -> TurnSettlement:
+                        if settle_delivery_terminal is not None:
+                            await settle_delivery_terminal("error", terminal_error_detail(cause) or None)
+                        await _report_prewrite_failure(thread_id, live, identity, cause, bcast)
+                        raise AssertionError("prewrite failure did not terminate the turn")
+
+                    async def cancel_prewrite() -> None:
+                        if settle_delivery_terminal is not None:
+                            await settle_delivery_terminal("cancelled", None)
+
+                    raise ResumeVerdictOwnsWrite(identity, error, fail_prewrite, cancel_prewrite) from error
                 if settle_delivery_terminal is not None:
                     outcome = "cancelled" if stopped or isinstance(error, asyncio.CancelledError) else "error"
                     await settle_delivery_terminal(outcome, terminal_error_detail(error) or None)
                 if not stopped:
                     await _report_prewrite_failure(thread_id, live, identity, error, bcast)
+                elif not isinstance(error, asyncio.CancelledError):  # Stop landed inside feed: not a failed send
+                    raise StoppedBeforeWrite from error
             if observation.write_observed and (
                 not observation.accepted or settle_delivery is not None
             ):
@@ -281,7 +296,7 @@ async def _report_prewrite_failure(
     outcome = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
     barrier = live.turn_terminal
     terminal = await claim_terminal(
-        live, outcome, terminal_error_detail(error), identity=identity, defer_drive=True,
+        live, outcome, terminal_error_detail(error), identity=identity, defer_drive=True, failed_start=True,
     )
     assert isinstance(terminal, TurnSettlement)
     try:

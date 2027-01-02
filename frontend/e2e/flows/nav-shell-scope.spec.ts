@@ -38,18 +38,19 @@ test.describe('@flow:nav-shell @surface:navigation v2 shell — project scope + 
 
 		await page.getByRole('button', { name: /Jump to/ }).click();
 		await expect(page.locator('.palette')).toBeVisible();
-		const projRow = page.locator('.palette .res').filter({ hasText: projName });
+		// The project row reads exactly its own name; the conductor row reads '<name> Conductor', so match the label exactly.
+		const projRow = page.locator('.palette .res').filter({ has: page.locator('.res-label', { hasText: new RegExp(`^${projName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
 		await expect(projRow).toBeVisible({ timeout: 10_000 });
 
 		await projRow.click();
 		await expect(page.locator('.palette')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Back to workspace' })).toBeVisible({ timeout: 10_000 });
-		// A project's Activity carries no right pane; the project's name shows in the main column beside the Activity heading.
-		await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible();
+		// A project's Activity carries no right pane; the project's name shows in the main column. The app header names Activity.
+		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 		await expect(page.locator('main').first()).toContainText(projName);
 
-		// Session creation is Send/Queue-only (#611/#612 removed create-on-keystroke);
-		// actually send so a scoped session is created (a bare fill no longer does).
+		// Thread creation is Send/Queue-only (#611/#612 removed create-on-keystroke);
+		// actually send so a scoped thread is created (a bare fill no longer does).
 		// A project opens on its Activity, so start the chat from New chat.
 		await page.getByRole('button', { name: 'New chat' }).first().click();
 		await sendChatMessage(page, `scoped hello ${stamp}`);
@@ -79,7 +80,7 @@ test.describe('@flow:nav-shell @surface:navigation v2 shell — project scope + 
 		expect((after.threads || []).find((x: any) => x.id === looseId)?.project_id).toBe(projId);
 	});
 
-	test('palette keyboard nav: ↓↓ + Enter selects a project across sections', async ({ page, request }) => {
+	test('palette keyboard nav: ↓ and ↑ cross sections, and Enter opens the project', async ({ page, request }) => {
 		test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'keyboard model is viewport-independent; verified on desktop');
 
 		const stamp = Date.now();
@@ -93,18 +94,20 @@ test.describe('@flow:nav-shell @surface:navigation v2 shell — project scope + 
 		await expect(page.locator('.palette')).toBeVisible();
 
 		await page.locator('.palette input').fill(projName);
-		await expect(page.locator('.palette .res').filter({ hasText: projName })).toBeVisible({ timeout: 10_000 });
+		await expect(page.locator('.palette .res').filter({ has: page.locator('.res-label', { hasText: new RegExp(`^${projName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) })).toBeVisible({ timeout: 10_000 });
 
+		// The palette opens with the project row selected and the conductor rows list each project's
+		// conductor (#1689): one ArrowDown crosses to '<name> Conductor', ArrowUp returns to the project.
 		await page.keyboard.press('ArrowDown');
-		await page.keyboard.press('ArrowDown');
-		await page.keyboard.press('ArrowDown');
-		await expect(page.locator('.palette .res.sel')).toContainText(projName);
+		await expect(page.locator('.palette .res.sel .res-label')).toHaveText(`${projName} Conductor`);
+		await page.keyboard.press('ArrowUp');
+		await expect(page.locator('.palette .res.sel .res-label')).toHaveText(projName);
 
 		await page.keyboard.press('Enter');
 		await expect(page.locator('.palette')).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Back to workspace' })).toBeVisible({ timeout: 10_000 });
-		// A project's Activity carries no right pane; the project's name shows in the main column beside the Activity heading.
-		await expect(page.getByRole('heading', { name: 'Activity', level: 1 })).toBeVisible();
+		// A project's Activity carries no right pane; the project's name shows in the main column. The app header names Activity.
+		await expect(page.locator('.shell-header .h-title')).toHaveText('Activity');
 		await expect(page.locator('main').first()).toContainText(projName);
 	});
 });

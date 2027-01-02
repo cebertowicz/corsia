@@ -22,8 +22,10 @@ from PIL import Image
 from doceditor import diagram_pins, live_events
 from doceditor.comment_action_errors import CommentActionError
 from doceditor.document_scope import ProjectNotFound, scope_bases
+from doceditor.image_label import image_label
 from doceditor.image_markup import Mark, Region, check_markable, render_marked_image
 from infra.database import write_transaction
+from infra.fs_durability import write_atomic
 from infra.passive_changes import append_thread_context_note
 from infra.write_effects import after_commit
 from registry import models as registry_models
@@ -43,7 +45,8 @@ _EPSILON = 1e-6
 # What a marked-up copy can fail with: a missing or unreadable file, a format
 # Pillow cannot decode, or an image past the decode budget.
 RENDER_ERRORS = (OSError, ValueError, Image.DecompressionBombError)
-_REFUSED = {"missing": "could not be found", "outside": "is outside this document's scope", "not_file": "is not a file"}
+# The composer shows these to the person: "Couldn’t" is the failure phrase, and the roots ``scope_bases`` reads are a project or workspace.
+_REFUSED = {"missing": "couldn’t be found", "outside": "isn’t in this project or workspace", "not_file": "isn’t a file"}
 
 
 def parse_region(value: Any) -> tuple[float, float, float, float]:
@@ -137,7 +140,7 @@ def checked_image(db, path: str, bases: list[Path]) -> Path:
     try:
         return checked_read(path, bases, db=db)
     except ReadRefused as exc:
-        raise CommentActionError("region_target", f"the image {path} {_REFUSED[exc.reason]}.") from exc
+        raise CommentActionError("region_target", f"the image {image_label(path)} {_REFUSED[exc.reason]}.") from exc
 
 
 def comment_image(db, row: Mapping[str, Any], path: str | None, bases: list[Path]) -> Path | None:
@@ -298,9 +301,7 @@ def _save(png: bytes, target: Path) -> None:
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_suffix(".png.partial")
-    partial.write_bytes(png)
-    partial.replace(target)
+    write_atomic(target, png)
 
 
 def annotate_delivery(db, items: list[dict], *, path: str | None, reader_thread_id: str, batch_id: str) -> None:

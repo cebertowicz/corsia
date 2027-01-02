@@ -17,12 +17,14 @@ import os
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
+from infra.log_files import logs_dir
 from infra.platform_paths import (
     LegacyRuntimePaths,
     WorkspaceSelection,
     default_state_root,
     load_bootstrap,
     runtime_db_paths,
+    stat_bootstrap,
     validate_workspace_state_separation,
 )
 
@@ -30,13 +32,8 @@ BOOTSTRAP_CONFIG_PATH = Path.home() / ".corsia" / "config.json"
 
 
 def _bootstrap_config_status() -> bool | None:
-    """Whether the bootstrap config exists: True/False, or None if a sandbox
-    denies even a stat of it (pathlib's ``exists()`` only swallows
-    ENOENT-class errnos, not EPERM)."""
-    try:
-        return BOOTSTRAP_CONFIG_PATH.exists()
-    except PermissionError:
-        return None
+    """Whether the bootstrap config exists, or None if it may not be looked at."""
+    return stat_bootstrap(BOOTSTRAP_CONFIG_PATH)
 
 
 def _sandboxed_bootstrap_denial_error() -> RuntimeError:
@@ -281,7 +278,12 @@ _OP_DIR = STATE_ROOT
 DB_PATH, ANALYTICS_DB_PATH, UPLOADS_DIR = runtime_db_paths(_OP_DIR)
 # CORSIA's own captured log records (``infra.otel_logs``); never corsia.db.
 OTEL_LOGS_DB_PATH = _OP_DIR / "otel_logs.db"
-LOGS_DIR = _OP_DIR / "logs"
+# A disposable test instance (CORSIA_TEST_MODE=1; the real launchers unset it)
+# keeps every log under its own state root: it must never write the person's
+# ~/Library/Logs, and the agent sandbox that starts such instances denies it.
+LOGS_DIR = _OP_DIR / "logs" if os.environ.get("CORSIA_TEST_MODE") == "1" else logs_dir(_OP_DIR)
+# Lifecycle result files remain inside the state floor.
+STATE_LOGS_DIR = _OP_DIR / "logs"
 RUNTIME_DIR = _OP_DIR / "runtime"
 FRONTEND_DIR = Path(__file__).parent.parent.parent / "frontend" / "dist"
 

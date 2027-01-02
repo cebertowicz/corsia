@@ -14,9 +14,7 @@ from pathlib import Path
 from loguru import logger
 
 from core.workspace_scaffolding import (
-    AtomicRenameUnavailableError,
     ScaffoldOwnership,
-    atomic_rename_noreplace,
     remove_owned_scaffold,
     scaffold_project,
 )
@@ -30,6 +28,8 @@ from api.source_entry_ownership import (
 )
 from infra import config
 from infra.database import TransactionOwnershipError, write_transaction
+from infra.git_pointer import git_directory, read_pointer
+from infra.project_folder import project_folder
 from infra.project_repo_policy import (
     branch_pin_support_error,
     current_repo_branch,
@@ -68,23 +68,6 @@ def validate_bootloader_files(workspace_dir: Path, files: list) -> str | None:
     return None
 
 
-def _slugify(name: str) -> str:
-    """Convert a project name to its workspace directory slug."""
-    slug = name.lower().replace(" ", "-")
-    if (
-        not slug
-        or slug in {".", ".."}
-        or Path(slug).name != slug
-        or "/" in slug
-        or "\\" in slug
-        or "\x00" in slug
-    ):
-        raise ValueError(
-            "Project name must produce a single directory name inside projects/"
-        )
-    return slug
-
-
 def _scaffold_project_workspace(
     name: str,
     description: str,
@@ -92,7 +75,7 @@ def _scaffold_project_workspace(
     with_ownership: bool = False,
 ) -> Path | tuple[Path, ScaffoldOwnership]:
     """Create ``<workspace>/projects/<slug>/`` with the canonical layout."""
-    workspace_dir = config.WORKSPACE / "projects" / _slugify(name)
+    workspace_dir = project_folder(name)
     return scaffold_project(
         workspace_dir,
         name=name,
@@ -144,19 +127,13 @@ def list_source_repos(workspace_dir: Path) -> list[dict]:
 
 
 def _repo_row(name: str, path: Path, kind: str, missing: bool) -> dict:
-    git_dir = path / ".git"
-    is_repo = (not missing) and git_dir.exists()
+    is_repo = (not missing) and (path / ".git").exists()
     branch = None
-    if is_repo:
-        try:
-            head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
-            branch = (
-                head.removeprefix("ref: refs/heads/")
-                if head.startswith("ref:")
-                else head[:8]
-            )
-        except OSError:
-            branch = None
+    git_dir = git_directory(path) if is_repo else None
+    head = read_pointer(git_dir / "HEAD") if git_dir else None
+    # With reftable storage the real HEAD is in Git's tables, and this file holds a fixed placeholder.
+    if head is not None and (head := head.strip()) != "ref: refs/heads/.invalid":
+        branch = head.removeprefix("ref: refs/heads/") if head.startswith("ref:") else head[:8]
     return {
         "name": name,
         "path": str(path),
@@ -319,14 +296,14 @@ def initialize_project(
     repo_path_str: str | None = None,
     accent_color: str | None = None,
     user_id: str,
-    conductor_model: str | None,
+    conductor_model: str | None, actor_thread_id: str | None = None,
 ) -> dict:
     """Create a project row, workspace scaffold, repo link, and doc roots.
 
     ``user_id`` is the account the project's conductor thread belongs to; a
     project is created with its conductor, so there is no caller without one.
     ``conductor_model`` is that thread's selector; each caller states it
-    (``infra.conductor.ensure_project_conductor``).
+    (``infra.conductor.ensure_project_conductor``, with ``actor_thread_id``).
     """
     transition = (
         repo_policy_transition(active_process_count=_active_owned_process_count)
@@ -341,7 +318,7 @@ def initialize_project(
             repo_path_str=repo_path_str,
             accent_color=accent_color,
             user_id=user_id,
-            conductor_model=conductor_model,
+            conductor_model=conductor_model, actor_thread_id=actor_thread_id,
         )
 
 
@@ -365,7 +342,7 @@ def _initialize_project(
     repo_path_str: str | None,
     accent_color: str | None,
     user_id: str,
-    conductor_model: str | None,
+    conductor_model: str | None, actor_thread_id: str | None = None,
 ) -> dict:
     """Perform project creation inside any required policy transition."""
     if db.in_transaction:
@@ -425,7 +402,7 @@ def _initialize_project(
                 register_prepared_repo_policy(policy, db=db)
             _write_doc_roots(db, project_id, doc_roots)
             from infra.conductor import ensure_project_conductor
-            ensure_project_conductor(project_id, user_id, model=conductor_model, db=db)
+            ensure_project_conductor(project_id, user_id, model=conductor_model, actor_thread_id=actor_thread_id, db=db)
             enforce_scaffold_ownership(config.WORKSPACE, project_id, db=db)
             if linked_identity is not None:
                 require_source_entry(linked_identity)

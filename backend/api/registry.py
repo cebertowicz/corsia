@@ -14,7 +14,7 @@ The thread pane, reconcile and relocate routes live in
 ``api/registry_pane.py``; explicit ownership transfer lives in
 ``api/registry_ownership.py``.
 
-Ownership is checked the same way as the rest of the session routes.
+Ownership is checked the same way as the rest of the thread routes.
 """
 
 from __future__ import annotations
@@ -23,13 +23,13 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from infra.auth import (
-    authenticate,
+    RequestToken,
+    authenticate_async,
     is_owner_sentinel,
     may_access_artifact,
-    owns_thread,
 )
 from infra.database import get_db, write_transaction
-from infra.db_async import run_in_db
+from infra.db_async import run_in_db, run_read
 from infra.queries import get_project, get_thread_for_user
 from registry import models, pinning, service
 from registry.identity_bridge import OWNER_REGISTRATION_STATES
@@ -57,7 +57,7 @@ async def get_project_artifacts(
     project's sentinel-owned rows (bootload designations). Defaults to the
     active, durable-retention view; ``type=document`` is the documents lens.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -136,7 +136,7 @@ async def register_artifact(token: str, body: RegisterBody):
     (registering something already owned does not re-home it). A path outside
     the registrable roots is a loud 400.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not (body.integration.strip() and body.type.strip() and body.external_id.strip()):
@@ -176,7 +176,7 @@ async def register_artifact(token: str, body: RegisterBody):
         )
     except models.RetentionChangeDenied as exc:
         raise HTTPException(400, str(exc)) from exc
-    service.notify_changed(row or {
+    await run_read(service.notify_changed, row or {
         "integration": body.integration,
         "type": body.type,
         "external_id": body.external_id,
@@ -204,14 +204,14 @@ async def register_artifact(token: str, body: RegisterBody):
 
 @router.get("/artifacts/resolve")
 async def resolve_artifact(
-    token: str,
+    token: RequestToken,
     integration: str | None = None,
     type: str | None = None,
     external_id: str | None = None,
     path: str | None = None,
 ):
     """Resolve an exact identity or a registered file's physical path."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     identity_fields = (integration, type, external_id)
@@ -231,6 +231,30 @@ async def resolve_artifact(
             lambda: models.resolve(integration, type, external_id)
         )
     return {"found": row is not None, "artifact": row}
+
+
+@router.get("/artifacts/{artifact_id}")
+async def get_artifact(artifact_id: str, token: str):
+    """Resolve an accessible, active artifact independently of pane visibility."""
+    user = await authenticate_async(token)
+    if not user:
+        raise HTTPException(401)
+
+    def _get() -> dict | None:
+        db = get_db()
+        try:
+            art = models.get_artifact(artifact_id, db=db)
+            if (art is None or art.get("state") != "active"
+                    or not may_access_artifact(art["parent_thread_id"], user["id"], db=db)):
+                return None
+            return art
+        finally:
+            db.close()
+
+    row = await run_in_db(_get)
+    if row is None:
+        raise HTTPException(404, "Artifact not found")
+    return {"artifact": row}
 
 
 class ArtifactPatch(BaseModel):
@@ -255,7 +279,7 @@ async def patch_artifact(artifact_id: str, token: str, body: ArtifactPatch):
     ``POST /register`` requires. A 404 (not 403) on a foreign or absent
     artifact keeps cross-user ids non-enumerable.
     """
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -272,7 +296,7 @@ async def patch_artifact(artifact_id: str, token: str, body: ArtifactPatch):
     row = await run_in_db(_patch)
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}
 
 
@@ -283,7 +307,7 @@ async def patch_artifact_display(
     body: ArtifactDisplayPatch,
 ):
     """Hide or unhide an artifact from its owning thread pane view."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
 
@@ -331,7 +355,7 @@ async def patch_artifact_display(
     row, changed, event = result
     if changed and event is not None:
         broadcast_artifact_removal_event(event)
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}
 
 
@@ -342,7 +366,7 @@ async def patch_artifact_pinned(
     body: ArtifactPinnedPatch,
 ):
     """Set whether an owner registration persists past task settlement."""
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     if not body.thread_id.strip():
@@ -372,5 +396,5 @@ async def patch_artifact_pinned(
     row = await run_in_db(_patch)
     if row is None:
         raise HTTPException(404, "Artifact not found")
-    service.notify_changed(row)
+    await run_read(service.notify_changed, row)
     return {"artifact": row}

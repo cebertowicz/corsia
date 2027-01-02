@@ -9,8 +9,9 @@ import pytest
 from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
 from doceditor import comment_actions, comments, feedback_batch_edits, feedback_batches
 from infra.database import get_db, write_transaction
+from plan_execution_helpers import agent_watch, armed_watch
 from plans import admission, admission_attempts, holds, lifecycle, rejection, service
-from plans.feedback_nodes import settle_feedback_node
+from plans.feedback_nodes import STOPPED_NOTE, settle_feedback_node
 from tests.plan_review_helpers import submit_review_evidence
 
 
@@ -129,6 +130,39 @@ def test_a_batch_that_carried_an_edit_is_never_settled_by_its_comments(isolated_
         db.close()
 
 
+def test_repaired_undelivered_fold_retry_keeps_edit_from_settling(isolated_db):
+    from infra.migration_202_to_203_feedback_recipients import migrate_202_to_203
+
+    db = get_db()
+    try:
+        seed_thread(db, "owner", title="Documents")
+        seed_thread(db, "author", title="Reviewer")
+        artifact = seed_document(db, "owner", name="Design.md")
+        comment, _ = add_comment(db, artifact)
+        feedback_batch_edits.record_edit(
+            db, artifact_id=artifact, recipient_id="owner", author_kind="agent", author_id="author",
+            actor_display="Reviewer", path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
+        )
+        batch = batches(db, state="open")[0]["id"]
+        db.execute("UPDATE doc_feedback_batches SET state='undelivered', item_count=1 WHERE id=?", (batch,))
+        db.execute("INSERT INTO comment_identity_moves VALUES ('doc_feedback_batch_folds','source','{}',?,'1')", (batch,))
+        db.commit()
+
+        migrate_202_to_203(db)
+        assert db.execute("SELECT item_count FROM doc_feedback_batches WHERE id=?", (batch,)).fetchone()[0] == 2
+        db.commit()
+        assert feedback_batches.retry_batch(db, batch)[0]
+        delivered = db.execute("SELECT state,item_count,delivered_node_id FROM doc_feedback_batches WHERE id=?", (batch,)).fetchone()
+        assert delivered["state"] == "delivered"
+        assert delivered["item_count"] == 2
+        assert delivered["delivered_node_id"]
+        assert db.execute("SELECT COUNT(*) FROM doc_feedback_edit_items WHERE batch_id=?", (batch,)).fetchone()[0] == 0
+        comments.update(comment["id"], {"resolved": True}, db=db)
+        assert _state(db, delivered["delivered_node_id"]) != "accepted"
+    finally:
+        db.close()
+
+
 def test_a_task_the_owner_already_finished_is_left_alone(isolated_db):
     db = get_db()
     try:
@@ -177,14 +211,45 @@ def test_a_stopped_task_keeps_its_state_gets_a_note_and_the_resolve_still_commit
         description, events = _description_and_events(db, node_id)
         assert _state(db, node_id) == state != "accepted"
         assert f"Comment {plain[0]['id']}: resolved" in description
-        assert "Mark it done once it resumes." in description and before.description in description
-        assert f"resolved\n\nThe user settled every item while this task was paused or held" in description
+        assert "Mark it done once that ends." in description and before.description in description
+        assert "resolved\n\nThe user settled every item while this task was paused, held or waiting on a watch" in description
         assert events.count("feedback_settled_while_stopped") == 1
         assert db.execute("SELECT resolved FROM doc_comments WHERE id=?", (plain[0]["id"],)).fetchone()[0] == 1
 
         comments.update(plain[0]["id"], {"resolved": True}, db=db)
 
         assert _description_and_events(db, node_id) == (description, events)
+    finally:
+        db.close()
+
+
+def test_an_armed_watch_keeps_the_task_open_with_its_note(isolated_db):
+    """The watch is its owner's to end: the resolve still commits, the task keeps its state and
+    gets the note once, and the watch is left as it was armed."""
+    db = get_db()
+    try:
+        _, _, plain, node_id, batch_id = _delivered(db, suggestions=0, comments_=1)
+        agent_watch(db, node_id)
+        armed = dict(armed_watch(db, node_id))
+        before = service.get_node(node_id, db=db)
+
+        comments.update(plain[0]["id"], {"resolved": True}, db=db)
+
+        assert _state(db, node_id) != "accepted"
+        description, events = _description_and_events(db, node_id)
+        assert before.description in description
+        assert f"Comment {plain[0]['id']}: resolved" in description
+        assert events.count("feedback_settled_while_stopped") == 1
+        assert db.execute("SELECT resolved FROM doc_comments WHERE id=?", (plain[0]["id"],)).fetchone()[0] == 1
+
+        settle_feedback_node(db, "owner", batch_id, evidence="Settled by hand")
+        settle_feedback_node(db, "owner", batch_id, evidence="Settled by hand")
+
+        description, events = _description_and_events(db, node_id)
+        assert _state(db, node_id) != "accepted"
+        assert description.count(STOPPED_NOTE.format(evidence="Settled by hand")) == 1
+        assert events.count("feedback_settled_while_stopped") == 2
+        assert dict(armed_watch(db, node_id)) == armed
     finally:
         db.close()
 

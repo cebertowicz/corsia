@@ -28,20 +28,36 @@ _PENDING = (
     '"detail_read":"plan_read(node_id=\'{first}\')","id":"{first}","reason":"Not started",'
     '"revision":1,"state":"pending","title":"First"}},"no_current_task":true,"plan":{{"id":"{plan}",'
     '"revision":{revision},"state":"active"}},"progress":{{"above_cut":{total},"done":0,"later":0,"liveness":"idle","total":{total}}},'
-    '"severity":"ready","status_read":"plan_read()"}}'
+    '"severity":"ready","status_read":"plan_read()"{top}}}'
 )
 _ACTIVE = (
     'Current plan status: {{"as_of":"{clock}","current_task":null,"next_step":{{"condition":"ready",'
-    '"detail_read":"plan_read(node_id=\'{first}\')","id":"{first}","reason":"Set aside",'
+    '"detail_read":"plan_read(node_id=\'{first}\')","id":"{first}","reason":"Not started",'
     '"revision":2,"state":"active","title":"First"}},"no_current_task":true,"plan":{{"id":"{plan}",'
     '"revision":{revision},"state":"active"}},"progress":{{"above_cut":{total},"done":0,"later":0,"liveness":"idle","total":{total}}},'
-    '"severity":"ready","status_read":"plan_read()"}}'
+    '"severity":"ready","status_read":"plan_read()"{top}}}'
 )
+
+
+#: The top of the scene's plan: its open items in order, all ready.
+_TOP_ORDER = (
+    "Plan order is priority. Each number is order_key: the item's place among "
+    "your plan's top-level items, 0 at the top."
+)
+
+
+def _top(total: int) -> str:
+    if not total:
+        return ""
+    titles = ("First", "Second", "Third")[:total]
+    listed = ",".join(f'"{place} {title} \\u00b7 ready"' for place, title in enumerate(titles))
+    return ',"top_of_plan":{"items":[' + listed + '],"order":"' + _TOP_ORDER + '"}'
 
 
 def _row(scene, template: str, revision: int, total: int = 0) -> tuple[str, str, str]:
     summary = template.format(
         clock=CLOCK, plan=scene.plan, first=scene.first, revision=revision, total=total,
+        top=_top(total),
     )
     details = f'{{"chip": null, "path": "plan.status", "plan_revision": {revision}}}'
     return scene.plan, summary, details
@@ -486,24 +502,15 @@ def test_the_drain_reads_no_cost(owner, scene, monkeypatch):
     assert wanted and not any(wanted)
 
 
-def test_the_migration_adds_the_marker_table_to_an_existing_database():
+def test_marking_a_plan_again_in_an_upgraded_database_replaces_its_marker():
     from contextlib import closing
 
-    from infra.database import initialize_schema
-    from infra.database_migrations import MIGRATIONS, migrate_to_current
-    from infra.migration_98_to_99_plan_status_dirty import migrate_98_to_99
-    from infra.schema import SCHEMA_VERSION
+    from tests.v041_database import upgraded_v041
 
-    assert MIGRATIONS[98] is migrate_98_to_99
-    with closing(sqlite3.connect(":memory:")) as db:
-        initialize_schema(db)
-        db.execute("DROP TABLE plan_status_dirty")
-        db.execute("PRAGMA user_version=98")
-        db.commit()
-
-        migrate_to_current(db, SCHEMA_VERSION)
-
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    with closing(upgraded_v041()) as db:
+        db.execute("DELETE FROM plan_status_dirty")
         db.execute("INSERT OR REPLACE INTO plan_status_dirty (plan_id) VALUES ('p')")
+        first = db.execute("SELECT dirty_seq FROM plan_status_dirty").fetchone()[0]
         db.execute("INSERT OR REPLACE INTO plan_status_dirty (plan_id) VALUES ('p')")
-        assert db.execute("SELECT dirty_seq, plan_id FROM plan_status_dirty").fetchall() == [(2, "p")]
+        rows = [tuple(row) for row in db.execute("SELECT dirty_seq, plan_id FROM plan_status_dirty")]
+        assert rows == [(first + 1, "p")]

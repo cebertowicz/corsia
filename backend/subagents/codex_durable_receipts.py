@@ -34,6 +34,7 @@ def _counts(value: object) -> dict[str, int]:
     for source, dest in (
         ("input_tokens", "inputTokens"), ("output_tokens", "outputTokens"),
         ("cached_input_tokens", "cachedInputTokens"),
+        ("cache_write_input_tokens", "cacheWriteInputTokens"),
         ("reasoning_output_tokens", "reasoningOutputTokens"),
     ):
         count = value.get(source, 0 if source not in {"input_tokens", "output_tokens"} else None)

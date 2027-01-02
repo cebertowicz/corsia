@@ -3,7 +3,9 @@
 ``infra.held_replies`` reads and writes the rows. ``text`` is the exact bytes that will be
 delivered on approval; ``recipient_title`` keeps the recipient's name for when its chat is gone. A row is ``held`` until the person decides; ``approved`` leaves the
 person's queue while delivery runs; ``sent``, ``declined`` and ``not_sent`` are final. There is no
-expiry column: a held reply waits for the person.
+expiry column: a held reply waits for the person. ``version`` is the send's own, kept so approval
+delivers what the send would have; it is written as ALTER TABLE leaves it, so a migrated table and a
+fresh one read the same.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ HELD_REPLIES_SCHEMA_SQL = """
         error_ref TEXT,
         created_at TEXT NOT NULL,
         decided_at TEXT
-    );
+    , version TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_held_replies_idempotency
         ON held_replies(sender_thread_id, recipient_thread_id, idempotency_key)
         WHERE idempotency_key IS NOT NULL;

@@ -1,4 +1,4 @@
-"""Settings › Keys: keys agents use but can never read.
+"""Settings › Credentials: keys agents use but can never read.
 
 Two routes accept any signed-in caller, so any agent (the CORSIA agent
 through ``corsia_api`` among them): list entries' metadata, and add an inert
@@ -196,10 +196,11 @@ async def set_key_value(
 async def clear_key_value(
     name: str, request: Request, session: tuple[dict, str] = Depends(_human_session),
 ) -> dict:
-    """Remove an entry's value from Settings › Keys, keeping the entry."""
+    """Remove an entry's value from Settings › Credentials, keeping the entry."""
     from connections.mailhost.check import reset_after_key_clear
 
     result = await _guarded(request, session, name, lambda body: key_store.clear_value(name), "clear")
+    await _reconnect_connected_app_for_key(name)
     await reset_after_key_clear(name)
     return result
 

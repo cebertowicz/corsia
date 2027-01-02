@@ -10,12 +10,14 @@ import logging
 from fastapi import HTTPException
 
 from api.files_load import read_document
+from doceditor.document_save_errors import MISSING_SAVE_MESSAGE, missing_document_refused
 from doceditor.document_scope import MAX_TEXT_BYTES, UI_THREAD
 from doceditor.live_admission import OpenRefused, falls_back_to_plain
 from doceditor.live_lane import Operation
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_runtime import LiveEntry, get_documents
 from doceditor.live_store import BrowserMessage, StoreRefused
+from doceditor.live_watch import follow_focus
 from doceditor.live_text import utf16_length
 from infra.db_async import run_in_db
 from infra.state import send_to_client
@@ -24,7 +26,7 @@ from ws.document_failures import failure_state
 from ws.document_send import closed_socket_error, observe_send
 
 FRAME_TYPES = {"doc_open", "doc_update", "doc_sync", "doc_flush", "doc_replace", "doc_choice", "doc_close", "doc_positions",
-               "doc_release"}
+               "doc_release", "doc_focus"}
 
 
 @dataclass
@@ -109,6 +111,7 @@ async def _open(socket, user: dict, data: dict) -> None:
     artifact_id = artifact["id"]
     entry.email_draft_id = (loaded.get("email_draft") or {}).get("id")
     _subscriptions.setdefault(socket, {})[artifact_id] = Subscription(entry, actor, loaded["writable"], user["id"])
+    log.info("Live document socket opened for %s", artifact_id)
     entry.live.acknowledge = lambda ids: _broadcast(artifact_id, {
         "type": "doc_ack", "store_id": entry.live.store.store_id, "message_ids": list(ids)})
     # Reserve each socket's doc_update before the merge returns, so no later
@@ -156,6 +159,7 @@ async def _pending_state(entry: LiveEntry) -> dict:
     async with entry.live.committer_lock:
         pending = await asyncio.to_thread(entry.live.store.pending)
         return {"pending": pending is not None and pending.state != "held",
+                "version_path": str(entry.live.path) if entry.live.versioned else None,
                 "held": await _held(entry, pending)}
 
 
@@ -254,9 +258,10 @@ async def _operate(socket, user: dict, data: dict) -> None:
     if kind == "doc_release":
         live.release_held(_client_id(data.get("client_id")), socket)
         return
+    if kind == "doc_focus":
+        return await follow_focus(entry, socket, data.get("focused"))
     if kind == "doc_close":
-        await _leave(socket, artifact_id)
-        return
+        return await _leave(socket, artifact_id)
     if kind == "doc_sync" and "update" not in data:
         vector = base64.b64decode(data.get("vector", ""), validate=True)
         await send_to_client(socket, {"type": "doc_update", "artifact_id": artifact_id,
@@ -283,17 +288,18 @@ async def _operate(socket, user: dict, data: dict) -> None:
                                     **document_email.header(entry)})
         _schedule_commit(artifact_id, entry)
         return
-    if kind == "doc_flush" and data.get("retry") is True:
-        await entry.lane.retry.retry_blocked()
-        if entry.policy is not None:
-            entry.lane.schedule_setup(lambda: entry.policy.setup(subscription.actor))
-        await entry.publisher.retry_blocked()
-    if kind == "doc_choice":
-        result = await entry.lane.choose(data["choice"], actor=subscription.actor)
-    else:
-        operation = Operation("replace", content=data["text"], actor=subscription.actor) if kind == "doc_replace" else Operation("flush", actor=subscription.actor)
-        result = await entry.lane.submit(operation)
-    result.require_landed()
+    with missing_document_refused(live.path):
+        if kind == "doc_flush" and data.get("retry") is True:
+            await entry.lane.retry.retry_blocked()
+            if entry.policy is not None:
+                entry.lane.schedule_setup(lambda: entry.policy.setup(subscription.actor))
+            await entry.publisher.retry_blocked()
+        if kind == "doc_choice":
+            result = await entry.lane.choose(data["choice"], actor=subscription.actor)
+        else:
+            operation = Operation("replace", content=data["text"], actor=subscription.actor) if kind == "doc_replace" else Operation("flush", actor=subscription.actor)
+            result = await entry.lane.submit(operation)
+        result.require_landed()
     state = await _pending_state(entry)
     await send_to_client(socket, {"type": "doc_saved", "artifact_id": artifact_id, "store_id": live.store.store_id,
                                 "server_saved": result.server_saved, "request_id": data.get("request_id"),
@@ -310,12 +316,15 @@ async def handle_frame(socket, user: dict, data: dict) -> None:
             await _operate(socket, user, data)
     except (HTTPException, ValueError, PermissionError, StoreRefused, OSError) as exc:
         title = getattr(exc, "title", None)
+        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        if data["type"] == "doc_flush" and getattr(exc, "kind", None) == "no_such_file":
+            message = MISSING_SAVE_MESSAGE
         await send_to_client(socket, {"type": "doc_error", "artifact_id": data.get("artifact_id"),
                                     "request_id": data.get("request_id"),
                                     "kind": getattr(exc, "kind", "store_refused" if isinstance(exc, StoreRefused) else "refused"),
                                     "blocking": isinstance(exc, StoreRefused) or getattr(exc, "blocking", False),
                                     **({"title": title} if title else {}),
-                                    "message": str(exc.detail) if isinstance(exc, HTTPException) else str(exc)})
+                                    "message": message})
     except Exception as error:
         if closed_socket_error(error):
             log.debug("Live-document frame not delivered to a closed socket: %s", error)
@@ -353,6 +362,7 @@ async def _leave(socket, artifact_id: str) -> None:
     section_turn.leave(socket, artifact_id)
     if subscription is not None:
         subscription.entry.live.release_holder(socket)
+        await follow_focus(subscription.entry, socket, False)
     if subscription is None or any(artifact_id in rows for rows in _subscriptions.values()):
         return
     async def flush():
@@ -379,6 +389,7 @@ async def disconnect(socket) -> None:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for artifact_id in tuple(_subscriptions.get(socket, {})):
+            log.info("Live document socket closed for %s", artifact_id)
             try:
                 await _leave(socket, artifact_id)
             except Exception:

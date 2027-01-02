@@ -2,6 +2,7 @@
 import { restingTop } from '$lib/cm/visible-region';
 import { onSheetMoved } from '$lib/docCommentDrawer';
 import { capSheetAboveText, giveBackRoom, placeAboveSheet, sheetRaised } from '$lib/sheetClearance';
+import { readerPlaced } from './messageListScrollControl';
 
 /** The part of the transcript a popover may cover: under the header and above the chat composer. */
 export function transcriptBounds(root: HTMLElement | null): DOMRect | null {
@@ -32,7 +33,9 @@ export function keepAboveSheet(panel: HTMLElement | null, scroller: () => HTMLEl
 		const sheetTop = restingTop(panel);
 		if (sheetTop === null) return;
 		held = el;
+		const from = el.scrollTop;
 		placeAboveSheet(el, text, { top: regionTop, sheetTop }, opening);
+		if (el.scrollTop !== from) readerPlaced(el);
 	});
 	return () => { stop(); if (held) giveBackRoom(held); };
 }

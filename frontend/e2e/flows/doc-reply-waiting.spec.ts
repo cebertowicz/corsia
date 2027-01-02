@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeComments } from '../support/commentDrawer';
+import { togglePanel } from '../support/documentBar';
 import { test } from '../support/test';
 import { expect, type APIRequestContext, type Page, type Route } from '@playwright/test';
-import { createSession, loadPastFirstRunLanding, loginByUrl, replacePreviousFixtureThread, sidebarThread, TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
+import { createThread, loadPastFirstRunLanding, loginByUrl, replacePreviousFixtureThread, sidebarThread, TEST_SESSION_TOKEN, TEST_TOKEN } from '../support/corsia';
 import { injectMessage } from '../support/mock';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -65,9 +66,9 @@ test.afterEach(async ({ page }) => {
 const READER = 'Jordan Lee';
 const REPLIER = 'Maya Chen';
 const THREAD_TITLE = 'Launch plan review';
-// One backend serves every test in the run, so a fixed session title leaves several sidebar rows with the same
+// One backend serves every test in the run, so a fixed thread title leaves several sidebar rows with the same
 // words by the later tests, and opening a thread by title can land on another test's document. Each test titles
-// its own session, so a collision fails visibly instead of reading somebody else's state.
+// its own thread, so a collision fails visibly instead of reading somebody else's state.
 const RUN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 let titleSeq = 0;
 let threadTitle = '';
@@ -218,7 +219,9 @@ async function shot(page: Page, name: string, chatRows = 4): Promise<void> {
 // The document is on screen with its text drawn and its comment count read.
 async function documentReady(page: Page): Promise<void> {
 	await expect(page.locator('.doc .cm-content')).toContainText('Q4 launch plan');
-	await expect(page.locator('.doc').getByRole('button', { name: /^\d+ comments?\b/ })).toBeVisible();
+	// The Comments button sits in the bar that holds the canvas, outside the viewer.
+	await expect(page.locator('[data-comments-entry]')).toHaveAccessibleName(/^\d+ comments?\b/);
+	await expect(page.locator('[data-comments-entry]')).toBeVisible();
 }
 
 // The frames belong to the replier's thread, not the conductor landing the app opens on.
@@ -425,7 +428,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await page.setViewportSize({ width, height: 900 });
 			await page.emulateMedia({ colorScheme: theme });
 			const title = `reply-waiting-${theme}-${width}-${Date.now()}`;
-			const threadId = await createSession(request, title);
+			const threadId = await createThread(request, title);
 			const roots = await request.get(`/api/files/tree?token=${TEST_TOKEN}`);
 			const workspace = ((await roots.json()).roots as Array<{ kind: string; path: string }>).find((root) => root.kind === 'workspace')?.path;
 			expect(workspace).toEqual(expect.any(String));
@@ -447,14 +450,15 @@ for (const theme of ['light', 'dark'] as const) {
 			if (width === 393) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 			await page.getByText(title, { exact: true }).first().click();
 			const replyMark = page.locator('.reply-mark');
-			const pillUnread = page.locator('.document-header .comment-status');
+			const pillUnread = page.locator('[data-comments-entry]');
 			if (width === 393) {
 				// The artifact row remains mounted in the hidden pane while the document is active.
 				await expect(replyMark).toHaveCount(1);
 				await expect(pillUnread).toHaveAttribute('aria-label', /1 unread/);
-				await page.getByRole('button', { name: 'Toggle panel' }).click();
+				// With the document open on a phone, Toggle panel is Show panel in Details until the panel is open.
+				await togglePanel(page);
 				await expect(replyMark).toBeVisible();
-				await page.getByRole('button', { name: 'Toggle panel' }).click();
+				await togglePanel(page);
 			} else {
 				await expect(replyMark).toBeVisible();
 				await expect(pillUnread).toHaveAttribute('aria-label', /1 unread/);
@@ -465,7 +469,7 @@ for (const theme of ['light', 'dark'] as const) {
 			await page.locator('.cm-comment-anchor').first().click();
 			await expect(page.getByText('Reviewed.', { exact: true })).toBeVisible();
 			await expect(page.locator('.reply-mark')).toHaveCount(0);
-			await expect(pillUnread).not.toHaveAttribute('aria-label', /unread/);
+			await expect(pillUnread).not.toHaveAttribute('aria-label', /\bnew\b/);
 		});
 	}
 }
@@ -478,7 +482,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const scenario = await seedScenario(page, request, threadId, `arrival-${theme}-${width}`, []);
 			await stageWorkspace(page, threadId, scenario.docPath, scenario.name, 'chat', false);
@@ -521,7 +525,7 @@ for (const theme of ['light', 'dark'] as const) {
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			const scenario = await seedScenario(page, request, threadId, `passive-${theme}-${width}`);
 			await stageDocument(page, threadId, scenario.docPath, scenario.name, width);
@@ -535,23 +539,28 @@ for (const theme of ['light', 'dark'] as const) {
 			await reloadComments(page, scenario.artifactId);
 			const commentsPill = page.getByRole('button', { name: '3 comments, 3 unread' });
 			await expect(commentsPill).toBeVisible();
-			// Up to 600 px of canvas the pill is the icon and "3 unread" alone (the row stays one line); wider, the whole count shows. The
-			// container query reads the canvas's content width, so it is measured the same way.
-			const canvasWidth = await commentsPill.evaluate((pill) => {
-				let canvas: HTMLElement | null = pill.parentElement;
-				while (canvas && !getComputedStyle(canvas).containerName.split(' ').includes('doc-canvas')) canvas = canvas.parentElement;
-				if (!canvas) return Infinity;
-				const style = getComputedStyle(canvas);
-				return canvas.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-			});
-			await expect(commentsPill).toHaveText(canvasWidth > 600 ? /^\s*3 comments · 3 unread$/ : /^\s*3 unread$/, { useInnerText: true });
+			// The phone shows the icon and count; desktop also shows "new". The accessible name carries both counts.
+			await expect(commentsPill).toHaveText(width <= 768 ? /^\s*3$/ : /^\s*3 unread$/, { useInnerText: true });
+			await expect(commentsPill.locator('svg')).toBeVisible();
+			const unread = commentsPill.locator('.bar-new');
+			await expect(unread).toBeVisible();
+			expect(await unread.evaluate((el) => {
+				const reference = document.createElement('span');
+				reference.style.color = 'var(--accent-text)';
+				el.appendChild(reference);
+				const matches = getComputedStyle(el).color === getComputedStyle(reference).color;
+				reference.remove();
+				return matches;
+			}), 'unread count uses the accent text color').toBe(true);
 			await shot(page, `02-later-reply-passive-${theme}-${width}`);
 
 			// Opening the comments shows the three threads the pill counted. Hold the
 			// asynchronous viewed acknowledgements until both frames preserve that pre-read state.
 			const releaseViewedStamps = await holdViewedStamps(page);
 			await page.getByRole('button', { name: '3 comments, 3 unread' }).click();
-			await expect(page.locator('[data-doc-comments-drawer] .drawer-heading h2')).toHaveText('Comments 3');
+			// The phone sheet's heading carries the count on its Open button beside the title; the popover keeps it in the title.
+			await expect(page.locator('[data-doc-comments-drawer] .drawer-heading h2')).toHaveText(width <= 768 ? 'Comments' : 'Comments 3');
+			if (width <= 768) await expect(page.locator('[data-doc-comments-drawer] .drawer-heading').getByRole('button', { name: 'Open · 3' })).toHaveAttribute('aria-pressed', 'true');
 			await expect(page.getByText(LATER_REPLIES[0], { exact: true })).toBeVisible();
 			await shot(page, `03-three-replies-${theme}-${width}`);
 			await shotRailClosed(page, `03-three-replies-${theme}-${width}-rail-closed`, width);
@@ -566,7 +575,7 @@ for (const width of [1440, 393]) {
 		skipMismatchedProject(width, testInfo.project.name);
 		await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 		await page.emulateMedia({ colorScheme: 'light' });
-		const threadId = await createSession(request, threadTitle);
+		const threadId = await createThread(request, threadTitle);
 		await replacePreviousFixtureThread(request, threadId);
 		const scenario = await seedScenario(page, request, threadId, `before-${width}`, []);
 		await stageDocument(page, threadId, scenario.docPath, scenario.name, width);
@@ -586,20 +595,20 @@ for (const width of [1440, 393]) {
 
 for (const theme of ['light', 'dark'] as const) {
 	for (const width of [1440, 1920, 393]) {
-		test(`${TAG} ${theme} ${width}px: transparent controls above the transcript with a decision`, async ({ page, request }, testInfo) => {
+		test(`${TAG} ${theme} ${width}px: scroll and plan controls above the transcript with a decision`, async ({ page, request }, testInfo) => {
 			test.setTimeout(60_000);
 			test.skip(process.env.CORSIA_E2E_MOCK !== '1', 'Requires isolated synthetic state');
 			skipMismatchedProject(width, testInfo.project.name);
 			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
 			await page.emulateMedia({ colorScheme: theme });
-			const threadId = await createSession(request, threadTitle);
+			const threadId = await createThread(request, threadTitle);
 			await replacePreviousFixtureThread(request, threadId);
 			await seedScenario(page, request, threadId, `backdrop-${theme}-${width}`, []);
 			const longBubble = Array(80).fill('Please check the launch owners, the release schedule, and the support coverage before the announcement.').join(' ');
 			await injectMessage(request, threadId, { role: 'user', content: longBubble }, TEST_TOKEN);
 			await injectMessage(request, threadId, { role: 'assistant', content: 'I will review those details.' }, TEST_TOKEN);
 			sqlite([['UPDATE messages SET created_at=? WHERE thread_id=?', [FROZEN_UTC, threadId]]]);
-			// An existing decision starts collapsed; a newly arriving decision auto-opens.
+			// The plan pill remains available while a decision is waiting in Activity.
 			seedDecision(threadId);
 			await loginByUrl(page);
 			await openThread(page, threadTitle);
@@ -608,16 +617,9 @@ for (const theme of ['light', 'dark'] as const) {
 			await messages.locator('.user-bubble-wrapper', { hasText: longBubble }).getByRole('button', { name: 'Show more' }).click();
 			await expect.poll(() => messages.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(200);
 			await messages.evaluate((el) => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; el.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true })); el.dispatchEvent(new Event('scroll')); });
-			const dock = page.locator('.attention-dock');
-			await expect(dock).toBeVisible();
 			const arrow = page.locator('.chat-attention-stack > .chat-scroll-control');
 			await expect(arrow).toBeVisible();
 			await expect(page.locator('.chat-scroll-control:visible, .scroll-fab:visible')).toHaveCount(1);
-			await expect(dock.locator('.chat-scroll-control')).toHaveCount(0);
-			for (const surface of [dock, page.locator('.chat-attention-stack')]) {
-				const background = await surface.evaluate(el => ({ color: getComputedStyle(el).backgroundColor, image: getComputedStyle(el).backgroundImage }));
-				expect(background).toEqual({ color: 'rgba(0, 0, 0, 0)', image: 'none' });
-			}
 			if (width === 393) {
 				const plan = page.locator('.plan-progress-chip');
 				await expect(plan).toBeVisible();
@@ -627,28 +629,8 @@ for (const theme of ['light', 'dark'] as const) {
 				expect(arrowBox.width).toBeGreaterThanOrEqual(44);
 				expect(planBox.height).toBeGreaterThanOrEqual(44);
 			}
-			await expect.poll(async () => {
-				await page.evaluate(async () => (await import('/src/lib/stores/attentionDock.svelte.ts')).reload());
-				return dock.locator('.dock-bar').count();
-			}).toBe(1);
-			const bar = dock.locator('.dock-bar');
-			await expect(bar).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-			await bar.focus();
-			await expect(bar).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-			await bar.evaluate(el => el.blur());
-			if (width !== 393) {
-				await bar.hover();
-				await expect(bar).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-				await page.mouse.move(0, 0);
-			}
 			await shot(page, `12-backdrop-needs-you-${theme}-${width}`, 5);
 			if (width === 393) {
-				await bar.click();
-				const decisionDrawer = page.getByRole('dialog', { name: /^Decision —/ });
-				await expect(decisionDrawer).toBeVisible();
-				await shot(page, `13-decision-expanded-${theme}-${width}`, 5);
-				await page.keyboard.press('Escape');
-				await expect(decisionDrawer).toBeHidden();
 				await page.locator('.plan-progress-chip').click();
 				const drawer = page.getByRole('dialog', { name: /^Plan —/ });
 				await expect(drawer).toBeVisible();

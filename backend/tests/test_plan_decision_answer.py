@@ -16,7 +16,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from infra.schema import SCHEMA_SQL
 from plans import service
 from plans.boundary import PlanActor
 from tests.test_plan_decisions import (  # noqa: F401 - shared red-phase fixtures
@@ -39,8 +38,8 @@ def _human(user_id: str = "user-1") -> PlanActor:
     return PlanActor(None, user_id, None, kind="user")
 
 
-def _raised_decision(db, *, title: str = "Where should decision state live?"):
-    """Raise one decision that 'owner' authors in its own plan.
+def _raised_decision(db, *, title: str = "Where should decision state live?", parent_id: str | None = None):
+    """Raise one decision that 'owner' authors in its own plan, under ``parent_id`` if given.
 
     Only a plan's owner authors its decisions. 'owner' is a root thread with no
     parent tier, so it also reviews and raises the decision itself.
@@ -48,7 +47,7 @@ def _raised_decision(db, *, title: str = "Where should decision state live?"):
     from plans import decisions
 
     plan = service.ensure_plan("thread", "owner", db=db)
-    source = _task(plan.id, "Implement decisions", db=db)
+    source = _task(plan.id, "Implement decisions", parent_id=parent_id, db=db)
     db.commit()
     decision = decisions.draft(
         plan.id, source_node_id=source.id, mutation_id=_mid(),
@@ -79,7 +78,7 @@ def _attention_state(db, decision_id: str):
 
 async def _await_detached_drives() -> None:
     """Wait for every post-response drive this loop started, never by sleeping."""
-    from ws.ingress import background_tasks
+    from infra.background_tasks import background_tasks
 
     here = asyncio.get_running_loop()
     while pending := [
@@ -147,7 +146,7 @@ def test_an_option_answer_settles_state_attention_and_the_review_node_together(d
     assert event["actor_id"] == "user:user-1"
 
 
-def test_an_other_answer_records_bounded_free_text(db):
+def test_an_other_answer_records_trimmed_free_text(db):
     from plans import decisions
 
     _plan, _source, decision = _raised_decision(db)
@@ -170,7 +169,6 @@ def test_an_other_answer_records_bounded_free_text(db):
         (None, None),
         ("other", None),
         ("other", "   "),
-        ("other", "x" * 2001),
         ("A", "text alongside an option"),
     ],
 )
@@ -349,6 +347,9 @@ def test_concurrent_answers_produce_exactly_one_winner(tmp_path):
     from plans import decisions
 
     path = tmp_path / "answer.db"
+    from tests.schema_template import new_database
+
+    new_database(path)
 
     def connect() -> sqlite3.Connection:
         connection = sqlite3.connect(path, check_same_thread=False, timeout=10)
@@ -357,7 +358,6 @@ def test_concurrent_answers_produce_exactly_one_winner(tmp_path):
         return connection
 
     setup = connect()
-    setup.executescript(SCHEMA_SQL)
     _seed(setup)
     _plan, _source, decision = _raised_decision(setup)
     setup.commit()

@@ -74,8 +74,8 @@ def row_blocker(node, plan) -> str | None:
     # take it into its executor slot: doing so bills the agent's tool cost to
     # the user's task, and -- because the slot is one per plan and executor --
     # queues the agent's own work behind something only the user can settle.
-    # `projections.liveness_signal` and the v6->v7 migration already exclude
-    # it; this is the same rule at selection.
+    # `projections.liveness_signal` already excludes it; this is the same
+    # rule at selection.
     if node["assignee"] == "user":
         return USER_ASSIGNED
     if plan["state"] != "active":
@@ -177,13 +177,13 @@ def _blockers(db, node_plans) -> dict[str, str | None]:
     if not candidates:
         return blockers
     marks = ",".join("?" for _ in candidates)
-    parents = node_states.parent_ids(
-        db.execute(
-            "SELECT id,parent_id,state,archived_at FROM plan_nodes"
-            f" WHERE parent_id IN ({marks}) AND {node_states.unarchived_sql('plan_nodes')}",
+    parents = {
+        str(row["id"]) for row in db.execute(
+            f"SELECT n.id FROM plan_nodes n WHERE n.id IN ({marks}) "
+            f"AND {node_states.parent_sql('n')}",
             tuple(str(node["id"]) for node, _plan in candidates),
         ).fetchall()
-    )
+    }
     leaves = []
     for node, plan in candidates:
         if str(node["id"]) in parents:

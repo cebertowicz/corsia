@@ -171,10 +171,10 @@
 
 <SettingsGroup label="Account">
 	<UsageSharingSetting onError={(message) => settingsError = message} />
-	<SettingsRow name="Sign out" sub="Clears your token and returns to the login screen on this server." wrap>
+	<SettingsRow name="Sign out" sub="Signs you out on this device." wrap>
 		{#snippet actions()}
 			{#if accountConfirm !== 'logout'}
-				<Button variant="ghost" size="sm" onclick={() => accountConfirm = 'logout'}>Log out</Button>
+				<Button variant="ghost" size="sm" onclick={() => accountConfirm = 'logout'}>Sign out</Button>
 			{:else}
 				<span class="confirm-text">Sign out?</span>
 				<Button variant="ghost" size="sm" disabled={accountInProgress} onclick={signOut}>Confirm</Button>

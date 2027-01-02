@@ -4,10 +4,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from api.connected_app_access import audit_actor as _audit_actor, person_only, refusal as _refusal
-from api.connected_app_rows import _agent_next_step, app_reaches_project, local_app_notice as _local_app_notice, server_row
+from api.connected_app_rows import app_reaches_project, local_app_notice as _local_app_notice, server_row
 from api.connected_app_errors import app_error as _app_error
 from api.connected_account_rows import accounts_router, list_account_rows
 from api.connected_app_signin import sign_in_here, signin_router
@@ -105,7 +105,7 @@ def _config(body: dict[str, Any]) -> dict[str, Any]:
 
     refs = _key_refs(body.get("key_refs"))
     if contains_forbidden_fields(config) or contains_forbidden_fields(refs):
-        raise _refusal("Credential values are refused. Declare only the key names in key_refs; the person sets values in Settings > Keys.")
+        raise _refusal("Credential values are refused. Declare only the key names in key_refs; the person sets values in Settings > Credentials.")
     try:
         oauth_settings(config)
         from tools.mcp_secrets import header_schemes
@@ -147,25 +147,25 @@ async def list_servers(
         return [row for row in rows if row["reach"]["mode"] == "all"] if place == "workspace" else rows
 
     def read() -> list[dict[str, object]]:
-        from connections.app_reach import app_reaches_thread, list_apps
+        from connections.app_reach import app_reaches_thread, key_entry_names, list_apps
         from connections.account_policy import project_exists
+        from infra import key_store_values
 
         db = _db()
         apps = list_apps(db=db)
         if human:
-            if project is not None:
-                if not project_exists(project, db=db):
-                    raise _refusal("project not found", 404)
-                return [server_row(app, on_here=app_reaches_project(app, project), full=True, db=db, person=True) for app in apps]
-            if place == "workspace":
-                return [server_row(app, on_here=True, full=True, db=db, person=True) for app in apps if app["reach"]["mode"] == "all"]
-            return [server_row(app, on_here=True, full=True, db=db, person=True) for app in apps]
-        thread_id, _scope = _agent_thread(user, db)
-        return [
-            server_row(app, on_here=reachable, full=reachable, db=db)
-            for app in apps
-            for reachable in (app_reaches_thread(app["id"], thread_id, db=db),)
-        ]
+            if project is not None and not project_exists(project, db=db):
+                raise _refusal("project not found", 404)
+            rows = [(app, app_reaches_project(app, project) if project is not None else True, True)
+                    for app in apps if place != "workspace" or app["reach"]["mode"] == "all"]
+        else:
+            thread_id, _scope = _agent_thread(user, db)
+            rows = [(app, reachable, reachable) for app in apps
+                    for reachable in (app_reaches_thread(app["id"], thread_id, db=db),)]
+        names = set().union(*(key_entry_names(app["id"], app["config"]) for app, _, full in rows if full))
+        present = key_store_values.present(db, names)
+        return [server_row(app, on_here=on_here, full=full, db=db, person=human, present_entries=present)
+                for app, on_here, full in rows]
 
     return {
         "servers": await run_in_db(read), "accounts": await run_in_db(read_accounts),
@@ -180,7 +180,10 @@ def _db():
 
 @connected_apps_router.post("/servers", status_code=201)
 async def create_server(body: dict[str, Any], user: dict = Depends(require_user)) -> dict[str, object]:
-    """Create an approved human config or an inert agent proposal."""
+    """Create an approved human config or an inert agent proposal.
+
+    A person gets the app's whole row, as the list shows it, because Settings draws the new row from it.
+    """
     name = body.get("name")
     config = _config(body)
     human = is_person_session(user)
@@ -198,7 +201,11 @@ async def create_server(body: dict[str, Any], user: dict = Depends(require_user)
 
         def create() -> dict[str, object]:
             from connections.app_lifecycle import create_app
-            return create_app(name, config, reach, audit_actor=_audit_actor(user), db=_db())
+            from connections.app_reach import AppNameOverlapError
+            try:
+                return create_app(name, config, reach, audit_actor=_audit_actor(user), db=_db())
+            except AppNameOverlapError:  # the dialog has words for this class; the bare scope id says nothing
+                raise HTTPException(422, {"failure_class": "name_collision"}) from None
     else:
         def create() -> dict[str, object]:
             from connections.account_policy import AccountAdmissionError, thread_scope
@@ -223,9 +230,23 @@ async def create_server(body: dict[str, Any], user: dict = Depends(require_user)
         result = await run_in_db(create)
     except Exception as exc:
         raise _app_error(exc) from None
-    runtime = await _run_app_runtime("connect", result["id"]) if human else {}
     notice = _local_app_notice(config)
-    return {**result, **runtime, **({"notice": notice} if notice else {})}
+    noticed = {"notice": notice} if notice else {}
+    if not human:
+        return {**result, **noticed}
+    runtime = await _run_app_runtime("connect", result["id"])
+
+    def created_row() -> dict[str, object]:
+        from connections.app_reach import get_app
+
+        db = _db()
+        return server_row(get_app(result["id"], db=db), on_here=True, full=True, db=db, person=True)
+
+    try:
+        row = await run_in_db(created_row)
+    except Exception as exc:  # removed while it was connecting
+        raise _app_error(exc) from None
+    return {**row, **runtime, **noticed}
 
 
 @connected_apps_router.patch("/servers/{app_id}")
@@ -235,7 +256,7 @@ async def update_server(app_id: str, body: dict[str, Any], user: dict = Depends(
     revision = _expected_revision(body)
     human = is_person_session(user)
     if not human and "reach" in body:
-        raise _refusal("Agents cannot change where an app works; ask the person in Connected apps.", 403)
+        raise _refusal("Agents cannot change an app's access; ask the person in Connected apps.", 403)
 
     def update() -> dict[str, object]:
         if human:
@@ -264,7 +285,7 @@ async def update_server(app_id: str, body: dict[str, Any], user: dict = Depends(
 async def update_server_reach(app_id: str, body: dict[str, Any], user: dict = Depends(require_user)) -> dict[str, object]:
     """A person changes reach through the core's revision-checked transaction."""
     if not is_person_session(user):
-        raise _refusal("Only the signed-in person can change where an app works; open Connected apps.", 403)
+        raise _refusal("Only the signed-in person can change an app's access; open Connected apps.", 403)
     if set(body) != {"reach", "expected_revision"}:
         raise _refusal("reach changes need reach and expected_revision")
     try:
@@ -287,7 +308,7 @@ _DECIDE_ONLY = "Only the signed-in person can approve or decline an app; open Co
 async def approve_server(
     app_id: str, body: dict[str, Any] | None = Body(None), user: dict = Depends(require_user),
 ) -> dict[str, object]:
-    """Approve a proposal, optionally choosing where it works in the same revision-checked write."""
+    """Approve a proposal, optionally setting access in the same revision-checked write."""
     person_only(user, "approve", app_id, copy=_DECIDE_ONLY, db=_db())
     body = body or {}
     if not set(body) <= {"reach", "expected_revision"}:

@@ -14,6 +14,7 @@ from collections import deque
 
 from infra.database import get_db
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText, carry_failure, is_error_result
 from tools.catalog_entries import POST_UPDATE_WORTH_SENDING
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,11 @@ REMINDER = (
     f"{POST_UPDATE_WORTH_SENDING} "
     "If no reply is needed yet, ignore this."
 )
+
+#: Results that never carry the reminder. ``post_update`` is the reply itself, and
+#: ``tools_load`` fills its reply up to the result limit (``tools.whole_schemas``), so
+#: text added here would get a schema cut. The reminder waits for the next result.
+_NEVER_REMINDED = frozenset({"post_update", "tools_load"})
 
 # Turns reminded by this process. The event loop runs the check-and-add below
 # without an await between them, so parallel results of one step add it once;
@@ -109,9 +115,9 @@ async def with_reply_reminder(
     for the next plain one. Never raises: a failed read leaves the result as is.
     """
     if (
-        type(result) is not str
-        or result.startswith("Error")
-        or tool_name == "post_update"
+        type(result) not in (str, ToolResultText)
+        or is_error_result(result)
+        or tool_name in _NEVER_REMINDED
         or not turn_id
         or turn_id in _reminded
     ):
@@ -125,7 +131,7 @@ async def with_reply_reminder(
         return result
     _reminded.append(turn_id)
     log.info("post_update.reminder_emitted thread=%s turn=%s", thread_id, turn_id)
-    return f"{result}\n\n{REMINDER}"
+    return carry_failure(result, f"{result}\n\n{REMINDER}")
 
 
 async def remind_current_turn(result: object, name: str, params: dict) -> object:

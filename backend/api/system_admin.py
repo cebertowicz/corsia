@@ -19,7 +19,8 @@ from api.settings_restart import prelaunch_settings_restart
 from api.system_admin_helpers import own_backend_port as _own_backend_port
 from api.system_admin_helpers import restart_log_path as _restart_log_path
 from api.system_admin_helpers import update_status_details
-from infra.auth import authenticate, require_human_user, require_user
+from infra.auth import authenticate_async, require_human_user, require_user
+from infra.log_files import nofollow_log_opener
 
 
 router = APIRouter(tags=["system"])
@@ -29,9 +30,9 @@ router = APIRouter(tags=["system"])
 _AUTH_QUERY_KEY = "to" + "ken"
 
 
-def _authenticated_user(request: Request) -> dict | None:
+async def _authenticated_user(request: Request) -> dict | None:
     """Resolve the caller from the shared auth query param, or None."""
-    return authenticate(request.query_params.get(_AUTH_QUERY_KEY))
+    return await authenticate_async(request.query_params.get(_AUTH_QUERY_KEY))
 
 
 async def launch_update(
@@ -78,7 +79,7 @@ async def system_restart(
     mode: str = "restart",
     background: BackgroundTasks = None,
 ):
-    user = authenticate(token)
+    user = await authenticate_async(token)
     if not user:
         raise HTTPException(401)
     require_human_user(user)
@@ -216,7 +217,7 @@ def _spawn_self_restart(
         "CORSIA_RESTART_BACKEND_PORT": str(own_port),
         "CORSIA_RESTART_OPERATION_ID": operation_id,
     }
-    with _restart_log_path("self-restart.log").open("w") as log_fh:
+    with open(_restart_log_path("self-restart.log"), "w", opener=nofollow_log_opener) as log_fh:
         return spawn_restart_lifecycle(
             corsia_script,
             verb,
@@ -242,7 +243,7 @@ async def system_restart_self(
     body: dict | None = None,
 ):
     """Sanctioned, agent-safe restart of THIS serving instance."""
-    user = _authenticated_user(request)
+    user = await _authenticated_user(request)
     if not user:
         raise HTTPException(401)
 

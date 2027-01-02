@@ -82,6 +82,8 @@ export interface OperatorProgress {
 	total: number;
 	/** Unsettled leaves in play, shown as "N left": done/total would read 0 of N in a flat plan. */
 	open: number;
+	/** Open leaves above the line (not in Later); the plan header's N left. */
+	open_above: number;
 	liveness: OperatorLiveness;
 	distribution?: OperatorDistribution;
 }
@@ -144,6 +146,7 @@ export interface OperatorEvidence {
 
 /** A control the user has on an open task; the server decides which apply. */
 export type OperatorUserAction = 'mark_done' | 'pause_node' | 'resume_node' | 'close_node';
+export type OperatorNodeAction = OperatorUserAction | 'reorder';
 
 /**
  * Applies one of those controls to a task. A handler that reports back returns
@@ -152,8 +155,9 @@ export type OperatorUserAction = 'mark_done' | 'pause_node' | 'resume_node' | 'c
  */
 export type UserActionHandler = (
 	node: OperatorNode,
-	action: OperatorUserAction,
+	action: OperatorNodeAction,
 	reason?: string,
+	orderKey?: number,
 ) => Promise<string | null> | void;
 
 /** A document's comments and suggestions waiting for the person; `system_task` marks the document's own comment task. */
@@ -166,6 +170,10 @@ export interface OperatorNode {
 	parent_id: string | null;
 	depth: number;
 	kind: string;
+	/** Set on a step a workflow built (`+name` for one an agent added); its description and criteria are agent instructions. */
+	workflow_step?: string | null;
+	/** A workflow run (a nested run included): its children are the run's steps, shown in the run's order. */
+	workflow_run?: boolean;
 	title: string;
 	description: string | null;
 	comment_attention?: CommentAttention;
@@ -174,6 +182,11 @@ export interface OperatorNode {
 	/** Open steps in this plan that this user-assigned step releases. */
 	waiting_on: string[];
 	acceptance_criteria: string;
+	intent: string | null;
+	intent_is_person_comment: boolean;
+	intent_parent_title: string | null;
+	intent_owner_name: string | null;
+	intent_run_title: string | null;
 	state: string;
 	/** Prerequisites not yet accepted; empty unless the node is open. */
 	unmet_dependencies: string[];
@@ -193,7 +206,10 @@ export interface OperatorNode {
 	folded: boolean;
 	/** A branch that reads as its leaves (`node_states.is_container`) and has no ask of its own; its need is theirs, counted once. */
 	container: boolean;
+	/** Its ask is owed by the person now. */
 	requires_user_action: boolean;
+	/** It asks the person and isn't paused, whether or not it's in Later. Activity may still have no row for it. */
+	ask_open: boolean;
 	executor: OperatorExecutor;
 	execution: OperatorExecution;
 	display: OperatorDisplay<OperatorNodeLabelKey>;
@@ -208,11 +224,15 @@ export interface OperatorNode {
 	branch_progress: { done: number; total: number } | null;
 	/** When the work under this node, all of it quietly set aside by its agent, next comes due (ISO); null if any open work is not. */
 	scheduled_until: string | null;
+	/** Set aside below the plan's cut: the server's one Later flag (`plans.later_fields`). */
+	later: boolean;
+	/** Why the agent set it aside, as written; null when it gave none. */
+	later_reason: string | null;
 	attention_path: string[];
 	completion: OperatorCompletion | null;
 	child: OperatorChildSummary | null;
 	review: OperatorReview | null;
-	user_actions: OperatorUserAction[];
+	user_actions: OperatorNodeAction[];
 	discussion_artifact_id: string | null;
 	artifacts: OperatorArtifactLink[];
 }

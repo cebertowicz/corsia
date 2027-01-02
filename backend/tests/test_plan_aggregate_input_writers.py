@@ -182,7 +182,7 @@ ALLOWED: dict[str, tuple[str, str]] = {
         "hook", "UPDATE with caller-named columns from _TOUCH_COLUMNS; the single revision writer",
     ),
     "plans/node_creation.py::_insert_node_row": (
-        "hook", "the one creation path: two INSERTs, current shape and pre-v51 shape",
+        "hook", "the one creation path: the single INSERT of the current node shape",
     ),
     "plans/node_creation.py::_open_order_slot": (
         "exempt", "slot shift: order_key only, deliberately raw so siblings keep their revision",
@@ -201,14 +201,15 @@ ALLOWED: dict[str, tuple[str, str]] = {
 #: Writes whose target is not a literal ``plan_nodes``. Each is a violation unless
 #: it is listed here with the reason it cannot reach the table.
 KNOWN_INDIRECT: dict[str, str] = {
+    "infra/keep_schema.py::<module>": (
+        "f-string trigger text on project_repo_policies, artifact_registrations and "
+        "artifact_identities; its bodies write only file_keep_* tables, never plan_nodes"
+    ),
     "eval/host_access_owner_replay.py::<module>": (
         'a replay case label ("user-directed UPDATE"), not SQL; the statement is against threads'
     ),
     "api/measurement_prepared.py::_restore": (
         "table comes from DDL/_ROOT_TABLES/_SCOPE_TABLES: measurement snapshot tables"
-    ),
-    "api/measurement_recent.py::measurement_key_figures.query": (
-        "table is PREPARED_SCOPE, the measurement scope temp table"
     ),
     "api/measurement_model_cost.py::materialize_chain": (
         "table is CHAIN_TABLE, the measurement task-chain temp table"

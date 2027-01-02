@@ -1,3 +1,5 @@
+import type { DocGone } from '$lib/api/docTypes';
+
 export type ArtifactTabStatus = 'ready' | 'loading' | 'error' | 'unavailable' | 'readonly';
 
 /** The one document arrival that opens its waiting reply thread. */
@@ -11,8 +13,8 @@ export interface ImageViewportPlace {
 }
 
 export interface ArtifactTab {
-	/** The artifact leaf hosts documents, child conversations, and bounded legacy discussion archives. */
-	kind: 'document' | 'subagent' | 'legacy-discussion' | 'browser';
+	/** The artifact leaf hosts documents, child conversations, decisions, and bounded legacy discussion archives. */
+	kind: 'document' | 'subagent' | 'legacy-discussion' | 'browser' | 'decision';
 	/** Immutable tab-instance key. Never derived from artifact identity. */
 	instanceId: string;
 	/** Primary artifact identity once resolved. */
@@ -22,6 +24,8 @@ export interface ArtifactTab {
 	title: string;
 	/** Child thread identity for a subagent conversation leaf. */
 	threadId: string | null;
+	/** The queue row a decision leaf reads: the item's own `external_id`, never an artifact's. */
+	externalId?: string | null;
 	/** Plan node whose trailing control opened this leaf; absent on older persisted tabs. */
 	sourceNodeId?: string | null;
 	/** When that node is a step of a nested subagent plan: the step of the thread's own plan that nests it. */
@@ -33,8 +37,12 @@ export interface ArtifactTab {
 	status: ArtifactTabStatus;
 	/** Where the viewer should go once this tab's comments load; consumed once. */
 	landOn?: DocumentLanding;
+	/** With `landOn`: the one thread to land on, in place of the first unread; consumed with it. */
+	landOnCommentId?: string;
 	/** A pressed link still resolving to a file: the tab shows its loading state until then (`artifactLinkTabs`). */
 	link?: ArtifactLink;
+	/** The Activity visit the person opened this tab in; it closes with the visit. Absent on the chat's own tabs. */
+	visitId?: string;
 }
 
 /** A link as pressed, before it names a file: its target and the scope it was pressed in. */
@@ -48,6 +56,8 @@ export interface ThreadArtifactWorkspace {
 	activeTabId: string | null;
 	visible: boolean;
 	activeSurface: 'chat' | 'artifact';
+	/** While Activity shows this chat's tabs: the visit, and the chat's own view to return to (`artifactVisitTabs`). */
+	visit?: { id: string } & Pick<ThreadArtifactWorkspace, 'activeTabId' | 'visible' | 'activeSurface'>;
 }
 
 export interface OpenArtifactInput {
@@ -56,6 +66,8 @@ export interface OpenArtifactInput {
 	title: string;
 	/** Set by the waiting-reply handoff, never by an ordinary document opener. */
 	landOn?: DocumentLanding;
+	/** With `landOn`: the thread a reply was made on, when the opener knows which one. */
+	landOnCommentId?: string;
 }
 
 export interface OpenSubagentInput {
@@ -71,6 +83,13 @@ export interface OpenSubagentInput {
 export interface OpenBrowserInput {
 	threadId: string;
 	title?: string;
+}
+
+/** A decision the person opened from the plan pane of the lane that raised it. */
+export interface OpenDecisionInput {
+	/** The queue row's own `external_id`, which is what the leaf reads it back by. */
+	externalId: string;
+	title: string;
 }
 
 export interface OpenLegacyDiscussionInput {
@@ -111,6 +130,7 @@ export interface RevisionCheck {
 	revision: string | null;
 	writable: boolean;
 	artifactId: string | null;
+	gone?: DocGone;
 }
 
 /** The workspace store may defer a merge while either instance owns an active draft. */

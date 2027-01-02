@@ -9,8 +9,14 @@ import re
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from host_access.command_items import SUBSTITUTION_RE as _ITEM_SUBSTITUTION_RE
+from host_access.command_substitutions import CommandRedactionError
+from host_access.command_substitutions import validate_credential_expansions
+from host_access.credential_text import has_literal_key_value, redact_url_text
+from host_access.heredoc_redaction import redact_split_command, redacted_bodies
+from host_access.heredoc_redaction import verbatim_heredocs
 from host_access.shell_view import ShellCommandRedaction, descriptor_heredocs
-from host_access.shell_view import heredoc_view, shell_words
+from host_access.shell_view import MAX_COMMAND_WORDS, shell_words
 from host_access.shell_credential_positions import (
     COMMAND_BOUNDARIES,
     LITERAL_OUTPUT_COMMANDS,
@@ -18,6 +24,7 @@ from host_access.shell_credential_positions import (
     SECURITY_PASSWORD_SUBCOMMANDS,
     SHELL_SEPARATORS,
     credential_stdin_source_indices,
+    header_word_count,
     plain_word_indices,
     security_password_value_indices,
     short_u_is_switch,
@@ -73,16 +80,6 @@ _CREDENTIAL_CONTEXT_RE = re.compile(
 _INDIRECT_VALUE_RE = re.compile(
     r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
 )
-_SIMPLE_PARAMETER_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_KEYCHAIN_SUBSTITUTION_RE = re.compile(
-    r"\$\(\s*(?:/usr/bin/)?security\s+"
-    r"find-(?:generic|internet)-password\b"
-    r"[^();&|`<>\r\n]*\)",
-)
-
-
-class CommandRedactionError(ValueError):
-    """A command cannot be represented safely for independent review."""
 
 
 def _is_sensitive_key(value: str) -> bool:
@@ -94,24 +91,22 @@ def _is_sensitive_key(value: str) -> bool:
     )
 
 
-def _contains_sensitive_key_text(value: str) -> bool:
-    return any(
-        _is_sensitive_key(match.group())
-        for match in re.finditer(r"[A-Za-z_][A-Za-z0-9_-]*", value)
-    )
-
-
 def _is_indirect(value: str) -> bool:
     normalized = value.strip()
     if normalized in {"$(security", "$(/usr/bin/security"}:
         # The raw command validator admits this prefix only when the complete
         # substitution is one bounded macOS Keychain read.
         return True
-    return _INDIRECT_VALUE_RE.fullmatch(normalized) is not None
+    return _is_item(normalized) or _INDIRECT_VALUE_RE.fullmatch(normalized) is not None
+
+
+def _is_item(value: str) -> bool:
+    """A saved item's substitution: it names the item and holds no value."""
+    return _ITEM_SUBSTITUTION_RE.fullmatch(value.strip()) is not None
 
 
 def _secret_replacement(value: str) -> tuple[str, int, int]:
-    if value == REDACTED:
+    if value == REDACTED or _is_item(value):
         return value, 0, 0
     return REDACTED, 1, 0 if _is_indirect(value) else 1
 
@@ -159,6 +154,10 @@ def _redact_authorization_header(value: str) -> tuple[str, int, int]:
 
 
 def _redact_url(value: str) -> tuple[str, int, int]:
+    return redact_url_text(value, _redact_whole_url)
+
+
+def _redact_whole_url(value: str) -> tuple[str, int, int]:
     if "://" not in value:
         return value, 0, 0
     parseable_value = value.replace(REDACTED, _REDACTED_SENTINEL)
@@ -236,7 +235,7 @@ def _redact_structured_json(value: str) -> tuple[str, int, int]:
     try:
         parsed = json.loads(value)
     except (TypeError, ValueError):
-        if _contains_sensitive_key_text(value):
+        if has_literal_key_value(value, _is_sensitive_key):
             raise CommandRedactionError(
                 "structured credential input is invalid"
             )
@@ -338,35 +337,6 @@ def _password_style_executable(value: str | None) -> bool:
     )
 
 
-def _validate_credential_expansions(
-    command: str,
-    *,
-    has_credential_value: bool,
-) -> None:
-    """Fail closed when shlex cannot safely preserve credential provenance."""
-    if not has_credential_value:
-        return
-    if "$'" in command or '$"' in command or "`" in command:
-        raise CommandRedactionError(
-            "credential expansion cannot be safely represented"
-        )
-
-    without_simple_parameters = _SIMPLE_PARAMETER_RE.sub(
-        "",
-        command,
-    )
-    if "${" in without_simple_parameters:
-        raise CommandRedactionError(
-            "credential parameter expansion cannot be safely represented"
-        )
-
-    without_keychain = _KEYCHAIN_SUBSTITUTION_RE.sub("", command)
-    if "$(" in without_keychain:
-        raise CommandRedactionError(
-            "credential command substitution cannot be safely represented"
-        )
-
-
 def _redact_userinfo_flag(
     words: Sequence[str], index: int, plain: frozenset[int] | None
 ) -> tuple[list[str], int, int, int] | None:
@@ -441,17 +411,14 @@ def _redact_shell_tokens(
             index += 1
             continue
 
-        if token.casefold().strip() in {"authorization:", "authorization="}:
-            redacted.append(token)
-            if index + 1 < len(tokens):
-                scheme = str(tokens[index + 1])
-                if scheme.casefold() in {"basic", "bearer"}:
-                    redacted.append(scheme)
-                    index += 1
-            if index + 1 < len(tokens):
-                append_sensitive(str(tokens[index + 1]))
-                index += 2
-                continue
+        header_words = header_word_count(tokens, index)
+        if header_words:
+            redacted.extend(map(str, tokens[index:index + header_words]))
+            index += header_words
+            if index < len(tokens):
+                append_sensitive(str(tokens[index]))
+                index += 1
+            continue
 
         if token in {"-H", "--header"} and index + 1 < len(tokens):
             candidate = str(tokens[index + 1])
@@ -601,63 +568,31 @@ def redact_shell_command(command: str) -> ShellCommandRedaction:
         raise CommandRedactionError("command text is unsafe")
     try:
         command.encode("utf-8")
-        tokens = shell_words(command)
-    except (UnicodeError, ValueError) as exc:
+    except UnicodeError as exc:
         raise CommandRedactionError("command text is unparseable") from exc
+    try:
+        tokens = shell_words(command)
+    except ValueError as exc:
+        # A here-document body is data and need not tokenize as shell.
+        split = redact_split_command(command, _redact_shell_tokens, REDACTED)
+        if split is None:
+            raise CommandRedactionError("command text is unparseable") from exc
+        validate_credential_expansions(
+            command,
+            has_credential_value=bool(split.redactions or split.literal_credentials),
+        )
+        return split
     if not tokens:
         raise CommandRedactionError("command text is empty")
     redacted = _redact_shell_tokens(
         tokens, plain_word_indices(command, tokens)
     )
-    _validate_credential_expansions(
+    validate_credential_expansions(
         command,
         has_credential_value=bool(redacted.redactions),
     )
-    return _with_verbatim_heredocs(command, tokens, redacted)
-
-
-def _redacted_words(text: str) -> ShellCommandRedaction | None:
-    """Redact the shell words of ``text``, or ``None`` if it cannot be."""
-    try:
-        words = shell_words(text)
-        return _redact_shell_tokens(words, plain_word_indices(text, words))
-    except (CommandRedactionError, ValueError):
-        return None
-
-
-def _with_verbatim_heredocs(
-    command: str,
-    tokens: Sequence[str],
-    redacted: ShellCommandRedaction,
-) -> ShellCommandRedaction:
-    """Show here-document bodies as written instead of shell-tokenized.
-
-    ``redacted`` remains the only credential classifier. The verbatim view is
-    used only when every shown part re-tokenizes to a redaction fixed point
-    that retains no raw token the classifier replaced; otherwise the token
-    view stands.
-    """
-    view = heredoc_view(command, tokens, redacted.tokens, REDACTED)
-    if view is None:
-        return redacted
-    shell_text, heredocs, hidden = view
-    bodies = [item.body for item in heredocs]
-    shell = _redacted_words(shell_text)
-    shown = [_redacted_words(body) for body in bodies]
-    clean = [item for item in shown if item is not None and not item.redactions]
-    if shell is None or len(clean) != len(shown):
-        return redacted
-    words = [word for item in clean for word in item.tokens]
-    texts = [*shell.tokens, *words, *bodies]
-    if any(value in text for value in hidden for text in texts):
-        return redacted
-    return ShellCommandRedaction(
-        tokens=shell.tokens,
-        redactions=sum(
-            text.count(REDACTED) for text in [*shell.tokens, *bodies]
-        ),
-        literal_credentials=redacted.literal_credentials,
-        heredocs=heredocs,
+    return verbatim_heredocs(
+        command, tokens, redacted, _redact_shell_tokens, REDACTED
     )
 
 
@@ -675,7 +610,7 @@ def validate_shell_command_descriptor(value: object) -> None:
     if (
         not isinstance(tokens, list)
         or not tokens
-        or len(tokens) > 1024
+        or len(tokens) > MAX_COMMAND_WORDS
         or any(
             not isinstance(token, str)
             or "\x00" in token
@@ -699,12 +634,11 @@ def validate_shell_command_descriptor(value: object) -> None:
     observed_markers = sum(text.count(REDACTED) for text in [*tokens, *bodies])
     if observed_markers != redactions:
         raise CommandRedactionError("command descriptor redactions are invalid")
-    for body in bodies:
-        shown = _redacted_words(body)
-        if shown is None or shown.redactions:
-            raise CommandRedactionError(
-                "command descriptor here-document is not redacted"
-            )
+    shown = redacted_bodies(bodies, _redact_shell_tokens)
+    if shown is None or shown.redactions:
+        raise CommandRedactionError(
+            "command descriptor here-document is not redacted"
+        )
     # Descriptor words have lost their quoting, so the quoting check in
     # short_u_is_switch cannot run; redact_shell_command already ran it.
     normalized = _redact_shell_tokens(tokens, None)

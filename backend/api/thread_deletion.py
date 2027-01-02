@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from sqlite3 import Row
+
+from loguru import logger
+
 from automation.managed_process_events import (
     abort_thread_close,
     finish_thread_close,
@@ -57,7 +62,7 @@ def delete_thread_rows(
     user_id: str,
     expected_versions: BoundaryVersions,
     drives: list[str] | None = None,
-) -> str:
+) -> tuple[str, list[Row]]:
     """Delete the family ``core.thread_family`` defines, or refuse it whole.
 
     Refuses with ``turn_raced`` when the family is not the snapshotted one or
@@ -68,7 +73,7 @@ def delete_thread_rows(
         public.collect_wake_recipients(db, drives),
     ):
         if get_thread_for_user(thread_id, user_id, db=db) is None:
-            return "thread_not_found"
+            return "thread_not_found", []
         family_ids = thread_family_ids(db, thread_id)
         if set(family_ids) != set(expected_versions) or not all(
             transcript_order.destructive_boundary_is_clear(
@@ -76,9 +81,25 @@ def delete_thread_rows(
             )
             for member_id in family_ids
         ):
-            return "turn_raced"
+            return "turn_raced", []
+        from automation.worker_inputs import worker_start_records
+
+        records = worker_start_records(db, family_ids)
         delete_thread_family(db, family_ids)
-        return "ok"
+        return "ok", records
+
+
+def _remove_worker_start_records(records: list[Row]) -> None:
+    """Resolve and remove start directories after the family deletion commits."""
+    from automation.worker_inputs import remove_empty_start_dirs, worker_start_dirs_from_record
+
+    db = database.get_db()
+    roots: dict[tuple[str, str | None], Path | Exception] = {}
+    try:
+        for row in records:
+            remove_empty_start_dirs(worker_start_dirs_from_record(db, row, roots))
+    finally:
+        db.close()
 
 
 async def _stop_then_delete(
@@ -107,7 +128,7 @@ async def _stop_then_delete(
     committed = False
     try:
         versions = await run_in_db(family_versions, family)
-        status = await run_in_db(
+        status, records = await run_in_db(
             delete_thread_rows,
             thread_id,
             user_id,
@@ -119,6 +140,10 @@ async def _stop_then_delete(
             return status
         committed = True
         await finish_thread_close(close_token)
+        try:
+            await run_in_db(_remove_worker_start_records, records)
+        except Exception as exc:
+            logger.warning("thread {} start directory cleanup failed: {}", thread_id, exc)
         return status
     except BaseException:
         if not committed:

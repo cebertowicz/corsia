@@ -70,7 +70,7 @@
 			<select id="host-access-reviewer-model" aria-label="Reviewer model" value={$coreSettings?.host_access_reviewer_model ?? ''} onchange={setReviewer}>
 				<option value="">Same model as the requesting agent</option>
 				{#if reviewerPhantom}
-					<option value={reviewerPhantom.id}>{reviewerPhantom.name} (unavailable)</option>
+					<option value={reviewerPhantom.id}>{reviewerPhantom.name}{$coreSettings?.host_access_reviewer_status === 'ready' ? '' : ' (unavailable)'}</option>
 				{/if}
 				{#each pickerModels($workspaceModels, $coreSettings?.host_access_reviewer_model) as model (model.id)}
 					<option value={model.id}>{model.name}{model.desc ? ` (${model.desc})` : ''}</option>

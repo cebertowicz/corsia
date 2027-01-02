@@ -4,7 +4,7 @@ Phase 0 deliverable of the collapse plan — the executable half of the matrix
 ``{plain, tool, stop-mid-generation, retry, checkpoint-unavailable, queued-preemption, pressure,
 restart-recovery} x {native, claude-code, codex}``, run against the ISOLATED
 environment (``e2e_app`` + ``e2e_mock``) rather than mocks of our own code.
-Every path is driven the way a user drives it: an HTTP session create, a
+Every path is driven the way a user drives it: an HTTP thread create, a
 WebSocket that authenticates, subscribes and sends, and the event stream read
 back frame by frame.
 
@@ -108,7 +108,7 @@ class BackendClient:
             response.raise_for_status()
             return response.json()
 
-    async def create_session(self, title: str, model: str | None = None) -> str:
+    async def create_thread(self, title: str, model: str | None = None) -> str:
         """Create a thread on the isolated mock model — one thread per cell."""
         body = await self._request(
             "POST", f"/api/threads?token={TOKEN}",
@@ -128,13 +128,13 @@ class BackendClient:
             json={"model": model, **extra},
         )
 
-    async def session_row(self, thread_id: str) -> dict:
+    async def thread_row(self, thread_id: str) -> dict:
         """The thread's own durable row, as the client reads it back."""
         body = await self._request("GET", f"/api/threads?token={TOKEN}")
         for row in body["threads"]:
             if str(row["id"]) == thread_id:
                 return dict(row)
-        raise AssertionError(f"session {thread_id} is not in the list")
+        raise AssertionError(f"thread {thread_id} is not in the list")
 
     async def seed_replies(self, replies: list[dict]) -> int:
         """Replace the mock provider's reply queue; returns the accepted count."""
@@ -200,6 +200,16 @@ class BackendClient:
         return len([t for t in turns if t.get("thread_id") == thread_id])
 
 
+def _send_failure(frame: dict, input_id: str) -> bool:
+    """Identify a send's input-scoped or unscoped failure and socket closure."""
+    if frame.get("type") == "__socket_closed__":
+        return True
+    return frame.get("type") == "error" and (
+        frame.get("input_id") == input_id
+        or (not frame.get("input_id") and not frame.get("turn_id"))
+    )
+
+
 class TurnDriver:
     """One authenticated WebSocket, driven the way the chat client drives it."""
 
@@ -225,11 +235,11 @@ class TurnDriver:
             pass  # the peer is already gone — that is what a crash cell leaves
 
     async def subscribe(self, thread_id: str) -> list[dict]:
-        """Join the session's broadcast list and wait for its snapshot reply."""
-        frame = {"type": "subscribe_session", "thread_id": thread_id}
+        """Join the thread's broadcast list and wait for its snapshot reply."""
+        frame = {"type": "subscribe_thread", "thread_id": thread_id}
         await self._ws.send(json.dumps(frame))
         return await self.collect(
-            thread_id, until=("session_snapshot",), timeout=15,
+            thread_id, until=("thread_snapshot",), timeout=15,
         )
 
     async def observe_recovery(
@@ -239,10 +249,10 @@ class TurnDriver:
         recovered = await self.subscribe(thread_id)
         snapshots = [
             frame for frame in recovered
-            if frame.get("type") == "session_snapshot"
+            if frame.get("type") == "thread_snapshot"
         ]
         if not snapshots:
-            return recovered, "subscription never delivered an authoritative session snapshot"
+            return recovered, "subscription never delivered an authoritative thread snapshot"
         active_turn_id = snapshots[-1].get("turn_id")
         if active_turn_id is None:
             return recovered, None
@@ -258,9 +268,12 @@ class TurnDriver:
             return recovered, None
         recovered += await self.collect(
             thread_id, until=("turn_complete", "error"), timeout=timeout,
+            turn_id=active_turn_id,
         )
         if not observed_active_terminal():
-            return recovered, "active recovery never reached a terminal subscriber frame"
+            frames = [(frame.get("type"), frame.get("turn_id") == active_turn_id)
+                      for frame in recovered]
+            return recovered, f"active recovery never reached a terminal subscriber frame; type and turn match={frames}"
         return recovered, None
 
     async def send(self, thread_id: str, content: str, **extra: Any) -> str:
@@ -272,14 +285,62 @@ class TurnDriver:
         }))
         return input_id
 
+    async def collect_send(
+        self, thread_id: str, input_id: str, *, timeout: float,
+    ) -> tuple[list[dict], str | None]:
+        """Follow an input to its claiming turn and collect through its terminal."""
+        deadline = time.monotonic() + timeout
+        frames: list[dict] = []
+        message_id = turn_id = None
+        while time.monotonic() < deadline and not turn_id:
+            frames.extend(await self.collect(
+                thread_id, until=("input_queued", "input_accepted", "message_added",
+                                  "messages_added", "turn_complete", "error"),
+                timeout=deadline - time.monotonic(),
+            ))
+            for frame in frames:
+                if frame.get("input_id") == input_id:
+                    message_id = frame.get("message_id") or message_id
+                    turn_id = frame.get("turn_id") or turn_id
+            for frame in frames:
+                messages = (frame.get("messages", []) if frame.get("type") == "messages_added"
+                            else [frame.get("message")])
+                for message in messages:
+                    if (message_id and isinstance(message, dict)
+                            and message.get("id") == message_id and message.get("active_turn_id")):
+                        turn_id = message["active_turn_id"]
+            if any(_send_failure(frame, input_id) for frame in frames):
+                break
+        if turn_id and not any(_send_failure(frame, input_id) for frame in frames) and not any(
+            frame.get("turn_id") == turn_id and frame.get("type") in {"turn_complete", "error"}
+            for frame in frames
+        ):
+            frames.extend(await self.collect(
+                thread_id, until=("turn_complete", "error"),
+                timeout=max(0, deadline - time.monotonic()), turn_id=turn_id,
+                input_id=input_id,
+            ))
+        return frames, turn_id
+
+    async def send_and_collect(
+        self, thread_id: str, content: str, *, timeout: float, **extra: Any,
+    ) -> list[dict]:
+        """Send an input and return its turn frames and send failures."""
+        input_id = await self.send(thread_id, content, **extra)
+        frames, turn_id = await self.collect_send(thread_id, input_id, timeout=timeout)
+        return [frame for frame in frames if
+                (turn_id is not None and frame.get("turn_id") == turn_id)
+                or _send_failure(frame, input_id)]
+
     async def stop(self, thread_id: str) -> None:
         """Press Stop on this thread, exactly as the composer's button does."""
         await self._ws.send(json.dumps({"type": "stop", "thread_id": thread_id}))
 
     async def collect(
         self, thread_id: str, *, until: tuple[str, ...], timeout: float,
+        turn_id: str | None = None, input_id: str | None = None,
     ) -> list[dict]:
-        """Read ``session_id`` frames until one of ``until`` arrives or time runs out."""
+        """Read frames until a requested type and optional turn match, or timeout."""
         end = time.monotonic() + timeout
         out: list[dict] = []
         while time.monotonic() < end:
@@ -297,7 +358,9 @@ class TurnDriver:
                 continue
             out.append(frame)
             self.frames.append(frame)
-            if frame.get("type") in until:
+            if (frame.get("type") in until
+                    and (turn_id is None or frame.get("turn_id") == turn_id
+                         or (input_id is not None and _send_failure(frame, input_id)))):
                 break
         return out
 
@@ -305,6 +368,34 @@ class TurnDriver:
 def frame_types(frames: list[dict]) -> list[str]:
     """Event-type spelling of a frame list, for evidence lines."""
     return [str(f.get("type")) for f in frames]
+
+
+def _added_messages(frame: dict) -> list[dict]:
+    if frame.get("type") == "message_added":
+        return [frame.get("message") or {}]
+    return list(frame.get("messages") or []) if frame.get("type") == "messages_added" else []
+
+
+def _added_summary(message: dict) -> tuple:
+    """Role, full content and metadata keys: enough to read an error row whole."""
+    meta = message.get("metadata")
+    return (message.get("role"), str(message.get("content") or ""),
+            sorted(meta) if isinstance(meta, dict) else str(meta))
+
+
+def checked_send_frames(
+    frames: list[dict], turn_id: str | None, input_id: str,
+) -> list[dict]:
+    """Require a completed, useful response belonging to the input's turn."""
+    diagnostics = f"input turn={turn_id!r}; frames=" + repr([
+        (frame.get("type"), frame.get("turn_id")) for frame in frames
+    ]) + "; added=" + repr([_added_summary(m) for f in frames for m in _added_messages(f)])
+    own = [frame for frame in frames if frame.get("turn_id") == turn_id] if turn_id else []
+    assert not any(_send_failure(frame, input_id) for frame in frames), diagnostics
+    assert "error" not in frame_types(own), diagnostics
+    assert "turn_complete" in frame_types(own), diagnostics
+    assert any(frame.get("type") in {"step_text", "tool_done"} for frame in own), diagnostics
+    return own
 
 
 def assistant_texts(frames: list[dict]) -> list[str]:

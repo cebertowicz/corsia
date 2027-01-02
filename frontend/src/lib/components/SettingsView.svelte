@@ -59,7 +59,7 @@
 		],
 		[{ id: 'projects', label: 'Projects' }],
 		[
-			{ id: 'keys', label: 'Keys' },
+			{ id: 'keys', label: 'Credentials' },
 			{ id: 'system', label: 'System' },
 			{ id: 'debug', label: 'Debug' },
 		],
@@ -90,7 +90,7 @@
 		const key = connectedAppKey;
 		let drill: SettingsDrill | null = null;
 		if (key) {
-			drill = { title: phone ? 'Keys' : 'Settings', backLabel: 'Connected apps', onBack: returnToConnectedApps };
+			drill = { title: phone ? 'Credentials' : 'Settings', backLabel: 'Connected apps', onBack: returnToConnectedApps };
 		} else if (from) {
 			drill = { title: phone ? labelOf(section) : 'Settings', backLabel: from.name, onBack: returnToProjectPage };
 		} else if (section === 'projects' && project) {
@@ -110,7 +110,7 @@
 </script>
 
 <div class="settings-view">
-	<nav class="desktop-nav" aria-label="Settings">
+	<nav class="desktop-nav" data-notice-scroll="list" aria-label="Settings">
 		<div class="nav-header">
 			<span class="nav-title">Settings</span>
 			{#if onClose}
@@ -123,7 +123,7 @@
 			<div class="nav-group">
 				{#each group as s}
 					<button
-						class="nav-item"
+						class="nav-item press-tint"
 						data-settings-section={s.id}
 						class:active={section === s.id}
 						aria-current={section === s.id ? 'page' : undefined}
@@ -134,7 +134,7 @@
 		{/each}
 	</nav>
 
-	<div class="settings-content" class:mobile-section={mobileOpen} use:toastAnchorSurface>
+	<div class="settings-content" data-notice-scroll={`${section}:${project ?? ''}`} class:mobile-section={mobileOpen} use:toastAnchorSurface>
 		<!-- A phone hides this content until a section is open, so the section mounts only then: an anchored element
 			 consumes its request at mount, and a mount in hidden content has no box to scroll to. -->
 		{#if !$isMobile || mobileOpen}
@@ -157,7 +157,7 @@
 				<SettingsSystem {systemStatus} onSwitchSection={(s) => selectSettingsSection(s as SettingsSection)} />
 				<SystemBulletinsSetting />
 			{:else if section === 'keys'}
-				<h2 class="page-title">Keys</h2>
+				<h2 class="page-title">Credentials</h2>
 				<SettingsKeys />
 			{:else if section === 'debug'}
 				<h2 class="page-title">Debug</h2>
@@ -167,7 +167,7 @@
 		{/if}
 	</div>
 
-	<div class="mobile-root" class:hidden={mobileOpen}>
+	<div class="mobile-root" data-notice-scroll class:hidden={mobileOpen}>
 		{#each groups as group}
 			<div class="mobile-group">
 				{#each group as s}
@@ -186,7 +186,7 @@
 		display: flex; flex: 1; min-height: 0;
 		background: var(--bg-primary);
 		overflow: hidden; position: relative;
-		padding-top: var(--header-bottom);
+		padding-top: calc(var(--header-bottom) + var(--status-reading-height, 0px));
 	}
 	.desktop-nav {
 		width: 200px; flex-shrink: 0;

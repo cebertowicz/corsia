@@ -9,6 +9,7 @@ from infra.conductor import (
 
 import asyncio
 import json
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -16,7 +17,7 @@ from fastapi import FastAPI
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
 from infra.internal_principal import current_internal_user, internal_request
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.conductor_api_policy import off_limits, registered_routes, route_class
 from tools.corsia_api import ApiCallError, CorsiaApiTool, _scope, call_application
 
@@ -28,9 +29,9 @@ def _actors():
     try:
         db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('other','Other','t','t')")
         db.commit()
-        conductor = make_session(db, prefix="conductor")
-        ordinary = make_session(db, prefix="ordinary")
-        project = make_session(db, prefix="project", project_id="other")
+        conductor = make_thread(db, prefix="conductor")
+        ordinary = make_thread(db, prefix="ordinary")
+        project = make_thread(db, prefix="project", project_id="other")
         assert set_corsia_agent(conductor, db=db)
         assert set_project_conductor("other", project, db=db)
         return conductor, ordinary, project
@@ -58,8 +59,8 @@ async def test_real_handlers_without_a_credential(isolated_db):
 
 
 BLOCKLIST_ROWS = {
-    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 2, "B6": 1, "B8": 4,
-    "B9": 1, "B10": 1, "B11": 11, "B12": 1, "B15": 1, "B16": 1,
+    "B1": 1, "B2": 1, "B3": 1, "B4": 3, "B5": 3, "B6": 1, "B8": 5,
+    "B9": 1, "B10": 1, "B11": 12, "B12": 1, "B15": 1, "B16": 1,
 }
 
 
@@ -73,6 +74,18 @@ def test_blocklist_rows_are_pinned():
     assert dict(Counter(row for row, *_ in OFF_LIMITS_ROWS)) == BLOCKLIST_ROWS
     assert all(reason for *_, reason in OFF_LIMITS_ROWS)
     assert [(row, field) for row, _, _, field, _ in BODY_FIELD_ROWS] == [("B13", "api_base")]
+
+
+def test_corsia_agent_only_rows_are_pinned():
+    """Changing the CORSIA-agent-only list is deliberate: update this pin with it."""
+    from collections import Counter
+
+    from tools.conductor_api_policy import CORSIA_AGENT_ONLY_ROWS
+
+    assert dict(Counter(row for row, *_ in CORSIA_AGENT_ONLY_ROWS)) == {"A1": 1}
+    assert [sentence for *_, sentence in CORSIA_AGENT_ONLY_ROWS] == [
+        "Only {name} loads or unloads models. Ask it, or the person.",
+    ]
 
 
 def _concrete(path):
@@ -149,14 +162,17 @@ async def test_previously_refused_settings_read_succeeds(isolated_db):
     ("PUT", "/api/keys/web-search/value"), ("POST", "/api/keys/x/clear"),
     ("POST", "/api/keys/x/remove"),
     ("POST", "/api/plans/decisions/d/answer"), ("POST", "/api/comments/c/decision"),
+    ("POST", "/api/artifacts/a/suggestions/accept-all"),
+    ("POST", "/api/artifacts/a/suggestions/history"),
     ("PUT", "/api/conductor"),
     ("DELETE", "/api/settings/providers/openai"), ("DELETE", "/api/settings/network-servers/s"),
     ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
     ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
+    ("PUT", "/api/vendor-accounts/a/usage"),
     ("POST", "/api/cc/_tool-bridge/new"), ("POST", "/api/corsia_api"), ("POST", "/api/tools/x"),
     ("POST", "/api/webhooks/github"),
     ("POST", "/api/plans/p/mutations"), ("DELETE", "/api/threads/t"),
-    ("POST", "/api/artifacts/a/comments/root/viewed"),
+    ("POST", "/api/artifacts/a/comments/root/viewed"), ("PATCH", "/api/comments/c"),
     ("DELETE", "/api/security/alert"),
     ("PUT", "/api/corsia-agent"),
     ("POST", "/api/threads/t/messages/m/retry"), ("POST", "/api/threads/t/messages/m/cancel"),
@@ -179,12 +195,14 @@ def test_every_blocklist_row_has_a_refused_representative():
     for method, path in [s for s in samples.values()] + [
         ("PUT", "/api/keys/k/value"), ("DELETE", "/api/settings/providers/p"),
         ("DELETE", "/api/settings/network-servers/s"), ("POST", "/api/plans/decisions/d/answer"),
-        ("POST", "/api/comments/c/decision"), ("PUT", "/api/conductor"),
+        ("POST", "/api/comments/c/decision"), ("POST", "/api/artifacts/a/suggestions/accept-all"),
+        ("PUT", "/api/conductor"),
         ("POST", "/api/vendor-accounts/a/signin"), ("POST", "/api/vendor-accounts/a/signout"),
         ("DELETE", "/api/vendor-accounts/a/signin"), ("DELETE", "/api/vendor-accounts/a"),
+        ("PUT", "/api/vendor-accounts/a/usage"),
         ("POST", "/api/tools/x"), ("POST", "/api/webhooks/x"),
         ("POST", "/api/plans/p/mutations"), ("PATCH", "/api/threads/t"),
-        ("POST", "/api/artifacts/a/comments"), ("POST", "/api/doc-feedback"),
+        ("POST", "/api/artifacts/a/comments"), ("PATCH", "/api/comments/c"), ("POST", "/api/doc-feedback"),
         ("PATCH", "/api/artifacts/a/display"), ("POST", "/api/attention/a/clear"),
         ("POST", "/api/threads/t/seen"), ("POST", "/api/plans/operator/threads/t/seen"),
         ("POST", "/api/artifacts/a/comments/c/viewed"), ("POST", "/api/doc-reviews"),
@@ -250,6 +268,67 @@ async def test_person_session_routes_refuse_the_conductor(isolated_db):
         assert result["status"] == 403, (method, path, result)
 
 
+def _retitle(thread_id: str, title: str) -> None:
+    from infra.thread_titles import write_thread_title
+    from infra.time import utc_now_iso
+
+    db = get_db()
+    try:
+        write_thread_title(db, thread_id, title, utc_now_iso())
+        db.commit()
+    finally:
+        db.close()
+
+
+_LOAD_PATHS = (
+    "/api/settings/network-servers/missing/models/load",
+    "/api/settings/network-servers/missing/models/unload",
+)
+
+
+@pytest.mark.asyncio
+async def test_the_corsia_agent_loads_and_unloads_models(isolated_db):
+    """The CORSIA agent reaches the handler on both routes."""
+    agent, _, _ = _actors()
+    tool = CorsiaApiTool()
+    for path in _LOAD_PATHS:
+        result = json.loads(await tool.execute("POST", path, body={"model": "m"}, _thread_id=agent))
+        assert result["status"] == 404, result
+
+
+@pytest.mark.asyncio
+async def test_a_project_conductor_is_refused_with_the_corsia_agents_name(isolated_db):
+    agent, _, project = _actors()
+    _retitle(agent, "Juniper")
+    tool = CorsiaApiTool()
+    for path in _LOAD_PATHS:
+        refused = await tool.execute("POST", path, body={"model": "m"}, _thread_id=project)
+        assert refused == "Error: Only Juniper loads or unloads models. Ask it, or the person.", refused
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_names_the_corsia_agent_as_it_is_now(isolated_db):
+    agent, _, project = _actors()
+    _retitle(agent, "Juniper")
+    tool = CorsiaApiTool()
+    refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
+    assert "Only Juniper loads or unloads models." in refused, refused
+    _retitle(agent, "Atlas")
+    refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
+    assert refused == "Error: Only Atlas loads or unloads models. Ask it, or the person.", refused
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_falls_back_to_the_role_phrase_without_a_name(isolated_db):
+    agent, _, project = _actors()
+    _retitle(agent, "")
+    tool = CorsiaApiTool()
+    refused = await tool.execute("POST", _LOAD_PATHS[0], body={"model": "m"}, _thread_id=project)
+    assert refused == (
+        "Error: Only the CORSIA agent loads or unloads models. Ask it, or the person."
+    ), refused
+
+
 @pytest.mark.parametrize("method,path", [
     ("POST", "/api/keys/{name}/check"), ("POST", "/api/vendor-accounts/{account_id}/verify"),
     ("POST", "/api/vendor-accounts/{account_id}/signin/check"),
@@ -257,7 +336,7 @@ async def test_person_session_routes_refuse_the_conductor(isolated_db):
     ("PUT", "/api/threads/{thread_id}/vendor-account"), ("PUT", "/api/settings/providers/{name}"),
     ("GET", "/api/security/alert"), ("GET", "/api/settings"), ("PATCH", "/api/settings"),
     ("GET", "/api/settings/providers"), ("GET", "/api/settings/network-servers/{server_id}/settings"),
-    ("POST", "/api/eval/turn"), ("POST", "/api/mcp/import"),
+    ("POST", "/api/mcp/import"),
     ("POST", "/api/system/drain"), ("POST", "/api/system/drain/hard-cap"), ("DELETE", "/api/system/drain"),
     ("PUT", "/api/vendor-accounts/{account_id}/billing"), ("POST", "/api/vendor-accounts/{account_id}/overage"),
     ("PUT", "/api/settings/network-servers/{server_id}/billing"),
@@ -294,6 +373,44 @@ async def test_billing_routes_reach_their_handlers_for_a_conductor(isolated_db):
         body={"mode": None, "expected_billing_revision": 0})
     assert "off-limits" not in endpoint, endpoint
     assert json.loads(endpoint)["status"] == 404, endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("project_conductor", [False, True])
+@pytest.mark.parametrize("stored,asked", [(False, True), (True, False)])
+async def test_the_usage_switch_is_the_persons_both_ways(isolated_db, monkeypatch, stored, asked, project_conductor):
+    """No conductor turns 'Spend past usage limit' on or off; the switch, the limit and held work stay as they were."""
+    from connections import harness_usage
+    from connections.account_receipts import capture_receipt
+    from infra.db_async import run_in_db
+
+    released = Mock()
+    monkeypatch.setattr("infra.connection_limit_drive.schedule_scope_release", released)
+    corsia_agent, _, conductor = _actors()
+    tool = CorsiaApiTool()
+    made = json.loads(await tool.execute("POST", "/api/vendor-accounts",
+                                         body={"provider": "codex", "name": "Switched"}, _thread_id=corsia_agent))
+    account_id = made["data"]["id"]
+
+    def at_its_limit():
+        db = get_db()
+        try:
+            harness_usage.set_allow_overage("codex", account_id, stored, db=db)
+            harness_usage.record_limited(provider="codex", reason="weekly", resets_at=None, scope_model=None, source="test",
+                                         receipt=capture_receipt("codex", account_id=account_id, db=db), db=db)
+            return harness_usage.stored_usage(provider="codex", account_id=account_id, db=db)
+        finally:
+            db.close()
+
+    before = await run_in_db(at_its_limit)
+    released.reset_mock()
+    refused = await tool.execute("PUT", f"/api/vendor-accounts/{account_id}/usage", body={"allow_overage": asked},
+                                 _thread_id=conductor if project_conductor else corsia_agent)
+    assert "off-limits" in refused, refused
+    assert "only the person decides whether an account spends past its plan limit" in refused, refused
+    after = await run_in_db(harness_usage.stored_usage, provider="codex", account_id=account_id)
+    assert after == before and after["allow_overage"] is stored
+    released.assert_not_called()
 
 
 @pytest.mark.asyncio

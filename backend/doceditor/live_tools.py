@@ -10,6 +10,7 @@ from doceditor.live_admission import falls_back_to_plain
 from doceditor.live_lane import EditRefused, Operation, TextEdit
 from doceditor.live_publication_record import WriteActor
 from doceditor.live_runtime import get_documents
+from infra.tool_result_errors import ToolResultText
 
 def record_read_base(thread_id: str | None, path: Path, data: bytes | None) -> None:
     """Hash every disk byte served, including reads displayed as a line window."""
@@ -42,18 +43,6 @@ def _refused_store(path: Path) -> str | None:
     if refused is None or falls_back_to_plain(refused["code"]):
         return None
     return f"Error: {refused['code']}: {refused['title']} {refused['message']} Nothing was written."
-
-
-def _cancel_event(kwargs: dict):
-    """Capture only the exact Native generation's server-owned cancellation handle."""
-    from infra import state
-    event = state._active_turns.get(kwargs.get("_thread_id"))
-    if event is None:
-        return None
-    identity = kwargs.get("_host_access_turn_identity")
-    if identity is not None and getattr(event, "turn_identity", None) == identity:
-        return event
-    return None
 
 
 def _section_call(producer: str, edit_path: str | None, path: Path, content: str | None,
@@ -110,7 +99,8 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
     """Run one write through the document's lane: its receipt, and whether it changed the text."""
     from doceditor.live_preview import previews
     from infra.state.context import _current_provider_call_id
-    from registry.registration_writer import origin_from_tool_context
+    from registry.registration_origin import origin_from_tool_context
+    from tools.tool_execution_context import native_turn_stop
     origin = origin_from_tool_context(thread_id, kwargs, producer)
     call_id = _current_provider_call_id.get()
     actor = WriteActor(thread_id, kwargs.get("_thread_project_id"), description=description,
@@ -118,7 +108,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
     operation = Operation("write" if content is not None else "edit", content=content, edits=edits,
                           base_hash=entry.live.read_bases.get(thread_id), actor=actor,
                           multi_edit=producer == "multi_edit", edit_path=edit_path, reason=kwargs.get("reason"))
-    cancel_event = _cancel_event(kwargs)
+    cancel_event = native_turn_stop(kwargs)
     outcome = "failed"
     try:
         result = await entry.lane.submit(operation, cancel_event=cancel_event)
@@ -130,7 +120,7 @@ async def _submit(entry, path: Path, kwargs: dict, thread_id: str, producer: str
         result.require_landed()
         outcome = "settled"
     except EditRefused as error:
-        return str(error), False
+        return ToolResultText(str(error), failed=True), False
     finally:
         # The landed write's update carries the call id, so the preview has been handed over by now.
         previews.end(call_id, outcome)

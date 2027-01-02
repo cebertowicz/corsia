@@ -104,7 +104,7 @@
 					active: true,
 				}),
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not save this agent. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t save this agent. Try again.'));
 			updateLocalAgent({
 				agent_enabled: 1,
 				agent_responsibility: trimmed,
@@ -114,7 +114,7 @@
 			});
 			editing = false;
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't save Agent";
+			error = exc instanceof Error ? exc.message : "Couldn’t save Agent";
 		} finally {
 			busy = false;
 		}
@@ -131,11 +131,11 @@
 				sessionInAddress: true,
 				method: 'DELETE',
 			});
-			if (!res.ok) throw new Error(await plainResponseError(res, 'Could not remove this agent. Try again.'));
+			if (!res.ok) throw new Error(await plainResponseError(res, 'Couldn’t remove this agent. Try again.'));
 			demoteAgentLocally(id);
 			editing = false;
 		} catch (exc) {
-			error = exc instanceof Error ? exc.message : "Couldn't remove Agent";
+			error = exc instanceof Error ? exc.message : "Couldn’t remove Agent";
 		} finally {
 			busy = false;
 		}
@@ -371,7 +371,7 @@
 		border: 1px solid color-mix(in srgb, var(--red) 28%, transparent);
 		border-radius: var(--radius-sm);
 		background: color-mix(in srgb, var(--red) 8%, transparent);
-		color: var(--red);
+		color: var(--red-text);
 		font-size: var(--text-footnote);
 		padding: var(--space-2);
 	}

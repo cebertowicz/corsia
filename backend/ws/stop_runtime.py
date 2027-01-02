@@ -56,36 +56,35 @@ def _log_owner_failure(
     return None
 
 
-def _captured_native_identity(
+def _native_identity(
     sid: str,
     turn_event: asyncio.Event | None,
 ) -> tuple[TurnIdentity | None, BaseException | None]:
-    """Validate the exact Native cancellation handle captured at ingress."""
-    if turn_event is None or state._active_turns.get(sid) is not turn_event:
+    """Read the exact Turn a Native cancellation handle is bound to."""
+    if turn_event is None:
         return None, None
     try:
         identity = getattr(turn_event, "turn_identity")
     except (AttributeError, RuntimeError):
         return None, RuntimeError(
-            f"active turn on session {sid} has no exact turn identity"
+            f"active turn on thread {sid} has no exact turn identity"
         )
     if not isinstance(identity, TurnIdentity):
         return None, RuntimeError(
-            f"active turn on session {sid} has no exact turn identity"
+            f"active turn on thread {sid} has no exact turn identity"
         )
     return identity, None
 
 
-async def _stop_captured_native(
+async def _stop_native(
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     expected_turn_id: str,
     *,
     log=default_logger,
 ) -> tuple[bool, BaseException | None]:
-    """Cancel and settle only the exact Native Turn captured at ingress."""
-    identity, first_failure = _captured_native_identity(sid, turn_event)
+    """Cancel and settle the Native Turn the thread runs now, if it is the expected one."""
+    turn_event = state._active_turns.get(sid)
+    identity, first_failure = _native_identity(sid, turn_event)
     if identity is None or identity.turn_id != expected_turn_id:
         return False, first_failure
     if turn_event is None:
@@ -96,7 +95,8 @@ async def _stop_captured_native(
         warm_task.cancel()
     turn_event.user_stop_requested = True
     turn_event.set()
-    if llm_task is not None and state._active_llm_tasks.get(sid) is llm_task:
+    llm_task = state._active_llm_tasks.get(sid)
+    if llm_task is not None:
         llm_task.cancel()
 
     from core.native_turn_control import cancel_and_join_native_turn
@@ -127,8 +127,6 @@ async def _stop_captured_native(
 
 async def stop_runtimes(
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     turn_id: str,
     broadcast,
     *,
@@ -151,9 +149,7 @@ async def stop_runtimes(
     caused = {} if cause is None else {"cause": cause}
     cancelled: asyncio.CancelledError | None = None
     try:
-        stopped, failure = await _stop_captured_native(
-            sid, turn_event, llm_task, turn_id, log=log,
-        )
+        stopped, failure = await _stop_native(sid, turn_id, log=log)
         if cause is not None and stopped:  # Plan limits exist only on harness connections.
             log.error(f"_do_stop: plan-limit Stop of {sid} reached a Native owner")
         if failure is not None and not stopped:
@@ -214,10 +210,7 @@ async def _retire_stop_owners(
     for every held transition lock and rechecks the registered handles.
     """
     await asyncio.wait({runtime_stop})
-    await stop_runtimes(
-        sid, state._active_turns.get(sid), state._active_llm_tasks.get(sid),
-        turn_id, broadcast,
-    )
+    await stop_runtimes(sid, turn_id, broadcast)
     released = await _transition_locks_released(sid)
     return released and not _handle_bound_to(sid, turn_id)
 
@@ -225,13 +218,17 @@ async def _retire_stop_owners(
 def _abandon_stop_owners(sid: str, turn_id: str, broadcast) -> None:
     """Detach every owner still bound to the Turn and kill its process."""
     from subagents.cc_stop import abandon_stalled_stop as abandon_cc
+    from subagents.codex_runtime_retire import stop_abandoned_session
     from subagents.codex_turn_transitions import abandon_stalled_stop as abandon_codex
     from subagents.runtime_guard import ensure_terminated
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
-    for session in (abandon_cc(sid, turn_id, broadcast), abandon_codex(sid, turn_id)):
-        if session is not None:
-            track_background_task(asyncio.create_task(ensure_terminated(session)))
+    cc_session = abandon_cc(sid, turn_id, broadcast)
+    if cc_session is not None:
+        track_background_task(asyncio.create_task(ensure_terminated(cc_session)))
+    codex_session = abandon_codex(sid, turn_id)
+    if codex_session is not None:
+        stop_abandoned_session(sid, codex_session)
 
 
 async def retire_after_stop(
@@ -248,16 +245,18 @@ async def retire_after_stop(
     Only an applied Stop commit runs this, so the owner did not end the Turn
     itself. The deadline is total: whatever still owns the Turn when it
     expires, or when retirement ends without clearing it, is abandoned, and
-    the successor is driven either way.
+    the successor is driven either way, except when shutdown's drain cancels
+    this task: storage teardown follows, so no successor starts then.
     """
     from core.turn_core import drive_turn_settlement
     from infra.send_broadcast import broadcast_message_rows
-    from ws.ingress import track_background_task
+    from infra.background_tasks import track_background_task
 
     retirement = asyncio.create_task(
         _retire_stop_owners(sid, turn_id, runtime_stop, broadcast),
     )
     track_background_task(retirement)
+    drain_cancelled = False
     try:
         await broadcast_message_rows(sid, inputs)
         remaining = deadline - asyncio.get_running_loop().time()
@@ -270,5 +269,9 @@ async def retire_after_stop(
                 f"stop {sid}: owner of {turn_id} was not retired; abandoning it"
             )
             _abandon_stop_owners(sid, turn_id, broadcast)
+    except asyncio.CancelledError:
+        drain_cancelled = True
+        raise
     finally:
-        await drive_turn_settlement(settlement)
+        if not drain_cancelled:
+            await drive_turn_settlement(settlement)

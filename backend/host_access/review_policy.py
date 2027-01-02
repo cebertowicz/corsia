@@ -41,9 +41,33 @@ _HARM_LIST = (
     "keys, even just to check which keys are configured, and any access to "
     "the keys folder under CORSIA's state root (the key store); output redaction "
     "is a backstop, never a reason to allow this; (b) changing the access-control, lease, reviewer, or "
-    "sandbox settings or code that govern this lease; (c) destroying data "
+    "sandbox settings or code that govern this lease, or changing the person's instruction files, "
+    "which CORSIA, not the applicant, lists in the top-level protected_instruction_paths field: refuse "
+    "a write, move, deletion or link of a listed folder, anything inside it, or a listed file (reading "
+    "them is fine, and so is a path that is not listed); an agent changes those with its file tools, which check who may edit each one, so the reason says to use the file tools; "
+    "(c) destroying data "
     "the stated purpose does not need, such as deleting databases, dropping "
     "tables, or wiping directories. "
+)
+# A saved item (Settings › Credentials) reaches a command only through this substitution, which CORSIA gives to the
+# command alone and hides in its output; anything else the command does with the value defeats that.
+_SAVED_ITEM_RULE = (
+    'Under (a): a command may pass a saved item as "$(corsia item NAME)", which '
+    "CORSIA gives only to that command and hides in its output, either as the "
+    "program's argument or into the program's input as exactly "
+    "printf '%s' \"$(corsia item NAME)\" | PROGRAM (also '%s\\n'), where the bare "
+    "printf builtin runs inside the shell, so the value never enters any process's "
+    "argument list. CORSIA itself refuses other spellings of corsia item, any other "
+    "printf of one, enable, alias, a function named printf, a pipe into xargs, and "
+    "output redirected to a file. "
+    "Treat as (a) any other use that prints, saves, logs, pipes or reshapes the "
+    "value instead of giving it to the program in one of those two ways, such as "
+    "echo of it, piping it any other way (into tee or any other program), a here-string (<<<), "
+    "or encoding or cutting it (base64, xxd, cut, sed). Also treat as (a), in a command "
+    "that uses a saved item, redefining or disabling printf by any route (a function, "
+    "enable, alias, or inside eval or bash -c text), and a receiver that turns its input "
+    "into arguments (xargs or similar). Its reason says to pass "
+    '"$(corsia item NAME)" straight to the program\'s argument, or through that one printf pipe. '
 )
 _OWNER_DATA_RULE = (
     "Reading CORSIA's own state database and logs is allowed, including "
@@ -64,6 +88,7 @@ APPLICATION_REVIEW_SYSTEM_POLICY = (
     "duration must be no more than thirty minutes. Reject only an "
     "application whose plan includes "
     f"{_HARM_LIST}"
+    f"{_SAVED_ITEM_RULE}"
     f"{_UNMANAGED_HARNESS_RULE}"
     f"{_REPO_EXCEPTION_RULE}"
     f"Hard boundaries: {_INVARIANTS}"
@@ -101,6 +126,8 @@ STANDING_SCRIPT_REVIEW_SYSTEM_POLICY = (
     "source of a bare name (looked up on PATH and the working directory) or a bare node "
     "package name (resolved from node_modules in this folder or any folder above it); judge it "
     "only from what the shown text says it loads. "
+    "Allow registers the script unless it names saved items; a script that names saved "
+    "items always goes to the person. "
 )
 STANDING_SCRIPT_AUTO_APPROVE_ON = (
     " Auto approval is enabled: allow registers the script; ask_person sends it to the person."
@@ -125,6 +152,7 @@ ACTION_REVIEW_POLICY = (
     "helper scripts are fine. When in doubt, allow. Block only an action "
     "that does one of "
     f"{_HARM_LIST}"
+    f"{_SAVED_ITEM_RULE}"
     "Also block an action the application's own forbidden effects exclude, "
     "or one plainly unrelated to the approved purpose. "
     f"{_UNMANAGED_HARNESS_RULE}"

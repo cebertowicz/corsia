@@ -10,9 +10,12 @@ import subprocess
 
 from loguru import logger
 
+from infra.bulletins import PUBLIC_REPOSITORY
+
 
 Git = Callable[[list[str]], str]
 _GIT_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
+_LISTED_CHANGES = 50
 _CHANGELOG_HEADING = re.compile(r"^## v(?P<version>[^\s—]+)\s+—\s*(?P<headline>.*)$")
 
 
@@ -66,6 +69,16 @@ def _changelog_target(content: str | None) -> tuple[str | None, str | None]:
     return None, None
 
 
+def change_record(kind: str, headline: str | None, items: list[str]) -> dict:
+    """Build the shared update change record with a bounded item list."""
+    return {
+        "kind": kind,
+        "headline": headline,
+        "items": items[:_LISTED_CHANGES],
+        "more": max(0, len(items) - _LISTED_CHANGES),
+    }
+
+
 def _changelog_changes(content: str, target_version: str, headline: str | None) -> dict | None:
     lines = content.splitlines()
     start = None
@@ -79,20 +92,23 @@ def _changelog_changes(content: str, target_version: str, headline: str | None) 
     if start is None:
         return None
     bullets: list[str] = []
+    highlights: list[str] = []
     in_subsection = False
+    in_highlights = False
     for line in lines[start:]:
         if line.startswith("## "):
             break
         if line.startswith("### "):
             in_subsection = True
+            in_highlights = line[4:].strip() == "Highlights"
         elif in_subsection and line.startswith("- "):
             bullets.append(line[2:])
-    return {
-        "kind": "changelog",
-        "headline": headline,
-        "items": bullets[:50],
-        "more": max(0, len(bullets) - 50),
-    }
+            if in_highlights:
+                highlights.append(line[2:])
+    changes = change_record("changelog", headline, highlights or bullets)
+    if highlights:
+        changes["full_list_url"] = f"https://github.com/{PUBLIC_REPOSITORY}/blob/v{target_version}/CHANGELOG.md"
+    return changes
 
 
 def _development_details(git: Git, branch: str) -> UpdateDetails:
@@ -112,7 +128,7 @@ def _development_details(git: Git, branch: str) -> UpdateDetails:
     return UpdateDetails(
         current_version,
         target_version,
-        {"kind": "commits", "headline": None, "items": subjects[:50], "more": max(0, len(subjects) - 50)},
+        change_record("commits", None, subjects),
     )
 
 

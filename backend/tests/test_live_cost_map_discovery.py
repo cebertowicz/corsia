@@ -169,3 +169,127 @@ async def test_failed_refresh_preserves_missing_stored_model_and_skips_dated_ids
     assert metadata["input_cost_per_1m"] == 3
     assert metadata["output_cost_per_1m"] == 15
     assert sum("cost map refresh failed" in r.message for r in caplog.records) == 1
+
+
+_KNOWN_FACTS = {
+    "input_cost_per_1m": 2, "output_cost_per_1m": 10, "context_window": 922000,
+    "supports_vision": True, "supports_tools": False, "supports_reasoning": True,
+}
+
+
+async def _discover_openai_with_map(monkeypatch, cost_map, *model_ids):
+    """Run OpenAI discovery while the cost map holds exactly ``cost_map``."""
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def get(self, url, **_kwargs):
+            return httpx.Response(
+                200, json={"data": [{"id": m, "created": 0} for m in model_ids]},
+                request=httpx.Request("GET", url),
+            )
+
+    async def refreshed():
+        pass
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setattr(live_cost_map, "wait_for_refresh", refreshed)
+    monkeypatch.setattr(litellm, "model_cost", cost_map)
+    monkeypatch.setattr("llm.hosted_catalog.cloud_models.reasoning_shape_for", lambda *_a: None)
+    monkeypatch.setattr("infra.state.ws.notify_models_changed", lambda: None)
+    result = await catalog_cloud.discover_cloud_models("openai", "test-key")
+    assert result["ok"]
+    return {model["id"]: model for model in result["models"]}
+
+
+def _seed_known_openai_model(model):
+    catalog_cloud._persist_cloud_models("openai", [{
+        "provider_model_id": model, "litellm_model": f"openai/{model}",
+        "display_name": model, "featured": True, **_KNOWN_FACTS,
+    }], "before")
+
+
+def _stored_facts(model):
+    row = get_db().execute(
+        "SELECT * FROM models WHERE provider = 'openai' AND provider_model_id = ?", (model,),
+    ).fetchone()
+    metadata = json.loads(row["metadata_json"])
+    return {
+        "input_cost_per_1m": metadata["input_cost_per_1m"],
+        "output_cost_per_1m": metadata["output_cost_per_1m"],
+        "context_window": row["context_window"],
+        "supports_vision": bool(row["supports_vision"]),
+        "supports_tools": bool(row["supports_tools"]),
+        "supports_reasoning": bool(row["supports_reasoning"]),
+    }
+
+
+@pytest.mark.asyncio
+async def test_model_missing_from_the_cost_map_keeps_its_stored_facts(monkeypatch, isolated_db):
+    _seed_known_openai_model("gpt-probe")
+    found = await _discover_openai_with_map(monkeypatch, {}, "gpt-probe", "gpt-probe-new")
+    assert _stored_facts("gpt-probe") == _KNOWN_FACTS
+    assert {key: found["gpt-probe"][key] for key in _KNOWN_FACTS} == _KNOWN_FACTS
+    # A model nothing is known about still gets the defaults it always got.
+    assert _stored_facts("gpt-probe-new") == {
+        "input_cost_per_1m": 0, "output_cost_per_1m": 0, "context_window": None,
+        "supports_vision": False, "supports_tools": True, "supports_reasoning": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_cost_map_entry_replaces_only_the_facts_it_gives(monkeypatch, isolated_db):
+    _seed_known_openai_model("gpt-probe")
+    entry = {"input_cost_per_token": 0.0, "supports_function_calling": True}
+    await _discover_openai_with_map(monkeypatch, {"gpt-probe": entry}, "gpt-probe")
+    # A real zero price is a price; the output price and window it omits are kept.
+    # An entry that omits a capability says the model lacks it.
+    assert _stored_facts("gpt-probe") == {
+        "input_cost_per_1m": 0, "output_cost_per_1m": 10, "context_window": 922000,
+        "supports_vision": False, "supports_tools": True, "supports_reasoning": False,
+    }
+
+
+def _latest_names_map():
+    numbered = {"max_input_tokens": 1000000, "max_output_tokens": 128000, "input_cost_per_token": 5e-6}
+    return {
+        "claude-opus-5-6": numbered,
+        "claude-opus-latest": {"alias_of": "claude-opus-5-6"},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_by_earlier_version", [False, True])
+async def test_a_second_name_in_the_price_list_is_not_offered_as_a_model(
+    monkeypatch, isolated_db, saved_by_earlier_version,
+):
+    """An ``alias_of`` entry has no window or price of its own, so its row could never start."""
+    from llm.catalog import list_models
+
+    async def refreshed():
+        return None
+
+    monkeypatch.setattr(litellm, "model_cost", _latest_names_map())
+    monkeypatch.setattr("llm.live_cost_map.wait_for_refresh", refreshed)
+    monkeypatch.setattr("llm.hosted_catalog.cloud_models.reasoning_shape_for", lambda *_a: None)
+    monkeypatch.setattr("infra.state.ws.notify_models_changed", lambda: None)
+    if saved_by_earlier_version:
+        catalog_cloud._persist_cloud_models("anthropic", [{
+            "provider_model_id": "claude-opus-latest", "litellm_model": "anthropic/claude-opus-latest",
+            "display_name": "Claude Opus Latest", "featured": True,
+        }], "before")
+
+    result = await catalog_cloud.discover_cloud_models("anthropic", "test-key")
+
+    assert [model["id"] for model in result["models"]] == ["claude-opus-5-6"]
+    offered = list_models(include_disabled=False, include_unavailable=False, provider="anthropic")
+    windows = {row["provider_model_id"]: row["context_window"] for row in offered}
+    assert windows["claude-opus-5-6"] == 1000000
+    assert "claude-opus-latest" not in windows
+    assert all(windows.values())

@@ -18,7 +18,7 @@ from infra.database import get_db
 from infra.measure_registry import REGISTRY, sync
 from plans import service
 from plans.boundary import PlanActor, mutate
-from tests.event_routing_helpers import mk_session, register_pr
+from tests.event_routing_helpers import mk_thread, register_pr
 
 REPO = "owner/repo"
 DECLARER, PR_OWNER = "qg-declarer", "owner"
@@ -66,8 +66,8 @@ def _armed(db, node_id: str) -> int:
 
 def _declare(db, tmp_path: Path, *, default_delivery: str | None = None, event_class: str | None = None):
     REGISTRY.reset()
-    mk_session(DECLARER, project_id="project-a")
-    mk_session(PR_OWNER, project_id="project-a")
+    mk_thread(DECLARER, project_id="project-a")
+    mk_thread(PR_OWNER, project_id="project-a")
     text = ("schema: corsia.measures/1\nnamespace: reviewer\nevents:\n  reviewer.verdict:\n"
             "    attributes: {verdict: id}\n    dedupe: [verdict]\n    use: route\n"
             + (f"    default_delivery: {default_delivery}\n" if default_delivery else "")
@@ -177,7 +177,7 @@ def test_an_emit_no_rule_run_made_still_goes_to_its_declarer(db, tmp_path):
 def test_default_delivery_must_be_owner_or_none(db, tmp_path):
     folder = tmp_path / ".threads" / DECLARER
     folder.mkdir(parents=True)
-    mk_session(DECLARER, project_id="project-a")
+    mk_thread(DECLARER, project_id="project-a")
     text = ("schema: corsia.measures/1\nnamespace: reviewer\nevents:\n  reviewer.verdict:\n"
             "    attributes: {verdict: id}\n    dedupe: [verdict]\n    use: route\n    default_delivery: all\n")
     (folder / "measures.yaml").write_text(text)
@@ -231,7 +231,7 @@ def test_an_outside_pr_has_no_owner_even_for_the_wake_rule(db, tmp_path):
 
 def test_an_added_delivery_to_a_third_thread_ends_its_dotted_watch(db, tmp_path):
     schedule = _declare(db, tmp_path)
-    mk_session("third", project_id="project-a")
+    mk_thread("third", project_id="project-a")
     register_pr(REPO, 7, "third")
     _plan, node = _watching_verdict(db, PlanActor("third", "user-1", "project-a"), external_id=pr_external_id(REPO, 7))
     db.execute("UPDATE artifact_registrations SET parent_thread_id=? WHERE parent_thread_id='third'", (PR_OWNER,))
@@ -290,7 +290,7 @@ def test_a_declarers_wake_rule_rides_an_actionable_verdict_as_one_delivery(db, t
 def test_routing_fields_are_refused_on_a_record_type_and_for_an_unknown_value(db, tmp_path, extra, message):
     folder = tmp_path / ".threads" / DECLARER
     folder.mkdir(parents=True)
-    mk_session(DECLARER, project_id="project-a")
+    mk_thread(DECLARER, project_id="project-a")
     text = ("schema: corsia.measures/1\nnamespace: reviewer\nevents:\n  reviewer.verdict:\n"
             f"    attributes: {{verdict: id}}\n    dedupe: [verdict]\n    {extra}\n")
     (folder / "measures.yaml").write_text(text)

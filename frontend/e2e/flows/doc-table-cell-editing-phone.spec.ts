@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { expect, type Page } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { savedContaining, settled } from '../support/tableCells';
 import { test } from '../support/test';
+import { enterDocumentEdit } from '../support/documentReading';
 
 /**
  * Editing a table cell on a phone. A wide table scrolls sideways inside its own box rather than pushing the page, and
@@ -31,7 +32,7 @@ async function openDocument(page: Page, size: { width: number; height: number })
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `cell-editing-phone-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));
@@ -51,6 +52,7 @@ async function openDocument(page: Page, size: { width: number; height: number })
 	await expect(page.locator('.cm-md-table table').first()).toBeVisible({ timeout: 20_000 });
 	// Choosing the document closes the sidebar, and the page slides back into place after the table is drawn.
 	await settled(page);
+	await enterDocumentEdit(page);
 	return { docPath, params };
 }
 

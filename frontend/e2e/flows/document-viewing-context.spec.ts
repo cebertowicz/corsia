@@ -1,14 +1,14 @@
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 
 const authenticated = (route: string) => `${route}?${new URLSearchParams({ token: TEST_TOKEN })}`;
 
 test('@flow:document-viewing-context @surface:chat @surface:documents sends the viewed document and nearest viewport section only with a user message', async ({ page, request }) => {
 	test.skip((page.viewportSize()?.width ?? 0) <= 1024, 'Requires the desktop split canvas');
 	const title = `viewing-context-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const tree = await (await request.get(authenticated('/api/files/tree'))).json();
 	const root = tree.roots.find((candidate: { kind: string }) => candidate.kind === 'workspace').path;
 	const docPath = path.join(root, `${title}.md`);

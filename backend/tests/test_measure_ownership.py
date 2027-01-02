@@ -12,10 +12,10 @@ import pytest
 
 from core.skill_scanning import scan_scope
 from core.skills_registry import SkillResolution
-from infra.measure_registry import REGISTRY, sync
+from infra.measure_registry import REGISTRY, sync, workflow_for_file
 from infra.outcome_events_schema import OUTCOME_EVENTS_SCHEMA_SQL
 from tests.skill_sidecar_helpers import POINTER
-from tests.test_measure_registry import MEASURES, OWNER, deciding, own, small
+from tests.test_measure_registry import MEASURES, MOVED_KPI, OWNER, deciding, own, small
 from tools import workflow_owners as owners_module, workflow_task_fields
 from tools.workflow_owners import workflow_owners
 
@@ -137,6 +137,32 @@ def test_a_skill_planted_outside_the_callers_effective_skills_is_refused(tmp_pat
     with pytest.raises(ValueError, match=r"workflow llm-pr-review is not one of your workflow skills \(yours: none\)"):
         sync_as(connection, OTHER, planted, TEXT)
     assert definitions(connection) == 0
+
+
+def test_a_kpi_of_a_workflow_given_to_another_agent_can_be_kept_or_dropped_from_one_still_owned(tmp_path: Path, effective: list) -> None:
+    """The first file stays in place, so only its owner says that it is no longer the agent's."""
+    root = tmp_path / "project"
+    runs = "runs:\n  title: Runs\n  unit: count\n  better: higher\n  formula: count\n  num: {builtin: runs}\n  min_n: 1\n"
+    text = small(runs + MOVED_KPI)
+    first = skill(root, "llm-pr-review", text, owner=OWNER)
+    second_text = text.replace("workflow: llm-pr-review", "workflow: second-review")
+    second = skill(root, "second-review", second_text, owner=OWNER)
+    effective.append(scan_scope(root, "project", PROJECT))
+    connection = db()
+    sync_as(connection, OWNER, first, text)
+    copy = sync_as(connection, OWNER, second, second_text)
+    assert {item["status"] for item in copy["items"]} == {"unchanged"}  # both files are the agent's
+
+    skill(root, "llm-pr-review", text, owner=OTHER)
+    effective[:] = [scan_scope(root, "project", PROJECT)]
+    kept = sync_as(connection, OWNER, second, second_text)
+    assert {item["status"] for item in kept["items"]} == {"moved v1→v2"}
+    stored = connection.execute("SELECT file_path FROM measure_definitions WHERE name='runs' ORDER BY version DESC").fetchone()[0]
+    assert workflow_for_file(stored, OWNER, workflow_owners(OWNER, PROJECT, connection)) == "second-review"
+
+    without_runs = small(MOVED_KPI).replace("workflow: llm-pr-review", "workflow: second-review")
+    dropped = sync_as(connection, OWNER, second, without_runs)
+    assert {item["name"]: item["status"] for item in dropped["items"]} == {"qa.done": "unchanged", "rate": "unchanged", "runs": "removed"}
 
 
 def test_a_skill_without_workflow_steps_is_not_a_workflow(tmp_path: Path, effective: list) -> None:

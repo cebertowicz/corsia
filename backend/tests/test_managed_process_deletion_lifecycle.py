@@ -10,8 +10,6 @@ import sys
 import psutil
 import pytest
 
-pytestmark = pytest.mark.integration
-
 
 def _seed_threads(db) -> None:
     db.executemany(
@@ -69,7 +67,9 @@ async def test_delete_handler_terminates_family_process_and_retires_row_and_logs
     )
     owner.configure_transition_callback(on_background_transition)
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub)
 
     async def quiesce(_thread_id: str, *, user_id: str):
         assert user_id == "user"
@@ -294,6 +294,72 @@ async def test_spawned_persistence_failure_never_executes_or_returns_handle(
         ).fetchone()[0] == 0
     finally:
         db.close()
+    await owner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_launch_cancelled_while_its_save_fails_leaves_nothing_behind(
+    isolated_db, monkeypatch, tmp_path,
+) -> None:
+    from host_access import managed_lifecycle, processes
+
+    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fail_persistence(_record, _kind):
+        entered.set()
+        await release.wait()
+        raise RuntimeError("persistence unavailable")
+
+    monkeypatch.setattr(managed_lifecycle, "TRANSITION_RETRY_DELAYS", ())
+    owner.configure_transition_callback(fail_persistence)
+    launching = asyncio.create_task(
+        owner.spawn(
+            [sys.executable, "-c", "pass"],
+            thread_id="thread",
+            turn_id="turn",
+            cwd=Path.cwd(),
+            env=os.environ,
+            timeout_seconds=30,
+            background=True,
+        )
+    )
+    await entered.wait()
+    launching.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await launching
+
+    assert owner._runtimes == {}
+    await owner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_still_raises_a_failed_save_that_nothing_made_good(
+    isolated_db, monkeypatch, tmp_path,
+) -> None:
+    from host_access import managed_lifecycle, processes
+
+    owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
+
+    async def only_the_start_is_saved(_record, kind):
+        if kind != "spawned":
+            raise RuntimeError("persistence unavailable")
+
+    monkeypatch.setattr(managed_lifecycle, "TRANSITION_RETRY_DELAYS", ())
+    owner.configure_transition_callback(only_the_start_is_saved)
+    started = await owner.spawn(
+        [sys.executable, "-c", "pass"],
+        thread_id="thread",
+        turn_id="turn",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=30,
+        background=True,
+    )
+    await _wait_until(lambda: owner.record(started.handle).ended_at is not None)
+    with pytest.raises(processes.ProcessCleanupError, match="retained an unverified lifecycle failure"):
+        await owner.shutdown()
 
 
 @pytest.mark.asyncio
@@ -441,7 +507,7 @@ async def test_delayed_terminal_transition_cannot_be_pruned_and_log_is_retained(
     _seed_one()
     owner = processes.ProcessOwner(
         runtime_dir=tmp_path / "runtime",
-        max_records=1,
+        prune_settled_at=1,
     )
     terminal_entered = asyncio.Event()
     release_terminal = asyncio.Event()
@@ -466,16 +532,17 @@ async def test_delayed_terminal_transition_cannot_be_pruned_and_log_is_retained(
     await terminal_entered.wait()
     assert runtime.record.terminal_state == "exited"
 
-    with pytest.raises(processes.ProcessCapacityError, match="capacity"):
-        await owner.spawn(
-            [sys.executable, "-c", "print('too-early')"],
-            thread_id="thread",
-            turn_id="turn-b",
-            cwd=Path.cwd(),
-            env=os.environ,
-            timeout_seconds=30,
-            background=False,
-        )
+    admitted = await owner.spawn(
+        [sys.executable, "-c", "print('admitted')"],
+        thread_id="thread",
+        turn_id="turn-b",
+        cwd=Path.cwd(),
+        env=os.environ,
+        timeout_seconds=30,
+        background=False,
+    )
+    assert admitted.stdout == b"admitted\n"
+    assert owner._runtimes[started.handle] is runtime
 
     release_terminal.set()
     assert runtime.transition_task is not None
@@ -641,7 +708,9 @@ async def test_persisted_unverified_row_refuses_delete_and_lifts_barrier(
     owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
     owner.configure_transition_callback(on_background_transition)
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub2(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub2)
 
     async def quiesce(_thread_id: str, *, user_id: str):
         return {}
@@ -689,7 +758,9 @@ async def test_family_race_aborts_process_close_barrier(
     owner = processes.ProcessOwner(runtime_dir=tmp_path / "runtime")
     owner.configure_transition_callback(on_background_transition)
     monkeypatch.setattr(processes, "PROCESS_OWNER", owner)
-    monkeypatch.setattr(thread_mutations, "authenticate", lambda _token: {"id": "user"})
+    async def _auth_stub3(_token):
+        return {"id": "user"}
+    monkeypatch.setattr(thread_mutations, "authenticate_async", _auth_stub3)
 
     async def quiesce(_thread_id: str, *, user_id: str):
         return {}

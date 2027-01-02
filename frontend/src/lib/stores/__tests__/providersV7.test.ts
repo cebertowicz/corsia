@@ -221,6 +221,25 @@ describe('groupByHost', () => {
 		expect(groups[0].providers[0].subline).toContain('port 5100');
 	});
 
+	it('reads a key problem as its own cause: a distinct dot, and no "off" beside the key line', () => {
+		const lan = [{ id: 'e', server_id: 'srv-x', host: '192.168.1.20', kind: 'lan' as const, last_ok_at: null, last_latency_ms: null }];
+		const [needsKey, unreachable] = [
+			s({ id: 'a', instance_id: 'i-a', status: 'offline', endpoints: lan, key_problem: 'needed' }),
+			s({ id: 'b', instance_id: 'i-b', status: 'offline', endpoints: lan }),
+		].map((server) => groupByHost([p({ name: 'omlx', type: 'network' })], [server], null)[0].providers[0]);
+		expect(needsKey.subline).toBe('port 5100');
+		expect(unreachable.subline).toBe('off · port 5100');
+		expect(needsKey.statusDot).toBe('error');
+		expect(unreachable.statusDot).toBe('idle');
+	});
+
+	it('gives a remote host its address apart from when it was last seen, so a long address can shorten alone', () => {
+		const lan = [{ id: 'e', server_id: 'srv-x', host: 'studio.example', kind: 'lan' as const, last_ok_at: null, last_latency_ms: null }];
+		const group = groupByHost([p({ name: 'omlx', type: 'network' })], [s({ endpoints: lan, last_seen_at: new Date(Date.now() - 3 * 60000).toISOString() })], null)[0];
+		expect(group.address).toBe('studio.example');
+		expect(group.subname).toBe('last seen 3m ago');
+	});
+
 	it('shows an endpoint registered on a public host as its own cloud group, named by URL not port', () => {
 		const base = 'https://ws-x.us-east-1.maas.aliyuncs.com/compatible-mode/v1';
 		const alibaba = s({

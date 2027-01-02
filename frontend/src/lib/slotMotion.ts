@@ -6,12 +6,7 @@
 // the place of, so the two never stand in the row together.
 import { get } from 'svelte/store';
 import { prefersReducedMotion } from '$lib/stores/viewport';
-
-function token(name: string): string {
-	return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-const ms = (name: string) => Number.parseFloat(token(name)) || 0;
+import { cssVar, ms } from '$lib/popoverMotion';
 
 // Svelte invokes `in:` and `out:` separately when a transition reverses. Keep the
 // one browser animation that owns a slot here, so the next direction can replace it
@@ -102,7 +97,7 @@ export function inlineSlot(node: HTMLElement, params: { instant?: boolean } | un
 	const current = cancelCurrent(node, currentInline);
 	if (!entering && params?.instant) return { duration: 0 };
 	const fade = ms('--dur-tight');
-	const snap = token('--ease-snap') || 'ease-out';
+	const snap = cssVar('--ease-snap') || 'ease-out';
 	if (get(prefersReducedMotion)) {
 		const animation = node.animate([{ opacity: current?.opacity ?? (entering ? 0 : 1) }, { opacity: entering ? 1 : 0 }], { duration: remainingDuration(fade, current, 'opacity', { opacity: entering ? 1 : 0 }, { opacity: entering ? 0 : 1 }), easing: snap, fill: entering ? 'none' : 'forwards' });
 		track(node, animation, { retainsFill: !entering, ownsOverflow: false, clearsOverflow: false });
@@ -112,7 +107,7 @@ export function inlineSlot(node: HTMLElement, params: { instant?: boolean } | un
 	const open = { maxWidth: `${node.getBoundingClientRect().width}px`, minWidth: '0px', marginInlineStart: '0px', opacity: 1 };
 	const closed = { maxWidth: '0px', minWidth: '0px', marginInlineStart: `${-rowGap(node)}px`, opacity: 0 };
 	const grow = ms('--dur-standard');
-	const entrance = token('--ease-entrance') || 'ease-out';
+	const entrance = cssVar('--ease-entrance') || 'ease-out';
 	node.style.overflow = 'hidden';
 	if (entering) {
 		const duration = remainingDuration(grow, current, 'maxWidth', open, closed);
@@ -136,8 +131,11 @@ export function inlineSlot(node: HTMLElement, params: { instant?: boolean } | un
 // own axis. Arriving, its height grows from nothing where it lands as it fades in; leaving, the fade overlaps the
 // close so the rows below follow rather than jump. Under reduced motion, only the --dur-tight crossfade remains and
 // layout snaps beneath it. `off` plays nothing, for changes the person did not cause (a fold wave and its ghosts own
-// those). Use it as `in:blockSlot={…} out:blockSlot={…}`, never `transition:`.
-export interface BlockSlotParams { off?: boolean }
+// those). `still` is for one row among others that move: it takes or gives up its room at once. Use it, never `off`, for
+// a row that differs from the rest of its list: Svelte strands a whole group of leaving rows when some end at once and
+// others don't, so a still row leaves the layout now and the page a moment later, as the moving ones do.
+// Use it as `in:blockSlot={…} out:blockSlot={…}`, never `transition:`.
+export interface BlockSlotParams { off?: boolean; still?: boolean }
 
 /** Collapsed to nothing: no height, spacing or border, so the block takes no room. */
 const CLOSED = {
@@ -149,16 +147,22 @@ export function blockSlot(node: HTMLElement, params: BlockSlotParams | undefined
 	if (direction === 'both') throw new Error('blockSlot runs one way: use in:blockSlot out:blockSlot, not transition:');
 	const entering = direction === 'in';
 	const current = cancelCurrent(node, currentBlock);
+	if (entering && node.style.display === 'none') node.style.removeProperty('display');
 	if (params?.off || typeof node.animate !== 'function') return { duration: 0 };
 	const fade = ms('--dur-tight');
 	const grow = ms('--dur-standard');
 	if (!fade || !grow) return { duration: 0 };
-	const snap = token('--ease-snap') || 'ease-out';
-	const entrance = token('--ease-entrance') || 'ease-out';
+	if (params?.still) {
+		if (entering) return { duration: 0 };
+		node.style.display = 'none';
+		return { duration: 1 };
+	}
+	const snap = cssVar('--ease-snap') || 'ease-out';
+	const entrance = cssVar('--ease-entrance') || 'ease-out';
 	if (get(prefersReducedMotion)) {
 		const target = { opacity: entering ? 1 : 0 };
 		const rest = { opacity: entering ? 0 : 1 };
-		const duration = remainingDuration(fade, current, 'opacity', target, rest);
+		const duration = Math.max(1, remainingDuration(fade, current, 'opacity', target, rest)); // never 0: see `still`
 		const animation = node.animate([{ opacity: current?.opacity ?? rest.opacity }, target], { duration, easing: snap, fill: entering ? 'none' : 'forwards' });
 		track(node, animation, { retainsFill: !entering, ownsOverflow: false, clearsOverflow: false });
 		return { duration };
@@ -175,7 +179,7 @@ export function blockSlot(node: HTMLElement, params: BlockSlotParams | undefined
 	}
 	// motion.md exit timing: calc(var(--dur-standard) * 0.7), with fade and close concurrent.
 	const exit = grow * 0.7;
-	const duration = remainingDuration(exit, current, 'height', closed, open);
+	const duration = Math.max(1, remainingDuration(exit, current, 'height', closed, open)); // never 0: see `still`
 	const animation = node.animate(
 		[current ?? open, { ...closed, opacity: 0 }],
 		{ duration, easing: snap, fill: 'forwards' },

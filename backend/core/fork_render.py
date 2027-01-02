@@ -55,9 +55,7 @@ async def capture_warm_fork_source(
     if harness == "claude-code":
         from core.fork_cc_boundary import capture_registered_boundary_warm_source
 
-        warm_boundary = await asyncio.to_thread(
-            _durable_warm_boundary, thread_id, boundary, harness,
-        )
+        warm_boundary = await _capture_durable_boundary(thread_id, boundary, harness)
         if warm_boundary is None:
             return warm_capture_refused(thread_id, harness, "no_warm_boundary")
         return await capture_registered_boundary_warm_source(
@@ -66,9 +64,7 @@ async def capture_warm_fork_source(
     from core.fork_codex import capture_warm_source, warm_tool_boundary_prefix_bytes
 
     if prefix_bytes is None:
-        warm_boundary = await asyncio.to_thread(
-            _durable_warm_boundary, thread_id, boundary, harness,
-        )
+        warm_boundary = await _capture_durable_boundary(thread_id, boundary, harness)
         if warm_boundary is None:
             return warm_capture_refused(thread_id, harness, "no_warm_boundary")
         prefix_bytes = await asyncio.to_thread(
@@ -79,6 +75,26 @@ async def capture_warm_fork_source(
     return await capture_warm_source(
         thread_id, boundary, target=target, binary=binary, prefix_bytes=prefix_bytes,
     )
+
+
+async def _capture_durable_boundary(thread_id: str, boundary, harness: str):
+    """Project in a helper when available, preserving the existing fallback."""
+    from infra import agent_pool_route
+
+    if agent_pool_route.enabled():
+        cut = None if boundary is None else {"seq": boundary.seq, "message_id": boundary.message_id}
+        payload = agent_pool_route.target_payload(thread_id=thread_id, boundary=cut, harness=harness)
+        answer = await agent_pool_route.call(
+            "warm_boundary", payload, agent_id=thread_id, thread_id=thread_id,
+        )
+        if answer is not agent_pool_route.FALLBACK and "boundary" in answer:
+            value = answer["boundary"]
+            if value is None:
+                return None
+            from history.types import DurableBoundaryMessage
+
+            return DurableBoundaryMessage(**{**value, "tool_call_ids": tuple(value["tool_call_ids"])})
+    return await asyncio.to_thread(_durable_warm_boundary, thread_id, boundary, harness)
 
 
 def _durable_warm_boundary(thread_id: str, boundary, harness: str):

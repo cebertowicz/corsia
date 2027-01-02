@@ -55,8 +55,8 @@ INPUT_DELIVERY_ENDED: str = "failed"
 # ``bound``               the provider echo arrived and matched; the row owns
 #                         ``tool_call_id`` and is replay-eligible.
 # ``quarantined_unbound`` the owning Turn ended while still provisional, so no
-#                         echo can ever arrive. Strict replay excludes the row
-#                         and the declaring call keeps its interruption stub.
+#                         echo can ever arrive. Replay excludes the row and the
+#                         declaring call keeps its interruption stub.
 #
 # Canonical order: birth, bound, ended-unbound.
 TOOL_RESULT_BINDING_STATES: tuple[str, ...] = (

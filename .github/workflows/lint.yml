@@ -4,9 +4,17 @@ on:
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+  # Also on each dev commit: a PR's result predates later merges, so two PRs that each
+  # pass can together break this baseline. This run names the merge that did (#2972).
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
 
 concurrency:
-  group: lint-${{ github.ref }}
+  # One group per dev commit, so a later merge never cancels an earlier one's run.
+  group: lint-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -59,7 +67,7 @@ jobs:
         run: |
           if [ ! -x .venv/bin/python ]; then python -m venv .venv; fi
           .venv/bin/pip install --upgrade pip --quiet
-          .venv/bin/pip install ruff --quiet
+          .venv/bin/pip install 'ruff==0.17.8' --quiet
 
       - name: ruff check
         run: .venv/bin/ruff check . || true

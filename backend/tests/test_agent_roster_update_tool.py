@@ -14,7 +14,7 @@ import pytest
 
 from infra.conductor import set_scope_coordinator
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.agent_roster_update import AgentRosterEntryTool, AgentRosterUpdateTool
 
 
@@ -26,10 +26,10 @@ def _project_and_threads():
             ("roster-project", "Roster project", "t", "t"),
         )
         db.commit()
-        conductor = make_session(db, project_id="roster-project", prefix="conductor")
-        target = make_session(db, project_id="roster-project", prefix="target")
-        ordinary = make_session(db, project_id="roster-project", prefix="ordinary")
-        foreign = make_session(db, prefix="workspace-target")
+        conductor = make_thread(db, project_id="roster-project", prefix="conductor")
+        target = make_thread(db, project_id="roster-project", prefix="target")
+        ordinary = make_thread(db, project_id="roster-project", prefix="ordinary")
+        foreign = make_thread(db, prefix="workspace-target")
         assert set_project_conductor("roster-project", conductor, db=db)
         return conductor, target, ordinary, foreign
     finally:

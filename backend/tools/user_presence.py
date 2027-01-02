@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from infra.db_async import run_in_db
+from infra.tool_result_errors import ToolResultText
 from tools.base import Tool
 
 
@@ -61,7 +62,8 @@ class UserPresenceTool(Tool):
 
     @staticmethod
     def _failed(cause: str) -> str:
-        return (
+        return ToolResultText(
             f"User presence could not be read just now ({cause}). Nothing "
-            "changed; call user_presence again, or treat presence as unknown."
+            "changed; call user_presence again, or treat presence as unknown.",
+            failed=True,
         )

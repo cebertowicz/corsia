@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import threading
 import time
@@ -29,7 +30,11 @@ from urllib.request import urlopen
 import semver
 
 import infra.build_info as build_info
-from infra import platform_paths
+from infra import platform_paths, update_changes
+from infra.backend_git import git_argv
+from infra.git_failure_text import git_failure_text
+from infra.https_context import client_context, git_settings
+from infra.repo_branch_identity import branch_from_head_ref
 
 # Serving checkout root: backend/infra/update_status.py -> repo root.
 _SERVING_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -66,15 +71,16 @@ class UpdateStatus:
 def _git(args: list[str], timeout: int = 30) -> str:
     """Run one git command in the serving checkout; raise on failure."""
     result = subprocess.run(
-        ["git", *args],
+        git_argv(*args),
         cwd=_SERVING_ROOT,
         capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
+        env={**os.environ, **git_settings(_SERVING_ROOT, "origin")} if args[0] == "fetch" else None,
     )
     if result.returncode != 0:
-        raise RuntimeError((result.stderr or result.stdout).strip()[:200])
+        raise RuntimeError(git_failure_text(result.stderr or result.stdout))
     return result.stdout.strip()
 
 
@@ -127,13 +133,18 @@ def _bundle_current_version() -> str:
 def _manifest(endpoint: str) -> dict:
     """Fetch and decode the Tauri updater manifest with a bounded timeout."""
     try:
-        with urlopen(endpoint, timeout=_PACKAGE_TIMEOUT_SECONDS) as response:  # noqa: S310 -- endpoint is build-stamped
+        with urlopen(  # noqa: S310 -- endpoint is build-stamped
+            endpoint, timeout=_PACKAGE_TIMEOUT_SECONDS, context=client_context(),
+        ) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except (HTTPError, URLError, OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Could not fetch packaged update manifest: {exc}") from exc
     if not isinstance(payload, dict):
         raise RuntimeError("Packaged update manifest must be a JSON object.")
     return payload
+
+
+_FULL_LIST_LINE = re.compile(r"^Full list: (https://\S+)$")
 
 
 def _manifest_changes(notes: object) -> dict | None:
@@ -143,20 +154,23 @@ def _manifest_changes(notes: object) -> dict | None:
     if not isinstance(notes, str):
         raise RuntimeError("Packaged update manifest notes must be text.")
     items = []
+    full_list_url = None
     for line in notes.splitlines():
         item = line.strip()
+        link = _FULL_LIST_LINE.match(item)
+        if link:
+            full_list_url = link.group(1)
+            continue
         if item.startswith(("- ", "* ")):
             item = item[2:].strip()
         if item:
             items.append(item)
     if not items:
         return None
-    return {
-        "kind": "changelog",
-        "headline": None,
-        "items": items[:50],
-        "more": max(0, len(items) - 50),
-    }
+    changes = update_changes.change_record("changelog", None, items)
+    if full_list_url:
+        changes["full_list_url"] = full_list_url
+    return changes
 
 
 def _tauri_platform_key() -> str:
@@ -207,14 +221,18 @@ def _probe() -> UpdateStatus:
     bundle = platform_paths.app_bundle_root()
     if bundle is not None:
         return _packaged_probe(bundle)
+    # Read HEAD's full ref, never Git's short form: a tag named like the branch
+    # shortens refs/heads/main to heads/main (#4238).
     try:
-        branch = _git(["symbolic-ref", "--quiet", "--short", "HEAD"])
-    except (RuntimeError, OSError, subprocess.SubprocessError):
+        branch = branch_from_head_ref(_git(["symbolic-ref", "--quiet", "HEAD"]))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
         return _unknown("Serving checkout is in detached HEAD; no branch to check.")
 
     try:
         current = _git(["rev-parse", "HEAD"])
-        _git(["fetch", "--quiet", "origin", branch])
+        # Name the remote branch in full: a short name fetches a remote tag of
+        # the same name instead and leaves origin/<branch> stale.
+        _git(["fetch", "--quiet", "origin", f"refs/heads/{branch}"])
         remote = _git(["rev-parse", f"origin/{branch}"])
     except subprocess.TimeoutExpired:
         return _unknown("Update check timed out contacting the remote.")
@@ -244,9 +262,7 @@ def _probe() -> UpdateStatus:
         )
 
     available = behind > 0
-    from infra.update_changes import build_update_details
-
-    details = build_update_details(available, branch, _git)
+    details = update_changes.build_update_details(available, branch, _git)
     return UpdateStatus(
         branch=branch,
         current_sha=current,

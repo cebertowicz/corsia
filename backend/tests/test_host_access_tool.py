@@ -9,7 +9,7 @@ from core.turn_core import TurnIdentity
 
 
 @pytest.mark.asyncio
-async def test_request_host_access_tool_uses_exact_injected_session(
+async def test_request_host_access_tool_uses_exact_injected_thread(
     isolated_db,
     monkeypatch,
 ):
@@ -88,6 +88,31 @@ async def test_request_host_access_tool_reports_automatic_activation(
         "state": "active",
         "access_granted": True,
         "next": "lease_active",
+    }
+
+
+@pytest.mark.asyncio
+async def test_auto_approved_request_reports_reviewer_outage_during_activation(isolated_db, monkeypatch):
+    from host_access import supervisor
+    from host_access.errors import ReviewerOutage, ReviewerUnavailableError
+    from test_host_access_supervisor import _configure_review_fakes, _seed_thread
+    from tools.host_access import RequestHostAccessTool
+
+    _seed_thread(isolated_db, "root")
+    _configure_review_fakes(monkeypatch, supervisor)
+    monkeypatch.setattr(supervisor, "get_host_access_auto_approve", lambda: True)
+
+    async def unavailable(*_args, **_kwargs):
+        raise ReviewerUnavailableError("unavailable", outage=ReviewerOutage("reviewer", "rate_limit"))
+
+    monkeypatch.setattr(supervisor.reviewer_target, "resolve_bound_reviewer_target", unavailable)
+    result = json.loads(await RequestHostAccessTool().execute(
+        purpose="Inspect the local runtime", plan=["Read logs"], duration_seconds=60,
+        _thread_id="root", _host_access_turn_identity=TurnIdentity("request-turn", 1),
+    ))
+    assert result == {
+        "state": "blocked", "access_granted": False,
+        "next": "lease_activation_failed", "reason": "activation_reviewer_unavailable",
     }
 
 
@@ -338,6 +363,7 @@ def test_request_host_access_public_schema_is_bounded():
         MAX_POLICY_EXCEPTION_REPO_NAME_CHARS,
         MAX_POLICY_EXCEPTIONS,
     )
+    from infra.host_access_lease_types import MAX_SAVED_ITEMS
     from tools.host_access import RequestHostAccessTool
 
     schema = RequestHostAccessTool().parameters
@@ -366,6 +392,7 @@ def test_request_host_access_public_schema_is_bounded():
     exception_schema = schema["properties"]["requested_policy_exceptions"]
     assert exception_schema["type"] == "array"
     assert exception_schema["maxItems"] == MAX_POLICY_EXCEPTIONS
+    assert schema["properties"]["saved_items"]["maxItems"] == MAX_SAVED_ITEMS == 20
     repo_schema, external_schema = exception_schema["items"]["oneOf"]
     assert repo_schema["required"] == ["repo_name", "policy", "reason"]
     assert repo_schema["properties"]["policy"]["enum"] == [

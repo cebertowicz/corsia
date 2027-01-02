@@ -6,16 +6,22 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from core.skill_sidecar import SIDECAR_FILE
 from core.skill_validation import declares_sidecar, instruction_section, parse_frontmatter
+from core.skill_validation import is_skill_file
 from core.skills_registry import resolve_effective_skills
 from infra import config
 from infra.database import get_db
 from infra.db_async import run_in_db, run_off_db
 from infra.guidance_git import GitFault, file_version, workspace_repository
 from infra.guidance_history_paths import LOCAL_EDIT_MARK
+from infra.guidance_states import history_is_off
 from infra.system_package import system_package_dir
 from plans.public import PlanInputError
+from tools.add_needs_workflow import validate as validate_add_needs_workflow
+from tools.workflow_run_parent import validate as validate_run_placement
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,9 @@ def _run(name: str, workflows: dict[str, Workflow], trail: tuple[str, ...]) -> t
         }
         if step.get("gate") in {"acceptance", "alignment"}:
             built["gate"] = step["gate"]
+        settle = step.get("settle")
+        if built["by"] == "reviewer" and isinstance(settle, str) and settle.strip():
+            built["settle"] = settle.strip()
         hard_if = difficulty.get("hard_if") if isinstance(difficulty, dict) else None
         if isinstance(hard_if, str) and hard_if.strip():
             built["hard_if"] = hard_if.strip()
@@ -163,6 +172,22 @@ def validate_creation_reference(params: dict[str, Any], workflows: dict[str, Wor
             f"workflow_ref {reference!r} is not an effective workflow skill; "
             f"effective workflow refs: {available}"
         )
+
+
+def prepare_mutation(
+    operation: str, params: dict[str, Any], workflows: dict[str, Workflow], db, plan_id: str, actor,
+) -> tuple[str | None, tuple[dict[str, Any], ...]]:
+    """Check a mutation against the workflow rules: the reference an add or insert names,
+    where a run sits (``workflow_run_parent``), and whether hour-plus work says how it runs
+    (``add_needs_workflow``). Returns the version and steps an add builds."""
+
+    if operation in {"add", "insert"}:
+        validate_creation_reference(params, workflows)
+    validate_run_placement(operation, params, db, plan_id, actor)
+    validate_add_needs_workflow(operation, params, db, plan_id, actor, workflows)
+    if operation not in {"add", "insert"}:
+        return None, ()
+    return creation_version(params, workflows), creation_run(params, workflows)
 
 
 def creation_version(params: dict[str, Any], workflows: dict[str, Workflow]) -> str | None:
@@ -241,11 +266,14 @@ def _editable_workflow_version(path) -> str | None:
 
     A skill whose frontmatter points at its ``corsia.yaml`` carries both files' versions,
     so a step edit changes it; a stray ``corsia.yaml`` nothing points at does not. Any Git
-    fault records null (never a clean SHA), through the guidance runner.
+    fault records null (never a clean SHA), through the guidance runner, and logs its cause:
+    the null alone doesn't say why.
     """
 
-    repo, _why = workspace_repository(Path(config.WORKSPACE))
+    repo, why = workspace_repository(Path(config.WORKSPACE))
     if repo is None:
+        if not history_is_off(why):
+            logger.warning("workflow version unavailable for {}: {}", path, why)
         return None
     sidecar = Path(path).parent / SIDECAR_FILE
     try:
@@ -253,7 +281,8 @@ def _editable_workflow_version(path) -> str | None:
         if version is None or not _points_at_sidecar(Path(path), sidecar):
             return version
         sidecar_version = file_version(repo, sidecar)
-    except (GitFault, ValueError):
+    except (GitFault, ValueError) as exc:
+        logger.warning("workflow version unavailable for {}: {}", path, exc)
         return None
     return None if sidecar_version is None else f"{version}+{sidecar_version}"
 
@@ -298,8 +327,10 @@ def _system_workflow_version(skill) -> str | None:
 
 START_NOTICE = (
     "[Workflow skill · When you apply it and any \"Applying these steps\" note covers this run, "
-    "start one run: plan_update add with kind \"phase\", workflow_ref \"{name}\", a difficulty "
-    "and a size. CORSIA builds the steps; don't add them yourself. More: skill task-discipline, "
+    "start one run: plan_update add with kind \"phase\", workflow_ref \"{name}\", a difficulty, "
+    "a size and parent_id: the plain phase (no workflow_ref) that holds this piece of work; add "
+    "that phase first if it has none. CORSIA builds the steps; don't add them yourself. More: "
+    "skill task-discipline, "
     "Declared workflows.]"
 )
 
@@ -310,7 +341,6 @@ async def skill_read_notice(path: Path, data: bytes | None, offset: int | None) 
     The skill's own text never has to say it, so a workflow written or shared by
     anyone starts the same way.
     """
-    from core.skill_validation import is_skill_file
 
     if data is None or offset not in (None, 1) or not is_skill_file(path):
         return None

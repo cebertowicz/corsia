@@ -19,7 +19,7 @@ from plans.boundary import PlanActor, read_current_plan
 from plans.current import addressed_to, read_current_status
 from tools import plan_read_events
 from tests.test_current_plan_bounded_read import _large_plan, _tool_env
-from tests.test_current_plan_delivery import _session, db  # noqa: F401
+from tests.test_current_plan_delivery import _insert_thread, db  # noqa: F401
 
 READER = PlanActor("reader", "user-1", "project-a")
 
@@ -30,8 +30,8 @@ def _threads(db, *, owner_project="project-a", owner_user="user-1"):
             "INSERT INTO projects (id,name,created_at,updated_at) VALUES (?,?,?,?)",
             (project, project, "t", "t"),
         )
-    _session(db, "reader", project_id="project-a")
-    _session(db, "owner", user_id=owner_user, project_id=owner_project)
+    _insert_thread(db, "reader", project_id="project-a")
+    _insert_thread(db, "owner", user_id=owner_user, project_id=owner_project)
     db.execute("UPDATE threads SET title='Infrastructure' WHERE id='owner'")
     db.commit()
 
@@ -72,7 +72,7 @@ def test_a_node_and_full_read_of_another_plan(db):
 
 def test_a_foreign_cursor_continues_only_that_plan(db):
     _large_plan(db)  # the "owner" thread's plan, large enough to page
-    _session(db, "reader", project_id=None)
+    _insert_thread(db, "reader", project_id=None)
     reader = PlanActor("reader", "user-1", None)
     service.ensure_plan("thread", "reader", db=db)
     db.commit()

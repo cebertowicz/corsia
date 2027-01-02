@@ -17,9 +17,7 @@ def test_paused_ask_stays_orange(db, kind, pause, monkeypatch):
     plan = service.ensure_plan("thread", "owner", db=db)
     parent = service.add_node(plan.id, kind="phase", title="Parent", acceptance_criteria="Done", db=db)
     if kind == "decision":
-        import tests.test_plan_decision_answer as decision_helpers
-        monkeypatch.setattr(decision_helpers, "_task", lambda plan_id, title, *, db: _task(plan_id, title, parent_id=parent.id, db=db))
-        plan, _, decision = _raised_decision(db)
+        plan, _, decision = _raised_decision(db, parent_id=parent.id)
         node_id = decision["node_id"]
         parent_id = parent.id
     else:

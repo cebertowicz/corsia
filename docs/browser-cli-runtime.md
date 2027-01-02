@@ -94,7 +94,9 @@ The command path refuses `cookies`, `state`, `storage`, `auth`, `profiles`,
 `network har|requests`, `stream`, `dashboard`, `connect`, `get cdp-url` and the
 `--state` / `--profile` flags. Saved-profile
 sessions also refuse agent-authored scripts, script-taking flags and extensions;
-ephemeral sessions retain scripted extraction. Native tools select the saved
+ephemeral sessions retain scripted extraction. When an installed Chrome fails its
+signature check, the private download stands in for it on a throwaway profile, and
+that session keeps the saved-profile session's limits. Native tools select the saved
 sign-in automatically; agents needing extraction without it can launch their
 own ephemeral agent-browser session in the protected shell. Headless launches drop the
 `AutomationControlled` blink feature, use a
@@ -129,7 +131,8 @@ listener and profile selection with the managed owner before Chrome starts, incl
 single-dash and split-value spellings. Remove those settings from `AGENT_BROWSER_ARGS`
 to retry; other inherited settings are preserved. The inventory permits eight concurrent
 sessions when free; other services occupying ports reduce that capacity, and
-allocation skips busy ports. With fewer than two free ports, the allocator raises
+allocation first skips busy ports. With fewer than two free ports, it also takes ports
+that closed browsers left waiting. If it still cannot hold two, the allocator raises
 "managed browser listener ports are unavailable; close an unused browser and retry"
 and releases any partial reservation. The managed owner retires the failed startup
 and reports that startup failed and its processes were closed. Its stream port is supplied
@@ -177,7 +180,10 @@ for Testing directly from Google's HTTPS manifest/archive into a fresh private
 Existing writable cache downloads are never trusted. An unsuccessful private
 installation refuses setup with a clear Chrome requirement and removes its temporary
 home once the installer has exited. A pending spawn retains its home until settlement;
-an unverified exit retains it for investigation. Completed installations record the
+an unverified exit retains it until a later backend start. The backend and the installer
+share a lock on the folder that holds these homes, so it stays locked until both have
+exited. A backend start that finds it free removes every home left there, such as one
+from a backend that was killed during a download; otherwise a later start does. Completed installations record the
 pinned agent-browser version beside the copy. A missing, invalid or mismatched marker
 discards the completed copy and installs fresh. The installer fetches the live Stable
 manifest; it has no pinned Chrome version. There is no startup network freshness
@@ -249,27 +255,22 @@ client settlement retain `death_unverified` when no pending work can supply
 proof. A typed `pending` result and `resetting` state identify an unfinished
 retained client/close task or an acknowledged close still awaiting daemon exit
 and artifact removal. Allow that work to finish before a later bounded close.
-Otherwise `operator_required` tells the agent to stop retries and inform the user.
-An explicit later close can still consume genuinely new producer evidence.
+Otherwise the session is reaped (`browser_session_reap`): CORSIA stops only the
+daemon recorded at launch and the Chrome handle it spawned, decides "gone" from
+its own reads afterwards, and drops the record, so the thread's next browser
+action starts a fresh browser. A cancelled close is reaped at that thread's next
+browser action, before a new runtime is admitted; until then the `restart`
+recovery tells the agent to run the command again. A part that can't be proven
+this session's own, or doesn't stop, is left running and named in the log by
+type only (`daemon=left`, `chrome=left`); nothing tells the agent or the person
+it closed, and the next saved-profile launch refuses with the profile-in-use
+text while a leftover Chrome holds that profile. No conversation notice is
+written and nothing is blocked. ProcessOwner keeps browser lease-termination and
+shutdown failures current through one outcome path rather than retaining them in
+managed-process failure history.
 
-The owner writes one durable system notice to the owning visible conversation
-when operator investigation is required. Hidden children follow their existing
-`spawned_by` lineage only within the same user and project; visible peer chats
-keep their own notices. Live delivery reuses the stored-message broadcast path.
-A retained report task preserves the durable receipt across caller cancellation.
-A failed durable write leaves the receipt unset for a later reporting attempt;
-a failed broadcast leaves the stored notice available on reload. Certified
-closure records a recovery notice only if a blocker was reported. A reporting
-failure cannot retain ownership after closure is certified. ProcessOwner keeps
-browser lease-termination and shutdown failures current through one outcome
-path rather than retaining them in managed-process failure history.
-
-The notice and tool message give the user the recovery path: close any leftover
-agent-browser process or the Chrome window it opened, then restart CORSIA, which
-clears the backend-lifetime block; one later `browser_close` also clears it when
-the producer can still acknowledge. A restart clears ownership but, like deleting
-sidecars, killing a parent PID or finding no environment markers, cannot certify
-descendant absence. At startup CORSIA sweeps the other socket directories below
+A restart, like deleting sidecars, killing a parent PID or finding no
+environment markers, cannot certify descendant absence. At startup CORSIA sweeps the other socket directories below
 `/tmp/corsia-ab-<uid>` whose owner lock is free (a dead backend's) and stops each
 verified daemon and headless Chrome recorded there, without touching profile files.
 Apart from that sweep and the saved-profile orphan recovery below, CORSIA sends no

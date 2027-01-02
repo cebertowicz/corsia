@@ -1,6 +1,6 @@
 """The account password on key writes, and what three wrong ones do.
 
-Set, Replace, Clear and Remove in Settings › Keys need a signed-in person's
+Set, Replace, Clear and Remove in Settings › Credentials need a signed-in person's
 session *and* the account password in the same request, because an agent
 driving a browser that holds the person's session would otherwise pass the
 session check alone. The password is checked with sign-in's own check

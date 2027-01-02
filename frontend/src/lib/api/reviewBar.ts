@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 import { token } from '$lib/stores/auth';
-import { fetchWithTimeout, COMMENT_POST_TIMEOUT_MS } from './docs';
-import { apiFetch } from './request';
+import { fetchWithTimeout } from './docs';
+import { REVIEW_REQUEST_TIMEOUT_MS } from './boundedRequest';
 import type { CommentAttention } from './plansTypes';
 
 export type ReviewVerdict = 'approved' | 'approved_with_changes' | 'changes_requested';
@@ -16,8 +16,11 @@ export interface PersonStepInstruction {
 	plan_id: string;
 	owner_thread_id: string;
 	owner_name: string;
-	/** Present when this step is the document's comment task: the counts its bar reads out. */
-	comment_attention?: CommentAttention;
+}
+
+/** The document's own comment task: what waits in its comments, cleared by reading them or Dismiss all. */
+export interface CommentTaskInstruction extends PersonStepInstruction {
+	comment_attention: CommentAttention;
 }
 
 /** The review bar's read of one artifact: the newest raised ask and what the user did since it was raised. */
@@ -34,6 +37,8 @@ export interface ReviewBarRead {
 	round_feedback_count: number;
 	round_feedback_counts: FeedbackCounts;
 	person_step?: PersonStepInstruction;
+	/** Beside a person step, never in its place: an agent's reply opens it while the person's own step stays. */
+	comment_task?: CommentTaskInstruction;
 }
 
 export interface ReviewAnswer { verdict: ReviewVerdict; note: string | null; feedback_counts: FeedbackCounts }
@@ -43,8 +48,10 @@ export class ReviewRefusal extends Error {
 	constructor(readonly code: string, message: string) { super(message); }
 }
 
+// The review read has the review requests' own limit (REVIEW_REQUEST_TIMEOUT_MS), not the comment post's, which
+// counts the browser's connection wait. A GET is safe to abort.
 export async function fetchReviewBar(artifactId: string): Promise<ReviewBarRead> {
-	const response = await apiFetch(`/api/attention/${encodeURIComponent(artifactId)}/review`);
+	const response = await fetchWithTimeout(`/api/attention/${encodeURIComponent(artifactId)}/review`, {}, REVIEW_REQUEST_TIMEOUT_MS);
 	if (!response.ok) throw new Error(`${response.status}`);
 	return response.json();
 }
@@ -60,7 +67,7 @@ export async function answerReview(artifactId: string, verdict: ReviewVerdict, n
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ token: get(token) ?? '', outcome: 'answer', verdict, note: note.trim() || null, hold_ids: holdIds }),
-	}, COMMENT_POST_TIMEOUT_MS);
+	}, REVIEW_REQUEST_TIMEOUT_MS);
 	if (response.ok) {
 		const body = await response.json();
 		return body.review;

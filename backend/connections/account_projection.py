@@ -1,6 +1,7 @@
 """Durable per-destination Codex link provenance; never read or copy auth bytes."""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import stat
@@ -9,12 +10,14 @@ import uuid
 from connections.account_evidence import discovery_record, store_record
 from connections.account_home import missing_home_reason, source_auth_exists, source_auth_path
 from connections.account_policy import AccountAdmissionError
-from connections.account_receipts import ReceiptFence, receipt_is_current
+from connections.account_receipts import ReceiptFence, account_receipt, receipt_is_current
 from connections.account_runtime import OPERATION_KINDS
 from connections.vendor_accounts import get_account
 from infra.database import write_transaction
 from infra.moved_state_paths import under_current
 from infra.time import utc_now_iso
+
+log = logging.getLogger(__name__)
 
 CHANGED = 'codex_auth_projection_changed'
 SOURCE_MISSING = 'codex_auth_source_missing'
@@ -79,7 +82,11 @@ def _fail(account, record, receipt, cause, source, destination, *, db):
 
 
 def repair_moved_projections(*, legacy_root: Path | None = None, state_root: Path | None = None, db=None) -> None:
-    """Repair the legacy state-root move at startup; remove with heal_moved_state_paths."""
+    """At startup, repair the legacy state-root move and clear what an earlier login of a signed-in account left.
+
+    Remove the move's part with heal_moved_state_paths. The clearing serves an account signed in again on a
+    build whose sign-in did not clear, or whose sign-in could not.
+    """
     from infra.config import STATE_ROOT
     from infra.platform_paths import legacy_state_root
 
@@ -107,20 +114,29 @@ def repair_moved_projections(*, legacy_root: Path | None = None, state_root: Pat
                             failed[field] = under_current(value, prefixes, current) or value
             if current not in prefixes:
                 _repair_moved_homes(projection, prefixes, current, account['revision'], record['login_seq'])
+                for item in projection['stale']:
+                    _move_paths(item, prefixes, current)
+            receipt = account_receipt(account)
+            if receipt is not None:
+                _clear_stale(account, projection, receipt)
             if repr(projection) != before:
                 store_record(account['id'], record, db=connection)
                 from connections.account_holds import refresh_account_holds
                 refresh_account_holds(account['id'], db=connection)
 
 
+def _move_paths(entry, prefixes, current):
+    for field in ('source', 'destination', 'home'):
+        value = entry.get(field)
+        if isinstance(value, str):
+            entry[field] = under_current(value, prefixes, current) or value
+
+
 def _repair_moved_homes(projection, prefixes, current, revision, login_seq):
     for old_destination, entry in list(projection['homes'].items()):
         moved = under_current(old_destination, prefixes, current)
         if moved is None:
-            for field in ('source', 'destination', 'home'):
-                value = entry.get(field)
-                if isinstance(value, str):
-                    entry[field] = under_current(value, prefixes, current) or value
+            _move_paths(entry, prefixes, current)
             continue
         old_source = entry['source']
         destination = Path(moved)
@@ -131,10 +147,7 @@ def _repair_moved_homes(projection, prefixes, current, revision, login_seq):
         if state == 'intact':  # no turn survives a restart, so even a temporary home's link is unowned
             destination.unlink()
             continue
-        for field in ('source', 'destination', 'home'):
-            value = entry.get(field)
-            if isinstance(value, str):
-                entry[field] = under_current(value, prefixes, current) or value
+        _move_paths(entry, prefixes, current)
         projection['homes'].setdefault(moved, entry)  # a launch after the home repair may own it already
         if _link_state(Path(entry['source']), destination) == 'intact':
             continue  # already linked to the moved source
@@ -265,29 +278,48 @@ def complete_retirement(receipt: ReceiptFence, *, home: Path, owner_turn_id: str
         return True
 
 
-def cleanup_stale(receipt: ReceiptFence, *, quiesced: bool, db=None) -> bool:
-    """Explicit fresh-login cleanup only, serialized against every projection writer."""
-    if not quiesced:
-        return False
+def _clear_stale(account, projection, receipt) -> bool:
+    """Clear the links the account's earlier logins left; on False the entries stay and the log names the reason."""
+    source = source_auth_path(account['source_home'])
+    for item in projection['stale']:
+        if item['phase'] != 'pending':
+            continue
+        destination, reason = Path(item['destination']), None
+        try:  # Startup runs this for every account: a folder that cannot be read must not stop it.
+            if (item['cleanup_revision'], item['cleanup_login_seq']) != (receipt.account_revision, receipt.login_seq):
+                reason = 'it is recorded for another login'
+            elif item['source'] != str(source):
+                reason = f"it was made for {item['source']}, not {source}"
+            elif destination != Path(item['home']) / 'auth.json' or destination == source or not _safe_parents(destination):
+                reason = 'it is not a file CORSIA may remove'
+            elif item['kind'] != 'live' or _link_state(source, destination) != 'intact':
+                destination.unlink(missing_ok=True)  # Unlink the owned path; never follow its target.
+        except OSError as exc:
+            reason = str(exc)
+        if reason is not None:
+            log.warning("account %s: the previous login's link %s was not cleared: %s", account['id'], destination, reason)
+            return False
+    projection['stale'] = []
+    return True
+
+
+def cleanup_stale(receipt: ReceiptFence, *, db=None) -> bool:
+    """Explicit fresh-login cleanup only, serialized against every projection writer.
+
+    A program of the old login may still run: it is sent nothing more, and a run folder's link that
+    already names this account's login file is left where it is.
+    """
     with write_transaction(db, scope='account_projection_login_cleanup') as connection:
         if not receipt_is_current(receipt, db=connection):
             return False
         account, record = _current(receipt, db=connection)
-        source = str(source_auth_path(account['source_home']))
-        for item in record['auth_projection']['stale']:
-            if item['phase'] != 'pending':
-                continue
-            destination = Path(item['destination'])
-            if (item['cleanup_revision'], item['cleanup_login_seq'], item['source']) != (
-                    receipt.account_revision, receipt.login_seq, source) or (
-                    destination != Path(item['home']) / 'auth.json' or str(destination) == source
-                    or not _safe_parents(destination)):
-                return False
-            try:
-                destination.unlink(missing_ok=True)  # Unlink the owned path; never follow its target.
-            except OSError:
-                return False
-            item['phase'] = 'done'
-        record['auth_projection']['stale'] = []
+        projection = record['auth_projection']
+        if not projection['stale']:
+            return True
+        if not _clear_stale(account, projection, receipt):
+            return False
         store_record(account['id'], record, db=connection)
+        from connections.account_holds import refresh_account_holds
+
+        refresh_account_holds(account['id'], db=connection)
         return True

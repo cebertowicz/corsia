@@ -101,7 +101,8 @@ async def discover_codex_models(binary: str, *, context=None):
                 raise RuntimeError("Codex model/list returned without an online model refresh")
             try:
                 usage_report = await session._request('account/rateLimits/read', None)
-            except Exception:
+            except Exception as exc:
+                log.warning("Codex usage read failed during discovery for account %s: %r", context.account_id, exc)
                 usage_report = None
             try:
                 debug = await discover_codex_debug_models(binary, env=await run_in_db(session.build_env))

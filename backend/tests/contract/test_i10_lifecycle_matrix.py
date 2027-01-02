@@ -72,10 +72,7 @@ async def _one_turn(client: BackendClient, thread_id: str, text: str) -> list[di
     """Send one message on a fresh socket and read to the turn's terminal frame."""
     async with TurnDriver(client.backend) as driver:
         await driver.subscribe(thread_id)
-        await driver.send(thread_id, text)
-        return await driver.collect(
-            thread_id, until=("turn_complete", "error"), timeout=60,
-        )
+        return await driver.send_and_collect(thread_id, text, timeout=60)
 
 
 async def _followup_send(
@@ -117,7 +114,7 @@ async def test_recovery_observation_uses_terminal_already_received_with_snapshot
     driver = TurnDriver.__new__(TurnDriver)
     received = [
         {"type": "turn_complete", "thread_id": "s1", "turn_id": "t1"},
-        {"type": "session_snapshot", "thread_id": "s1", "turn_id": "t1"},
+        {"type": "thread_snapshot", "thread_id": "s1", "turn_id": "t1"},
     ]
 
     async def subscribe(thread_id: str) -> list[dict]:
@@ -145,7 +142,7 @@ async def test_recovery_observation_waits_for_snapshot_active_turn(
     driver = TurnDriver.__new__(TurnDriver)
     received = [
         {"type": "turn_complete", "thread_id": "s1", "turn_id": "old"},
-        {"type": "session_snapshot", "thread_id": "s1", "turn_id": "active"},
+        {"type": "thread_snapshot", "thread_id": "s1", "turn_id": "active"},
     ]
     active_terminal = {
         "type": "turn_complete", "thread_id": "s1", "turn_id": "active",
@@ -156,6 +153,7 @@ async def test_recovery_observation_waits_for_snapshot_active_turn(
         return list(received)
 
     async def collect(*args, **kwargs) -> list[dict]:
+        assert kwargs["turn_id"] == "active"
         return [active_terminal]
 
     monkeypatch.setattr(driver, "subscribe", subscribe)
@@ -165,6 +163,44 @@ async def test_recovery_observation_waits_for_snapshot_active_turn(
 
     assert recovered == received + [active_terminal]
     assert violation is None
+
+
+@pytest.mark.asyncio
+async def test_recovery_failure_reports_frame_turn_matches(monkeypatch) -> None:
+    driver = TurnDriver.__new__(TurnDriver)
+
+    async def subscribe(thread_id: str) -> list[dict]:
+        return [{"type": "thread_snapshot", "turn_id": "active"}]
+
+    async def collect(*args, **kwargs) -> list[dict]:
+        return [{"type": "turn_complete", "turn_id": "old"}]
+
+    monkeypatch.setattr(driver, "subscribe", subscribe)
+    monkeypatch.setattr(driver, "collect", collect)
+    _, violation = await driver.observe_recovery("s1", timeout=0.01)
+    assert violation is not None
+    assert "('thread_snapshot', True)" in violation
+    assert "('turn_complete', False)" in violation
+
+
+@pytest.mark.asyncio
+async def test_recovery_collector_waits_past_unmatched_terminal() -> None:
+    driver = TurnDriver.__new__(TurnDriver)
+    driver.frames = []
+    frames = iter([
+        {"type": "turn_complete", "thread_id": "s1", "turn_id": "old"},
+        {"type": "error", "thread_id": "s1", "turn_id": "active"},
+    ])
+
+    class Socket:
+        async def recv(self) -> str:
+            return json.dumps(next(frames))
+
+    driver._ws = Socket()
+    recovered = await driver.collect(
+        "s1", until=("turn_complete", "error"), timeout=1, turn_id="active",
+    )
+    assert [frame["turn_id"] for frame in recovered] == ["old", "active"]
 
 
 @pytest.mark.asyncio
@@ -189,7 +225,7 @@ async def test_recovery_observation_rejects_terminal_without_snapshot(
     recovered, violation = await driver.observe_recovery("s1", timeout=0.01)
 
     assert recovered == received
-    assert violation == "subscription never delivered an authoritative session snapshot"
+    assert violation == "subscription never delivered an authoritative thread snapshot"
 
 
 def _states(rows: list[dict]) -> list[tuple]:
@@ -200,7 +236,7 @@ def _states(rows: list[dict]) -> list[tuple]:
 
 async def scenario_plain(client: BackendClient) -> tuple[list[str], str | None]:
     """A first message on a new thread must stream and complete."""
-    thread_id = await client.create_session("contract matrix plain")
+    thread_id = await client.create_thread("contract matrix plain")
     await client.seed_replies([{"content": "PLAIN_OK", "finish_reason": "stop"}])
     frames = await _one_turn(client, thread_id, "plain hello")
     evidence = [f"frames={frame_types(frames)}"]
@@ -218,7 +254,7 @@ async def scenario_tool(client: BackendClient) -> tuple[list[str], str | None]:
     freshness is the whole point — a second-turn tool call did not reproduce it.
     """
     (client.backend.workspace / PROBE_FILE).write_text(PROBE_TEXT)
-    thread_id = await client.create_session("contract matrix tool")
+    thread_id = await client.create_thread("contract matrix tool")
     await client.seed_replies([
         {"tool_calls": [{"id": "tc_0", "name": "read_file",
                          "arguments_json": json.dumps({"path": PROBE_FILE})}],
@@ -244,7 +280,7 @@ async def scenario_stop(client: BackendClient) -> tuple[list[str], str | None]:
     Production incident: Stop during generation wedged the thread. The recorded
     no-wedge rule (I2/I5) says a stopped thread still accepts the next input.
     """
-    thread_id = await client.create_session("contract matrix stop")
+    thread_id = await client.create_thread("contract matrix stop")
     gate = f"matrix-stop-{uuid.uuid4().hex}"
     await client.seed_replies([
         {"content": "HELD", "completion_gate": gate, "finish_reason": "stop"},
@@ -261,10 +297,7 @@ async def scenario_stop(client: BackendClient) -> tuple[list[str], str | None]:
         # Re-seeded after the Stop on purpose: a cancelled turn may die before it
         # ever calls the provider, so the held reply must not be assumed spent.
         await client.seed_replies([{"content": "AFTER_STOP", "finish_reason": "stop"}])
-        await driver.send(thread_id, "still alive after Stop?")
-        after = await driver.collect(
-            thread_id, until=("turn_complete", "error"), timeout=60,
-        )
+        after = await driver.send_and_collect(thread_id, "still alive after Stop?", timeout=60)
     evidence = [f"stop_frames={frame_types(stopped)}", f"after={frame_types(after)}"]
     if "turn_cancelled" not in frame_types(stopped):
         return evidence, "Stop mid-generation never produced turn_cancelled"
@@ -281,7 +314,7 @@ async def scenario_queued_preemption(
     Contract I1/I2: a thread's undelivered inputs live in exactly one FIFO, and
     every accepted input reaches ``delivered`` — here, in send order.
     """
-    thread_id = await client.create_session("contract matrix queue")
+    thread_id = await client.create_thread("contract matrix queue")
     gate = f"matrix-queue-{uuid.uuid4().hex}"
     await client.seed_replies([
         {"content": "FIRST_HELD", "completion_gate": gate, "finish_reason": "stop"},
@@ -314,7 +347,7 @@ async def scenario_pressure(client: BackendClient) -> tuple[list[str], str | Non
     I6: a checkpoint never blocks accepting input, and the fold costs exactly
     one provider call — a second one is the retry cascade this cell forbids.
     """
-    thread_id = await client.create_session("contract matrix pressure")
+    thread_id = await client.create_thread("contract matrix pressure")
     await client.seed_pressured_history(thread_id)
     await client.seed_replies([
         CHECKPOINT_REPLY,
@@ -342,7 +375,7 @@ async def scenario_restart_recovery(
     (two outcomes) and I8 (crash convergence) applied to the live process: the
     FIFO head delivers or is visibly paused, and never sits invisible.
     """
-    thread_id = await client.create_session("contract matrix restart")
+    thread_id = await client.create_thread("contract matrix restart")
     await client.seed_replies([{"content": "HELD", "delay_ms": UNENDING_MS}])
     async with TurnDriver(client.backend) as driver:
         await driver.subscribe(thread_id)
@@ -399,7 +432,6 @@ def test_every_named_scenario_has_a_driver() -> None:
     assert not missing, f"scenarios declared but never driven: {missing}"
 
 
-@pytest.mark.integration
 def test_turn_lifecycle_matrix(tmp_path) -> None:
     """Drive every cell against the isolated backend and publish the scoreboard."""
     try:

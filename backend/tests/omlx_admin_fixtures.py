@@ -18,6 +18,7 @@ from llm.providers import omlx_endpoints as ep
 
 KEY = "adminkey-" + "a1" * 12
 OTHER_KEY = "adminkey-" + "b2" * 12
+MODEL_DIR = "/omlx/models"
 CFG = {"server_id": "srv", "host": "127.0.0.1", "port": 8000, "api_key": KEY}
 
 
@@ -33,8 +34,17 @@ class FakeOmlx:
         self.expire_next = 0  # answer this many authenticated calls with 401
         self.setup_status: int | None = None  # force setup-api-key to answer this
         self.settings_status = 200  # what a global-settings POST answers
+        # A global-settings POST takes the change, then gives no answer (oMLX unloading models past the bound).
+        self.settings_unanswered = False
+        self.saved: dict = {}  # the values a global-settings POST saved; GET reports them
+        self.models: list[dict] | None = []  # what the public model status lists; None answers 503
         # Model ids a settings PUT answers 404 "Model not found" for, as 0.7.0's routes.py does at 2745.
         self.missing_models: set[str] = set()
+        self.downloads: list[dict] | None = [{"task_id": "task-1", "status": "completed"}]  # None answers 503
+        self.modelscope: list[dict] | int = 503  # its downloads, or the status it answers without the package
+        self.uptime: float | None = 3600.0  # seconds since the server started; None answers 503
+        # The files Hugging Face lists for a repository; None means it has none of that name.
+        self.repositories: dict[str, list[str] | None] = {}
         self.no_model_route = False  # an oMLX without the model settings route: FastAPI's 404 "Not Found"
 
     @property
@@ -50,6 +60,14 @@ class FakeOmlx:
         self.requests.append((request.method, path, cookie, request.headers.get("authorization", "")))
         body = json.loads(request.content) if request.content else {}
         self.bodies.append((request.method, path, body))
+        if path == "/v1/models/status":
+            if self.models is None:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"models": self.models})
+        if path == "/api/status":
+            return httpx.Response(503) if self.uptime is None else httpx.Response(200, json={"uptime_seconds": self.uptime})
+        if path.startswith("/v1/models/") and path.endswith("/load"):
+            return httpx.Response(200, json={"status": "ok"})
         if path == "/admin/api/login":
             self.logins += 1
             await asyncio.sleep(0.01)  # a real round trip, so concurrent callers overlap
@@ -74,13 +92,19 @@ class FakeOmlx:
                 return httpx.Response(401)
         if path == "/admin/api/global-settings":
             if request.method == "GET":
-                return httpx.Response(200, json={"server": {"host": self.host}, "scheduler": {}})
+                return httpx.Response(200, json={"server": {"host": self.host}, "scheduler": {}, "model": {"model_dir": MODEL_DIR}, **self.saved})
             if self.settings_status != 200:
                 return httpx.Response(self.settings_status)
             applied = [name for name in body if name in {
                 "max_concurrent_requests", "prefill_priority", "skip_api_key_verification",
             }]
-            self.skip = self.skip or body.get("skip_api_key_verification") is True
+            # 0.8.5 reports any cache field as the group "cache" (admin/routes.py, update_global_settings).
+            if set(body) & {"ssd_cache_dir", "cache_enabled", "hot_cache_write_through", "hot_cache_max_size"}:
+                applied.append("cache")
+            self.skip = body.get("skip_api_key_verification", self.skip)
+            self.saved.update(body)
+            if self.settings_unanswered:
+                raise httpx.ReadTimeout("no answer", request=request)
             return httpx.Response(200, json={"runtime_applied": applied})
         if request.method == "PUT" and path.startswith("/admin/api/models/") and path.endswith("/settings"):
             model_id = path.split("/")[4]
@@ -92,7 +116,18 @@ class FakeOmlx:
         if path == "/admin/api/hf/download":
             return httpx.Response(202, json={"success": True, "task": {"task_id": "task-1"}})
         if path == "/admin/api/hf/tasks":
-            return httpx.Response(200, json={"tasks": [{"task_id": "task-1", "status": "completed"}]})
+            if self.downloads is None:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"tasks": self.downloads})
+        if path == "/admin/api/ms/tasks":
+            if isinstance(self.modelscope, int):
+                return httpx.Response(self.modelscope)
+            return httpx.Response(200, json={"tasks": self.modelscope})
+        if path == "/admin/api/hf/model-info":
+            files = self.repositories.get(request.url.params["repo_id"], ["config.json", "model.safetensors"])
+            if files is None:
+                return httpx.Response(404, json={"detail": "not found"})
+            return httpx.Response(200, json={"files": [{"name": name, "size": 1} for name in files]})
         return httpx.Response(200, json={"ok": True})
 
 

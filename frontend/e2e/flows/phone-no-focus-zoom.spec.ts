@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../support/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { cell, openTableDocument, settled } from '../support/tableCells';
 import { bar, imageSurface, openDocument, openImage, seedImageDocument } from '../support/docImageComments';
 import { touchDrag } from '../support/imageRegionComments';
@@ -99,7 +99,7 @@ const sheet = (page: Page) => page.locator('[data-adaptive-drawer].drawer-backdr
 
 /** The person opens the comments from the document header: the sheet covers the view. */
 async function openCommentSheet(page: Page) {
-	await page.locator('.document-header .comment-status').tap();
+	await page.locator('[data-comments-entry]').tap();
 	await expect(sheet(page)).toBeVisible();
 	await settled(page);
 }
@@ -144,7 +144,7 @@ test('@flow:phone-no-focus-zoom a document with a wide table and code fits the s
 	await page.keyboard.press('Escape');
 
 	// They open the comments and tap into a reply.
-	await page.locator('.comment-status').tap();
+	await page.locator('[data-comments-entry]').tap();
 	const card = page.locator('[data-comment-id]').first();
 	await expect(card).toBeVisible();
 	await settled(page);
@@ -167,7 +167,7 @@ test('@flow:phone-no-focus-zoom a code file fits the screen, and typing in it do
 	test.setTimeout(120_000);
 	await page.setViewportSize(PHONE);
 	const title = `phone-zoom-code-${Date.now()}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const params = { token: TEST_TOKEN };
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots ?? [];
 	const filePath = path.join((roots.find((root) => root.kind === 'workspace') ?? roots[0]).path, `${title}.py`);

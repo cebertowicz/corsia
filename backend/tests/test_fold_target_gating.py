@@ -114,7 +114,7 @@ def _configure_rollover(thread_id: str, *, enabled: bool) -> tuple[str, str]:
             )
         policy = effective_policy(None, "claude-code", db=db)
         set_policy(
-            None, "claude-code", rollover=enabled, order=[first, second["id"]],
+            None, "claude-code", rollover=enabled,
             disabled=[], expected_revision=policy["revision"], db=db,
         )
         db.commit()
@@ -236,14 +236,15 @@ async def test_unbound_fold_holds_on_limited_chosen_account_even_with_a_ready_ro
     isolated_db, launch,
 ):
     """A pressure fold launches on the chosen account, so the gate checks that one."""
-    from core.fork_account import admit_fork
+    from connections.account_operation import admit_operation
 
     _seed("unbound-rollover", SONNET)
     first, _second = _configure_rollover("unbound-rollover", enabled=True)
     _limit_sonnet(account_id=first)
     request, provider = _pair("unbound-rollover", "c-unbound-rollover", SONNET)
     assert provider.vendor_account_bound is False
-    assert admit_fork(provider).vendor_account_id == first
+    # The claim is on the chosen, limited account; the fork's own readiness check refuses it too.
+    assert admit_operation(provider.target.harness, provider.target.catalog_id, provider).vendor_account_id == first
 
     with pytest.raises(CheckpointTargetLimited):
         await request_checkpoint(request, provider)
@@ -679,7 +680,9 @@ async def test_manual_api_and_agent_tool_refuse_with_a_named_reason_and_no_row(
     _seed("t1", SONNET)
     _limit_sonnet()
     request, provider = _pair("t1", "c-manual", SONNET, trigger="manual", turn_id=None)
-    monkeypatch.setattr(checkpoints, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(checkpoints, "authenticate_async", _auth_stub)
     monkeypatch.setattr(checkpoints, "_owned_active", AsyncMock(return_value=(True, None)))
     monkeypatch.setattr(checkpoints, "_prepare_manual", AsyncMock(return_value=(request, provider)))
 

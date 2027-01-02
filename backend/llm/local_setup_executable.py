@@ -13,11 +13,13 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from infra.https_context import curl_settings
 from llm import managed_omlx_binary as managed
 from llm.omlx_release import OMLX_SHA256, OMLX_VERSION
 
 _BROKEN_RETURN_CODES = (126, 127)
 _broken_cache: dict[tuple, bool] = {}
+_broken_cache_lock = threading.Lock()
 PROBE_TIMEOUT_SECONDS = 15
 STREAM_COMMAND_OUTPUT = False
 STREAMING = threading.Event()
@@ -34,8 +36,9 @@ def _is_broken_leftover(path: str) -> bool:
         key = (path, Path(path).stat().st_mtime_ns)
     except OSError:
         return True
-    if key in _broken_cache:
-        return _broken_cache[key]
+    with _broken_cache_lock:
+        if key in _broken_cache:
+            return _broken_cache[key]
     try:
         result = subprocess.run([path, "--version"], capture_output=True, text=True,
                                 timeout=PROBE_TIMEOUT_SECONDS, check=False)
@@ -46,8 +49,9 @@ def _is_broken_leftover(path: str) -> bool:
     else:
         broken = (result.returncode in _BROKEN_RETURN_CODES
                   or "bad interpreter" in (result.stderr or "").lower())
-    _broken_cache.clear()
-    _broken_cache[key] = broken
+    with _broken_cache_lock:
+        _broken_cache.clear()
+        _broken_cache[key] = broken
     return broken
 
 
@@ -94,7 +98,7 @@ def legacy_omlx_settings_file() -> Path:
 
 def run_command(command: list[str]) -> None:
     """Run an installer command, streaming only when the CLI owns the terminal."""
-    env = {**os.environ, **_COMMAND_ENV}
+    env = {**os.environ, **curl_settings(), **_COMMAND_ENV}
     if STREAM_COMMAND_OUTPUT:
         STREAMING.set()
         try:
@@ -125,7 +129,8 @@ def install_omlx() -> None:
         steps = [
             ("download", ["curl", "--fail", "--location", "--silent", "--show-error", url, "--output", str(wheel)]),
             ("prepare", [sys.executable, "-m", "venv", str(environment)]),
-            ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir", str(wheel)]),
+            ("install", [str(environment / "bin" / "python"), "-m", "pip", "install", "--no-cache-dir",
+                         "--constraint", str(managed.OMLX_REQUIREMENTS), str(wheel)]),
         ]
         for index, (action, command) in enumerate(steps):
             try:
@@ -137,7 +142,7 @@ def install_omlx() -> None:
                 run_command(command)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise RuntimeError(installer_failure_message(action, exc)) from exc
-        (environment / ".installed").write_text(OMLX_VERSION)
+        (environment / ".installed").write_text(managed.source_omlx_pin())
 
 
 def ensure_omlx(progress: Callable[[str], None], *, needs_repair: bool = False) -> None:

@@ -24,7 +24,7 @@ async def test_fork_listing_uses_frozen_model_and_fails_closed(review_env, monke
     comment, _ = add_comment(db, aid, author_id="second")
     monkeypatch.setattr(local_only, "_is_cloud", lambda value, **_kw: value != "local/model")
     result = await DocCommentsListTool().execute(
-        artifact_id=aid, _thread_id="reviewer", _review_reader_model=model,
+        artifact_id=aid, _thread_id="reviewer", _reader_model=model,
     )
     assert (comment["id"] in result) is visible
 
@@ -41,7 +41,7 @@ async def test_cloud_fork_withholds_local_reply_to_cloud_root(review_env, monkey
     reply, _ = add_comment(db, aid, author_id='second', parent_id=root['id'])
     monkeypatch.setattr(local_only, '_is_cloud', lambda *_args, **_kw: True)
     result = await DocCommentsListTool().execute(
-        artifact_id=aid, _thread_id='reviewer', _review_reader_model='cloud/model',
+        artifact_id=aid, _thread_id='reviewer', _reader_model='cloud/model',
     )
     assert root['id'] in result
     assert reply['id'] not in result
@@ -62,7 +62,7 @@ async def test_cloud_fork_keeps_public_replies_to_withheld_root(review_env, monk
     db.commit()
     monkeypatch.setattr(local_only, "_is_cloud", lambda *_args, **_kw: True)
     result = await DocCommentsListTool().execute(
-        artifact_id=aid, _thread_id="reviewer", _review_reader_model="cloud/model",
+        artifact_id=aid, _thread_id="reviewer", _reader_model="cloud/model",
     )
     assert "Local secret" not in result
     assert "Public reply" in result
@@ -72,7 +72,7 @@ async def test_cloud_fork_keeps_public_replies_to_withheld_root(review_env, monk
 @pytest.mark.parametrize(('resolved', 'decision'), [(1, None), (1, 'accepted')])
 async def test_withheld_root_preserves_closed_state(review_env, monkeypatch, resolved, decision):
     from doceditor.comment_anchoring import anchored_threads
-    from doceditor.comment_recipients import visible_comment_threads
+    from doceditor.comment_visibility import visible_comment_threads
     from tools.document_comment_listing import select_comment_threads
     from infra import local_only
 
@@ -91,7 +91,7 @@ async def test_withheld_root_preserves_closed_state(review_env, monkeypatch, res
 
 
 def test_ordinary_listing_visibility_uses_one_query_without_local_only_authors(review_env):
-    from doceditor.comment_recipients import visible_comment_threads
+    from doceditor.comment_visibility import visible_comment_threads
 
     db, aid = review_env
     root, _ = add_comment(db, aid, author_id='second')
@@ -105,7 +105,7 @@ def test_ordinary_listing_visibility_uses_one_query_without_local_only_authors(r
 
 
 def test_withheld_suggestion_preserves_anchor_without_revealing_replacement(review_env, monkeypatch):
-    from doceditor.comment_recipients import visible_comment_threads
+    from doceditor.comment_visibility import visible_comment_threads
     from infra import local_only
 
     db, _aid = review_env

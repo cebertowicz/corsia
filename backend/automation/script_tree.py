@@ -45,6 +45,8 @@ def read_tree(entry: Path, denied: Callable[[Path], str | None] | None = None) -
     try:
         with open_bound_directory(folder) as folder_fd:
             _read_folder(folder_fd, folder, Path(), denied, files)
+    except FileNotFoundError as exc:
+        raise ValueError(f"{folder} doesn't exist; schedule the script from where it is now") from exc
     except FilesystemBindingError as exc:
         raise ValueError(f"{folder} can't be opened without going through a link; schedule the "
                          "script by its real path") from exc

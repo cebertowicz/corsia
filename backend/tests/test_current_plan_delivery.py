@@ -25,7 +25,7 @@ def db() -> Iterator[sqlite3.Connection]:
     connection.close()
 
 
-def _session(
+def _insert_thread(
     db, thread_id: str, *, user_id: str = "user-1", project_id: str | None = None
 ):
     db.execute(
@@ -51,7 +51,7 @@ class _DbProxy:
 def test_thread_actor_read_and_ensure_are_current_owner_bound_and_idempotent(db):
     from plans.boundary import ensure_current_plan, read_current_plan
 
-    _session(db, "owner")
+    _insert_thread(db, "owner")
     actor = PlanActor("owner", "user-1", None)
 
     assert read_current_plan(actor=actor, db=db) is None
@@ -66,7 +66,7 @@ def test_thread_actor_read_and_ensure_are_current_owner_bound_and_idempotent(db)
 def test_only_a_thread_actor_reads_its_own_current_plan(db):
     from plans.boundary import ensure_current_plan, read_current_plan
 
-    _session(db, "owner", user_id="user-1")
+    _insert_thread(db, "owner", user_id="user-1")
     human = PlanActor(None, "user-1", None, kind="user")
 
     with pytest.raises(PermissionError):
@@ -78,7 +78,7 @@ def test_only_a_thread_actor_reads_its_own_current_plan(db):
 def test_current_plan_projection_contains_ordered_tree_and_derived_blocked(db):
     from plans.boundary import read_current_plan
 
-    _session(db, "owner")
+    _insert_thread(db, "owner")
     actor = PlanActor("owner", "user-1", None)
     plan = service.ensure_plan("thread", "owner", db=db)
     phase = service.add_node(
@@ -123,7 +123,7 @@ async def test_tools_bind_read_and_ensure_to_current_execution_actor(
 ):
     from tools import plans as tool_plans
 
-    _session(db, "owner")
+    _insert_thread(db, "owner")
     proxy = _DbProxy(db)
 
     async def immediate(callable_):
@@ -167,7 +167,7 @@ def test_current_plan_tools_are_cataloged_for_external_harnesses():
 
 
 def test_plan_and_artifact_state_stays_out_of_provider_context(db, tmp_path):
-    _session(db, "owner")
+    _insert_thread(db, "owner")
     plan = service.ensure_plan("thread", "owner", db=db)
     node = service.add_node(
         plan.id,

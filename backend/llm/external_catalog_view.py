@@ -7,7 +7,8 @@ catalog's own update by row id.
 
 from __future__ import annotations
 
-from llm.external_provider import PREFIX, PROVIDER, served_model_id
+from llm.external_provider import PREFIX, PROVIDER
+from llm.network_row_identity import served_model_id
 
 
 def external_catalog_models(server_id: str) -> dict:

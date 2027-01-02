@@ -5,7 +5,7 @@ import pytest
 from core.agent_context_sources import AgentRosterTool, current_responsibility_map_snapshot
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.agent_roster_update import AgentRosterEntryTool
 
 
@@ -15,8 +15,8 @@ async def test_workspace_roster_and_map_exclude_local_only_project_agent(isolate
     try:
         db.execute("INSERT INTO projects (id,name,created_at,updated_at) VALUES ('private','Private','t','t')")
         db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('private',1)")
-        workspace = make_session(db, prefix="workspace")
-        project = make_session(db, project_id="private", prefix="private-agent")
+        workspace = make_thread(db, prefix="workspace")
+        project = make_thread(db, project_id="private", prefix="private-agent")
         db.execute("UPDATE threads SET model='cloud/example',local_only=0 WHERE id=?", (workspace,))
         db.execute(
             "UPDATE threads SET agent_enabled=1,agent_status='active',agent_responsibility=?,"

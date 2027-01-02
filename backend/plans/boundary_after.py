@@ -23,6 +23,7 @@ def _raised_in(actor) -> dict[str, str]:
 
 def after_transition(
     node_id: str, reason: str, common: dict, *, executor: str | None = None,
+    executor_hears_elsewhere: bool = False,
 ) -> dict:
     """Release a task's selection and admit the next eligible task without preemption.
 
@@ -32,6 +33,11 @@ def after_transition(
 
     ``executor`` is the thread acting, when one is: it is told nothing here,
     because its own result already carries these facts.
+
+    ``executor_hears_elsewhere``: the task's executor already hears of this
+    close another way, so it gets no closed wake; the next task it is given
+    still wakes it. A comment side run is that executor's own fork, and its
+    main run hears the side run's end in its progress note or a news row.
     """
     from plans import admission, plan_wake
 
@@ -43,19 +49,23 @@ def after_transition(
         node["plan_id"], actor_id=common["actor_id"],
         provenance=common["provenance"], causing_executor=executor, db=db,
     )
-    plan_wake.notify_closed(
-        db, node_id, plan_id=str(node["plan_id"]),
-        executor=admission.resolve_executor(db, node, plan),
-        causing_executor=executor,
-    )
+    if not executor_hears_elsewhere:
+        plan_wake.notify_closed(
+            db, node_id, plan_id=str(node["plan_id"]),
+            executor=admission.resolve_executor(db, node, plan),
+            causing_executor=executor,
+        )
     return admission.result(node_id, db=db)
 
 
 def after_close(
     node_id: str, reason: str, params: dict[str, Any], common: dict,
-    *, executor: str | None = None, bulk: bool = False,
+    *, executor: str | None = None, bulk: bool = False, closed_below: list[str] | None = None,
+    snapshots: dict[str, set[str]] | None = None,
 ) -> dict:
     """Release a closed task, start the named next task, reconcile, and report next.
+
+    ``closed_below`` is the run's open work that closing its phase closed with it (``run_end.close_run``).
 
     The named start runs after the release, so what the close itself changed (a
     freed slot, a satisfied dependency) counts for it, and before
@@ -67,7 +77,8 @@ def after_close(
     db = common["db"]
     # A required step can't be skipped, so one that closed (the person's Won't do) fails its run like a failure.
     ended_not_done = reason in ("failed", service.CLOSED)
-    run_closed, run_open = run_end.fail_run(node_id, common) if ended_not_done else ([], [])
+    run_closed, run_open = run_end.fail_run(node_id, common, snapshots=snapshots) if ended_not_done else ([], [])
+    run_closed = [*(closed_below or ()), *run_closed]
     if bulk:
         for sibling in run_closed:
             admission.release(sibling, "closed", db=db)
@@ -168,6 +179,9 @@ def _park_write(plan_id: str, operation: str, params: dict[str, Any], actor, com
                 common["db"], params["node_id"], ask,
                 actor_id=common["actor_id"], provenance=common["provenance"],
             )
+            from registry.keep_store import keep_review_ask
+
+            keep_review_ask(ask, db=common["db"])
             user_ask.comment_tasks_changed(common["db"], [ask])
         return None
     scheduled_wait.require_event(params)

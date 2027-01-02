@@ -31,9 +31,9 @@ def _status(monkeypatch, replies, fetch_error=None):
 
 
 _ON_BRANCH = {
-    ("symbolic-ref", "--quiet", "--short", "HEAD"): "dev",
+    ("symbolic-ref", "--quiet", "HEAD"): "refs/heads/dev",
     ("rev-parse", "HEAD"): "a" * 40,
-    ("fetch", "--quiet", "origin", "dev"): "",
+    ("fetch", "--quiet", "origin", "refs/heads/dev"): "",
     ("rev-parse", "origin/dev"): "b" * 40,
     ("rev-list", "--left-right", "--count", "HEAD...origin/dev"): "0\t3",
 }
@@ -228,7 +228,7 @@ def _packaged_status(monkeypatch, tmp_path, *, current_version="1.0.0", manifest
     monkeypatch.setattr(mod, "_tauri_platform_key", lambda: "darwin-aarch64")
     monkeypatch.setattr(mod, "_git", lambda *_args, **_kwargs: pytest.fail("packaged check must not call git"))
     monkeypatch.setattr(mod, "_bundle_current_version", lambda: current_version)
-    monkeypatch.setattr(mod, "urlopen", lambda _endpoint, timeout: _ManifestResponse(body))
+    monkeypatch.setattr(mod, "urlopen", lambda _endpoint, **_kwargs: _ManifestResponse(body))
     return mod.update_status(force=True)
 
 
@@ -305,6 +305,32 @@ def test_packaged_manifest_notes_cap_and_count_more(monkeypatch, tmp_path):
     }
 
 
+def test_packaged_manifest_full_list_line_becomes_link_not_item(monkeypatch, tmp_path):
+    url = "https://github.com/cebertowicz/corsia/blob/v1.1.0/CHANGELOG.md"
+    notes = f"- Faster search\n- Calmer updates\nFull list: {url}"
+    status = _packaged_status(monkeypatch, tmp_path, manifest={"version": "1.1.0", "notes": notes})
+
+    assert status.changes == {
+        "kind": "changelog",
+        "headline": None,
+        "items": ["Faster search", "Calmer updates"],
+        "more": 0,
+        "full_list_url": url,
+    }
+
+
+def test_packaged_manifest_non_https_full_list_line_stays_an_item(monkeypatch, tmp_path):
+    notes = "- Faster search\nFull list: http://example.com/changes\nFull list: javascript:alert(1)"
+    status = _packaged_status(monkeypatch, tmp_path, manifest={"version": "1.1.0", "notes": notes})
+
+    assert status.changes == {
+        "kind": "changelog",
+        "headline": None,
+        "items": ["Faster search", "Full list: http://example.com/changes", "Full list: javascript:alert(1)"],
+        "more": 0,
+    }
+
+
 def test_packaged_manifest_empty_notes_are_absent(monkeypatch, tmp_path):
     status = _packaged_status(monkeypatch, tmp_path, manifest={"version": "1.1.0", "notes": " \n\n "})
 
@@ -324,7 +350,7 @@ def test_source_checkout_still_uses_git(monkeypatch):
     monkeypatch.setattr(mod.platform_paths, "app_bundle_root", lambda: None)
     monkeypatch.setattr(mod, "_git", fake_git)
     assert mod.update_status(force=True).available is True
-    assert ("fetch", "--quiet", "origin", "dev") in calls
+    assert ("fetch", "--quiet", "origin", "refs/heads/dev") in calls
 
 
 def test_e2e_test_mode_never_contacts_git_or_updater_manifest(monkeypatch):
@@ -341,3 +367,26 @@ def test_e2e_test_mode_never_contacts_git_or_updater_manifest(monkeypatch):
 
     assert status.available is None
     assert status.error == "Update checks are disabled in test mode."
+
+
+def _failing_git(monkeypatch, stderr):
+    from infra import update_status as mod
+
+    failed = subprocess.CompletedProcess(["git"], 128, stdout="", stderr=stderr)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *_args, **_kwargs: failed)
+    with pytest.raises(RuntimeError) as raised:
+        mod._git(["fetch"])
+    return str(raised.value)
+
+
+def test_a_git_failure_keeps_its_whole_message(monkeypatch):
+    message = "warning: " + "x" * 600 + "\nfatal: the cause"
+    assert _failing_git(monkeypatch, message + "\n") == message
+
+
+def test_a_very_long_git_failure_keeps_its_end_and_marks_the_cut(monkeypatch):
+    from infra.git_failure_text import CUT_MARK, GIT_FAILURE_CHARS
+
+    text = _failing_git(monkeypatch, "noise\n" * 5000 + "fatal: the cause\n")
+    assert text.startswith(CUT_MARK) and text.endswith("fatal: the cause")
+    assert len(text) == len(CUT_MARK) + GIT_FAILURE_CHARS

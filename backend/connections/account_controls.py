@@ -16,10 +16,10 @@ import json
 import logging
 from typing import Any
 
-from connections import account_cleanup, account_login_wait, account_signin_prompt
+from connections import PINNED_HARNESSES, account_cleanup, account_login_wait, account_signin_prompt
 from connections.account_verify_refresh import account_with_home, refresh_models, signin_recheck
 from connections.account_identity import codex_identity
-from connections.account_lifecycle import change_state
+from connections.account_lifecycle import change_state, sign_out_expired
 from connections.account_profiles import profile_for
 from connections.account_receipts import account_receipt
 from connections.account_signin import SignIn, failure_reference
@@ -28,7 +28,8 @@ from connections.account_evidence import readiness_reason
 from connections.account_signin_commit import SameAccount, commit_signed_in
 from connections.corsia_agent_account import FirstRunBind, finish_signin
 from connections.harness_process import killed_on_exit
-from connections.vendor_accounts import VENDORS, AccountError, duplicate_of, get_account
+from connections.pinned_harness import start_install
+from connections.vendor_accounts import VENDORS, AccountError, get_account
 from infra.db_async import run_in_db
 
 
@@ -172,6 +173,9 @@ async def _hold(operation: SignIn, home: str, binary: str) -> None:
             return
         operation.status, operation.cause = "completed", None
         await finish_signin(operation, receipt, binary)
+        if operation.provider in PINNED_HARNESSES:
+            # An updated version is not fetched while nobody is signed in: this login may have run on the previous one.
+            start_install(operation.provider)
     except _SigninWaitExpired:  # the vendor process was killed on the way out
         operation.status, operation.cause = "failed", "signin_timed_out"
     except Exception as exc:  # noqa: BLE001 - nobody may be left waiting on a sign-in nothing is waiting on
@@ -333,13 +337,34 @@ async def verify(account_id: str) -> dict[str, Any]:
     signed_in, _, cause = ((None, {}, profile_for(provider).missing_cause) if binary is None
                            else await _vendor_status(provider, account["source_home"], binary))
     if account["state"] == "signed_in" and signed_in is False:
-        account = await run_in_db(change_state, account_id, "signed_out", expected_revision=account["revision"])
+        # With no current login receipt there is nothing to match failed Turns against, so none is continued.
+        account = await (run_in_db(sign_out_expired, receipt) if receipt is not None else run_in_db(
+            change_state, account_id, "signed_out", expected_revision=account["revision"]))
     refresh_ok, refresh_cause, refresh_ref = None, None, None
     if account["state"] == "signed_in" and signed_in is True:
         refresh_ok, refresh_cause, refresh_ref = await refresh_models(account, receipt, binary, current_c6)
     result = {"account_id": account_id, "vendor_signed_in": signed_in, "cause": cause, "state": account["state"]}
     result.update(model_refresh_ok=refresh_ok, model_refresh_cause=refresh_cause, model_refresh_ref=refresh_ref)
     return result
+
+
+async def verify_login(receipt) -> bool | None:
+    """Ask the vendor whether the login ``receipt`` names is signed in; a definite no signs that login out.
+
+    The answer is None when the vendor said nothing definite or the account has a newer login, which
+    is left alone. A failed usage check runs this so an expired login shows Sign in at once.
+    """
+    account = await account_with_home(receipt.account_id)
+    if account["state"] != "signed_in" or account_receipt(account) != receipt:
+        return None
+    provider = account["provider"]
+    binary = await _binary(provider)
+    if binary is None:
+        return None
+    signed_in = (await _vendor_status(provider, account["source_home"], binary))[0]
+    if signed_in is False:
+        await run_in_db(sign_out_expired, receipt)
+    return signed_in
 
 
 async def _leave(account_id: str, state: str, expected_revision: int) -> tuple[dict, dict]:

@@ -9,7 +9,7 @@ from infra import config
 from infra.conductor import set_project_conductor
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.mark.parametrize('breach', [False, True])
@@ -24,8 +24,8 @@ def test_movement_paths_filtered_before_delivery(isolated_db, monkeypatch, tmp_p
         db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('private','private','t','t')")
         db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('private',1)")
         db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('ordinary','ordinary','t','t')")
-        workspace = make_session(db, prefix='workspace')
-        owner = make_session(db, project_id='private', prefix='owner')
+        workspace = make_thread(db, prefix='workspace')
+        owner = make_thread(db, project_id='private', prefix='owner')
         assert set_corsia_agent(workspace, db=db)
         assert set_project_conductor('private', owner, db=db)
         db.commit()
@@ -96,7 +96,7 @@ def test_agent_scoped_filter_keeps_own_project(isolated_db, monkeypatch, tmp_pat
         for name in ('own', 'other'):
             db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,'t','t')", (name, name))
             db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES (?,1)", (name,))
-        owner = make_session(db, project_id='own', prefix='owner')
+        owner = make_thread(db, project_id='own', prefix='owner')
         refs = [str(tmp_path / 'projects' / name / 'file.md') for name in ('own', 'other')]
         report = MovementReport.parse({'scope': f'agent:{owner}', 'report_date': '2026-10-15', 'breach': False,
             'moves': [{'series_id': 's', 'owner_agent': owner, 'value': 3, 'normal_range': [0, 1],
@@ -104,5 +104,36 @@ def test_agent_scoped_filter_keeps_own_project(isolated_db, monkeypatch, tmp_pat
                                              for ref in refs]}]})
         result = _filter_local_only_paths(report, db)
         assert [change.ref for change in result.moves[0].preceding_changes] == refs[:1]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('to_agent', [False, True])
+def test_reader_without_a_project_gets_no_unclaimed_folder_while_a_local_only_folder_is_lost(
+        isolated_db, monkeypatch, tmp_path, to_agent):
+    from events.movement_report import MovementReport, _filter_local_only_paths
+
+    monkeypatch.setattr(config, 'WORKSPACE', tmp_path)
+    for name in ('secret', 'plain'):
+        (tmp_path / 'projects' / name).mkdir(parents=True)
+    db = get_db()
+    try:
+        for name in ('secret', 'plain'):
+            db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,'t','t')", (f'id-{name}', name))
+        db.execute("INSERT INTO project_inference_policies(project_id,cloud_models_off) VALUES ('id-secret',1)")
+        owner = make_thread(db, prefix='owner')
+        lost, claimed = (str(tmp_path / 'projects' / name / 'file.md') for name in ('secret', 'plain'))
+        report = MovementReport.parse({
+            'scope': f'agent:{owner}' if to_agent else 'workspace', 'report_date': '2026-10-15', 'breach': False,
+            'moves': [{'series_id': 's', 'owner_agent': owner, 'value': 3, 'normal_range': [0, 1],
+                       'preceding_changes': [{'kind': 'skill', 'ref': ref, 'at': '2026-10-14T08:00:00+00:00'}
+                                             for ref in (lost, claimed)]}]})
+
+        def shown():
+            return [change.ref for change in _filter_local_only_paths(report, db).moves[0].preceding_changes]
+
+        assert shown() == [claimed]
+        db.execute("UPDATE projects SET path='../outside' WHERE id='id-secret'")
+        assert shown() == [claimed]
     finally:
         db.close()

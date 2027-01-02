@@ -11,8 +11,6 @@ from delegation_docs_fixtures import _OTHER, _OWNER, _comment_by_thread_a, _mk_t
 from test_comment_writer_turn import _fresh_turns, _frame, _line, _rows, driven
 from test_doc_suggestions import _own, _suggest
 
-pytestmark = pytest.mark.integration
-
 __all__ = ["_fresh_turns", "_registrable_roots", "doc", "driven"]
 
 SECOND_QUOTE = "# Design"
@@ -30,9 +28,12 @@ def _execute(sql: str, *args) -> None:
 
 
 async def _settled() -> None:
-    from ws import comment_turn
+    from infra.background_tasks import background_tasks
 
-    await asyncio.gather(*comment_turn._tasks)
+    loop = asyncio.get_running_loop()
+    served = [task for task in background_tasks
+              if task.get_name() == "comment_turn:serve" and task.get_loop() is loop]
+    await asyncio.gather(*served)
 
 
 async def _held_with_b_in_line(client, doc):

@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import yaml
 
 from core.agent_kpi_formula import unfit
+from infra.measure_kpi_fields import check_kpi_fields, check_one_value_fields
+from infra.measure_kpi_only import EVENTS_REFUSAL, check_kpi_only
+from infra.measure_level_rules import check_level_fields, check_order, is_id_or_enum
 from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
 
 _NAMESPACE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
@@ -22,8 +26,7 @@ _RESERVED = {
 # the registry adds them to each event's specs, and admission removes them from an emitter's attributes.
 STAMPED_ATTRIBUTES = ("run_id", "workflow_ref", "workflow_version")
 _KINDS = {"id", "login", "count", "num"}
-# How far back an emitter may date an event, in days: the default, and the bounds a file may set.
-KEEP_DAYS_DEFAULT, KEEP_DAYS_MAX = 400, 800
+_EVENT_FIELDS = {"attributes", "dedupe", "corroborate", "use", "since", "default_delivery", "event_class"}
 
 Item = tuple[str, str, dict[str, Any]]
 _BOOL = "tag:yaml.org,2002:bool"
@@ -38,17 +41,6 @@ _Loader.yaml_implicit_resolvers = {
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 _Loader.add_implicit_resolver(_BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
-
-
-def keep_days(spec: dict[str, Any]) -> int:
-    """An event's ``keep_days``, or ValueError when it is not a whole number of days from 1 to 800.
-
-    Sync refuses a bad value with its line; the registry uses this same check to skip a bad stored spec.
-    """
-    value = spec.get("keep_days", KEEP_DAYS_DEFAULT)
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= KEEP_DAYS_MAX:
-        raise ValueError(f"keep_days must be a whole number of days from 1 to {KEEP_DAYS_MAX}, not {value!r}")
-    return value
 
 
 def load(text: str) -> Any:
@@ -116,18 +108,22 @@ def validate(data: dict[str, Any], lines: Lines) -> tuple[str, list[Item]]:
 
 
 def _event_items(data: dict[str, Any], namespace: str, lines: Lines) -> list[Item]:
-    events = data.get("events", {})
-    if not isinstance(events, dict) or not events:
-        raise fail(lines, ("events",), "events must declare at least one event.")
-    if len(events) > 64:
-        raise fail(lines, ("events",), "events allows at most 64 events.")
+    events = data.get("events")
+    if events is None or events == {}:
+        # A lane's health file may be KPIs over the events CORSIA records for every agent, and nothing else.
+        check_kpi_only(data, namespace, _event_names, _platform_event, partial(fail, lines))
+        return []
+    if not isinstance(events, dict):
+        raise fail(lines, ("events",), EVENTS_REFUSAL)
     items: list[Item] = []
     for name, spec in events.items():
         path = ("events", name)
         if not isinstance(name, str) or not name.startswith(namespace + "."):
             raise fail(lines, path, f"event {name} is outside namespace {namespace}; declare only {namespace}.* events.")
-        if not isinstance(spec, dict) or set(spec) - {"attributes", "dedupe", "corroborate", "keep_days", "use", "since", "default_delivery", "event_class"}:
-            raise fail(lines, path, f"event {name} has an unknown field; use attributes, dedupe, corroborate, keep_days, use, since, default_delivery or event_class.")
+        if isinstance(spec, dict) and "keep_days" in spec:  # earlier files set it, some to keep old events out
+            raise fail(lines, path + ("keep_days",), f"event {name} sets keep_days, which no longer does anything: an event can carry any past date. Remove the line.")
+        if not isinstance(spec, dict) or set(spec) - _EVENT_FIELDS:
+            raise fail(lines, path, f"event {name} has an unknown field; use attributes, dedupe, corroborate, use, since, default_delivery or event_class.")
         _check_event(name, spec, lines)
         items.append(("event", name, spec))
     return items
@@ -138,21 +134,15 @@ def _check_event(name: str, spec: dict[str, Any], lines: Lines) -> None:
     path = ("events", name)
     if not isinstance(attrs, dict) or not isinstance(dedupe, list) or not dedupe:
         raise fail(lines, path, f"event {name} needs attributes and dedupe.")
-    if len(attrs) > 16:
-        raise fail(lines, path + ("attributes",), f"event {name} attributes allows at most 16 attributes.")
     for key, kind in attrs.items():
         valid = isinstance(kind, str) and kind in _KINDS
-        valid = valid or (isinstance(kind, dict) and set(kind) == {"enum"} and isinstance(kind["enum"], list) and 0 < len(kind["enum"]) <= 20 and all(isinstance(x, str) for x in kind["enum"]))
+        valid = valid or (isinstance(kind, dict) and set(kind) == {"enum"} and isinstance(kind["enum"], list) and bool(kind["enum"]) and all(isinstance(x, str) for x in kind["enum"]))
         if key in STAMPED_ATTRIBUTES:
             raise fail(lines, path + ("attributes", key), f"attribute {key} is reserved; the server stamps it. Remove it from attributes.")
         if not valid:
             raise fail(lines, path + ("attributes", key), f'attribute kind "{kind}" is not allowed; use id, login, count, num or enum.')
     if any(key != "run_id" and key not in attrs for key in dedupe):
         raise fail(lines, path + ("dedupe",), f"event {name} dedupe names an undeclared attribute.")
-    try:
-        keep_days(spec)
-    except ValueError as exc:
-        raise fail(lines, path + ("keep_days",), f"event {name} {exc}; the default is {KEEP_DAYS_DEFAULT}.") from None
     if spec.get("use", "record") not in {"record", "route", "both"}:
         raise fail(lines, path + ("use",), f"event {name} use must be record, route or both.")
     if spec.get("default_delivery", "owner") not in {"owner", "none"}:
@@ -180,6 +170,11 @@ def _attributes(event: Any, events: dict[str, dict[str, Any]]) -> dict[str, Any]
     return None
 
 
+def _platform_event(event: Any) -> bool:
+    """Whether CORSIA records ``event`` itself: the resolver's own allowlist, read as ``since`` reads it."""
+    return _attributes(event, {}) is not None
+
+
 def _check_since(name: str, spec: dict[str, Any], events: dict[str, dict[str, Any]], lines: Lines) -> None:
     path = ("events", name, "since")
     since = spec["since"]
@@ -204,8 +199,8 @@ def _check_where(name: str, operand: dict[str, Any], path: tuple[Any, ...], cont
     where = operand.get("where")
     if where is None:
         return
-    if not isinstance(where, dict) or len(where) > 2:
-        raise fail(context.lines, path + ("where",), f"kpi {name} where needs at most two conditions.")
+    if not isinstance(where, dict):
+        raise fail(context.lines, path + ("where",), f"kpi {name} where must map attributes to the values they need.")
     for event in _event_names(operand):
         attrs = _attributes(event, context.events) or {}
         for key, value in where.items():
@@ -218,7 +213,17 @@ def _check_where(name: str, operand: dict[str, Any], path: tuple[Any, ...], cont
                 raise fail(context.lines, path + ("where", key), f"kpi {name} where present and absent are allowed only on id attributes.")
 
 
+def _kind_of(events: dict[str, dict[str, Any]], event: str, key: Any) -> Any:
+    """The declared kind of ``key`` on ``event``: its kind text, an enum mapping, or None."""
+    attrs = _attributes(event, events)
+    kind = attrs.get(key) if attrs is not None and isinstance(key, str) else None
+    if event in events and key in ("run_id", "workflow_ref"):
+        kind = "id"
+    return getattr(kind, "kind", kind)
+
+
 def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> None:
+    formula = spec.get("formula")
     coverage = spec.get("coverage")
     operands: list[tuple[tuple[str, ...], Any]] = [((key,), spec.get(key)) for key in ("num", "den")]
     if isinstance(coverage, dict):
@@ -231,6 +236,9 @@ def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> N
         for index, clause in enumerate(operand.get("match", [])):
             if isinstance(clause, dict):
                 _check_where(name, clause, path + ("match", index), context)
+        kind_of, refuse = partial(_kind_of, context.events), partial(fail, context.lines)
+        check_order(name, operand, position, _event_names(operand), kind_of, refuse)
+        check_level_fields(name, operand, position, formula, _event_names(operand), kind_of, refuse)
         for field in ("latest", "first"):
             if field not in operand:
                 continue
@@ -240,17 +248,12 @@ def _check_operand_keys(name: str, spec: dict[str, Any], context: _Context) -> N
                 raise fail(context.lines, path, f"kpi {name} operand must use only one of latest or first.")
             names = _event_names(operand)
             raw_events = operand.get("event")
-            if (not isinstance(keys, list) or not 1 <= len(keys) <= 2 or not names
+            if (not isinstance(keys, list) or not keys or not names
                     or isinstance(raw_events, list) and len(names) != len(raw_events)):
-                raise fail(context.lines, path, f"kpi {name} {field} needs one or two id or enum attributes and an event.")
+                raise fail(context.lines, path, f"kpi {name} {field} needs one or more id or enum attributes and an event.")
             for event in names:
-                attrs = _attributes(event, context.events)
                 for key in keys:
-                    kind = attrs.get(key) if attrs is not None and isinstance(key, str) else None
-                    if event in context.events and key in ("run_id", "workflow_ref"):
-                        kind = "id"
-                    kind = getattr(kind, "kind", kind)
-                    if kind != "id" and kind != "enum" and not (isinstance(kind, dict) and "enum" in kind):
+                    if not is_id_or_enum(_kind_of(context.events, event, key)):
                         raise fail(context.lines, path, f"kpi {name} {field} needs id or enum attributes declared on every event.")
 
 
@@ -275,7 +278,10 @@ def _declarations(data: dict[str, Any], kind: str, key: str, context: _Context) 
             raise fail(context.lines, (key, name if kind == "kpi" else index), f"{key} contains an invalid declaration.")
         if kind == "kpi":
             _check_operand_keys(str(name), spec, context)
+            check_one_value_fields(str(name), spec, _event_names, partial(_kind_of, context.events), partial(fail, context.lines))
             _check_kpi(str(name), spec, context)
+            _check_kpi_workflow(str(name), spec, context)
+            check_kpi_fields(str(name), spec, partial(fail, context.lines))
         items.append((kind, str(name), spec))
     return items
 
@@ -327,6 +333,18 @@ def _check_kpi(name: str, spec: dict[str, Any], context: _Context) -> None:
         if context.quality > 2:
             ordinal = "the third" if context.quality == 3 else f"number {context.quality}"
             raise fail(context.lines, where, f"kpi {name} can_decide: true with decides_as quality is {ordinal} in workflow {context.workflow}; a workflow may have two. Set can_decide: false on one, or set decides_as: spend if it measures cost.")
+
+
+def _check_kpi_workflow(name: str, spec: dict[str, Any], context: _Context) -> None:
+    """The two rules a KPI needs a workflow for; each refusal names its line. Not in ``_check_kpi``:
+    ``deciding_refusal`` runs that function again when a verdict is read, and its answer must not change."""
+    if context.workflow:
+        return
+    if spec.get("formula") == "rate_per_run":
+        raise fail(context.lines, ("kpis", name), f"kpi {name} rate_per_run needs a workflow. Name one you own with workflow: <name>, or use another formula.")
+    for side in ("num", "den"):
+        if isinstance(spec.get(side), dict) and "builtin" in spec[side]:
+            raise fail(context.lines, ("kpis", name, side), f"kpi {name} {side}.builtin needs a workflow. Name one you own with workflow: <name>, or read an event instead.")
 
 
 def deciding_refusal(name: str, spec: dict[str, Any], events: dict[str, dict[str, Any]], workflow: str | None,

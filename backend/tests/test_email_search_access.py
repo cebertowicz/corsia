@@ -15,7 +15,7 @@ from google_account_helpers import only_corsia_account
 from infra.corsia_agent import set_corsia_agent
 from infra.database import get_db
 from infra.time import utc_now
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 from tools.email_read import EmailReadTool, EmailSearchTool
 
 
@@ -54,7 +54,7 @@ async def test_search_caps_the_result_count(mail, conductor):
 
 
 async def test_a_caller_outside_reach_gets_the_exact_refusal_for_every_selector(mail):
-    other = make_session(get_db(), prefix="other")
+    other = make_thread(get_db(), prefix="other")
     for selector in (mail.account, ACCOUNT, ACCOUNT.upper(), "nobody@example.com", None):
         for tool, args in ((EmailSearchTool(), {"query": "x"}), (EmailReadTool(), {"message_id": "m1"})):
             assert await tool.execute(_thread_id=other, account_id=selector, **args) == f"Error: {NONE_AVAILABLE}"
@@ -77,7 +77,7 @@ async def test_no_account_named_returns_the_clarification_never_a_default(mail, 
 async def test_not_connected_says_to_call_google_connect(isolated_db, tmp_path, monkeypatch):
     monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
     db = get_db()
-    thread_id = make_session(db, prefix="conductor")
+    thread_id = make_thread(db, prefix="conductor")
     assert set_corsia_agent(thread_id, db=db)
     out = await EmailSearchTool().execute(_thread_id=thread_id, query="x")
     assert out == (

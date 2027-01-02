@@ -103,7 +103,7 @@ def folds(monkeypatch):
     def build_warm_admission(*, checkpoint_id, thread_id, turn, **_kwargs):
         return _Admission(_Request(checkpoint_id, thread_id, turn.turn_id, "warm"))
 
-    async def request_checkpoint(request, _provider_request):
+    async def request_checkpoint(request, _provider_request, *, owned):
         requested.append(request.mode)
         if request.mode == "cold" and requested_raises["cold"]:
             raise _Started

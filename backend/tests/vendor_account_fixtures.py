@@ -186,11 +186,9 @@ def set_legacy_policy(project, provider, *, allowlist=None, default_account_id=N
     def write(connection):
         accounts = list_accounts(provider=provider, db=connection)
         allowed = set(allowlist) if allowlist is not None else {account["id"] for account in accounts}
-        order = None if default_account_id is None else [default_account_id, *(allowlist or [])]
         return set_policy(
             project, provider,
             rollover=bool(switch_on_limit),
-            order=list(dict.fromkeys(order)) if order is not None else None,
             disabled=[account["id"] for account in accounts if account["id"] not in allowed],
             expected_revision=effective_policy(project, provider, db=connection)["revision"],
             db=connection,

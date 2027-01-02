@@ -62,7 +62,7 @@ def test_hidden_model_is_not_cataloged(monkeypatch, fresh_db):
         "SELECT provider_model_id FROM models WHERE provider = 'omlx'"
     ).fetchall()
     conn.close()
-    assert [r["provider_model_id"] for r in rows] == ["Model-ABC-MLX-8bit"]
+    assert [r["provider_model_id"] for r in rows] == ["srv-test/Model-ABC-MLX-8bit"]
 
 
 def test_hidden_model_does_not_overwrite_existing_row(monkeypatch, fresh_db):
@@ -174,4 +174,4 @@ def test_hidden_after_discovery_same_server_is_reaped(monkeypatch, fresh_db):
         "SELECT provider_model_id FROM models WHERE provider = 'omlx'"
     ).fetchall()
     conn.close()
-    assert [r["provider_model_id"] for r in rows] == ["Model-ABC-MLX-8bit"]
+    assert [r["provider_model_id"] for r in rows] == ["srv-test/Model-ABC-MLX-8bit"]

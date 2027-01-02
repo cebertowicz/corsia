@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import app_startup_init
 from contextlib import asynccontextmanager
 
@@ -14,12 +15,15 @@ from app_shutdown_refreshes import shutdown_refresh_owners
 from app_startup_runtime import (
     _start_runtime_services, _startup_harness_discovery as _startup_harness_discovery,
     _startup_cloud_discovery as _startup_cloud_discovery,
-    configure_sqlite_fetch_switch_interval, resume_local_setup, stop_runtime_logs,
+    configure_sqlite_fetch_switch_interval, resume_local_setup, start_head_checks_rearm, stop_runtime_logs,
 )
+from app_stop_signals import chain_stop_signals
 from app_shutdown_native import remaining_native_owners, shutdown_native_turns
 import infra.app_loop as app_loop
+import infra.child_launch as child_launch
 import infra.startup_progress as startup_progress
-from infra import state
+from infra.background_tasks import remaining as background_remaining
+from infra.darwin_resource_policy import log_darwin_resource_policy
 from infra.db_async import run_in_db
 from infra.database import shutdown_pool
 from infra.otel_logs.lifecycle import start_corsia_logs
@@ -67,19 +71,19 @@ async def _startup_network_discovery() -> None:
 async def _begin_startup(app: FastAPI, logger) -> None:
     """Start log capture, run startup init off the loop, then bind loop services.
 
-    Capture starts first, so startup's own phase timings and errors reach the
-    conductor log store. It never raises: a failure leaves capture off. This
-    runs before ``lifespan``'s ``try``, so a failure here stops capture itself,
-    draining the writer so the failure's own records reach the store.
+    Capture starts first, so startup's own phase timings and errors reach the conductor log
+    store. It never raises: a failure leaves capture off. This runs before ``lifespan``'s ``try``, so a
+    failure here stops capture itself, draining the writer so the failure's own records reach the store.
     """
     await asyncio.to_thread(start_corsia_logs)
     try:
+        log_darwin_resource_policy(logger)
         configure_sqlite_fetch_switch_interval()
         with startup_progress.publishing():
             await app_startup_init.initialize_startup_off_loop(logger)
         app_loop.capture(asyncio.get_running_loop())
+        child_launch.install(asyncio.get_running_loop())
         from connections.mail.draft_format_conversion import convert_open_drafts
-
         await convert_open_drafts()
         from llm.live_cost_map import start_refresh
 
@@ -95,9 +99,12 @@ async def lifespan(app: FastAPI):
     """Start and stop backend runtime services for the FastAPI app."""
     from loguru import logger
 
+    if hasattr(sys, "_is_gil_enabled"):
+        logger.info("backend startup: GIL enabled={}", sys._is_gil_enabled())
     await _begin_startup(app, logger)
     startup_tasks: list[asyncio.Task | None] = [None, None, None, None, None, None]
     body_cancel: asyncio.CancelledError | None = None
+    restore_signals = chain_stop_signals()
     try:
         from api.usage_rollup import schedule_refresh as schedule_usage_rollup_refresh
         from automation import restart_startup
@@ -106,7 +113,7 @@ async def lifespan(app: FastAPI):
         from llm.lifecycle import autostart_local_providers
         from tools.agent_shell_tools import start_prefetch
         from tools.mcp_runtime import start_connected_app_runtime
-        from host_access.browser_orphan import close_dead_sessions
+        from host_access import browser_copy_sweep, browser_download, browser_file_chooser, browser_orphan
         from host_access.processes import PROCESS_OWNER
 
         try:
@@ -114,7 +121,9 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning(f"oMLX startup reconciliation failed: {exc}")
         try:
-            await asyncio.to_thread(close_dead_sessions, PROCESS_OWNER.browser_sessions().socket_dir)
+            await asyncio.to_thread(browser_orphan.close_dead_sessions, PROCESS_OWNER.browser_sessions().socket_dir)
+            for sweep in (browser_copy_sweep.sweep, browser_download.sweep_abandoned, browser_file_chooser.sweep_abandoned):
+                await asyncio.to_thread(sweep)
         except Exception:
             logger.warning("browser orphan cleanup failed; startup continues", exc_info=True)
         await remove_startup_leftovers()
@@ -132,6 +141,8 @@ async def lifespan(app: FastAPI):
         enabled, outside_address = await asyncio.gather(run_in_db(get_devices_enabled), run_in_db(get_devices_outside_address))
         await devices_runtime.restore(app, enabled, outside_address)
         await _start_otlp_listener()
+        from infra.relay_client import client as relay_client
+        await relay_client.restore()
         await start_documents()
         await resume_local_setup()
         schedule_usage_rollup_refresh()
@@ -143,6 +154,7 @@ async def lifespan(app: FastAPI):
                 startup_tasks[3], recovered, wakes, rolled_back_operation, logger,
             ),
         )
+        start_head_checks_rearm()
         startup_progress.finish()
         yield
     except asyncio.CancelledError as exc:
@@ -150,6 +162,7 @@ async def lifespan(app: FastAPI):
     finally:
         startup_progress.fail("startup stopped before it finished")
         app_loop.clear()
+        restore_signals()
         try:
             await _shutdown_runtime_services(startup_tasks)
         except BaseException as cleanup_failure:
@@ -303,26 +316,28 @@ async def _start_otlp_listener() -> None:
     await listener.start()
 
 
-async def _shutdown_runtime_services(
-    startup_tasks: list[asyncio.Task | None],
-) -> None:
+async def _shutdown_mcp_sessions(logger):
+    from tools.mcp_runtime import stop_mcp_runtime
+
+    return await _run_cleanup_owner("MCP sessions", stop_mcp_runtime(), logger)
+
+
+async def _shutdown_runtime_services(startup_tasks: list[asyncio.Task | None]) -> None:
     """Quiesce exact runtime owners before product and storage teardown."""
     from loguru import logger as _log_shutdown
 
     stop_watching_omlx()  # an oMLX exit during shutdown is never a crash
-    pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
-    from app_shutdown_runtime import shutdown_listeners
+    from app_shutdown_runtime import (
+        shutdown_agent_pool, shutdown_handoffs_and_background_tasks, shutdown_listeners,
+    )
 
-    (devices_failure, otlp_failure), pending_cancel = await shutdown_listeners(
+    pending_cancel = await _shutdown_owned_tasks(startup_tasks, _log_shutdown)
+    listener_failures, pending_cancel = await shutdown_listeners(
         _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
-    host_access_failure, host_access_cancel = await _shutdown_host_access(
-        _log_shutdown,
-    )
+    host_access_failure, host_access_cancel = await _shutdown_host_access(_log_shutdown)
     pending_cancel = pending_cancel or host_access_cancel
-    fork_failure, fork_cancel = await _shutdown_forks(
-        _log_shutdown,
-    )
+    fork_failure, fork_cancel = await _shutdown_forks(_log_shutdown)
     pending_cancel = pending_cancel or fork_cancel
     (rollup_failure, refresh_failure), refresh_cancel = await shutdown_refresh_owners(
         _log_shutdown, _run_cleanup_owner,
@@ -333,24 +348,20 @@ async def _shutdown_runtime_services(
     harness_failure, harness_cancel = await _shutdown_harnesses(_log_shutdown)
     pending_cancel = pending_cancel or harness_cancel
 
-    from tools.mcp_runtime import stop_mcp_runtime
-
-    mcp_failure, mcp_cancel = await _run_cleanup_owner(
-        "MCP sessions", stop_mcp_runtime(), _log_shutdown,
-    )
+    mcp_failure, mcp_cancel = await _shutdown_mcp_sessions(_log_shutdown)
     pending_cancel = pending_cancel or mcp_cancel
 
     pending_cancel = await fold_idle_checkpoint_shutdown(_log_shutdown, pending_cancel)
 
-    process_failure, process_cancel = await _shutdown_host_processes(
-        _log_shutdown,
-    )
+    process_failure, process_cancel = await _shutdown_host_processes(_log_shutdown)
     pending_cancel = pending_cancel or process_cancel
 
-    handoff_failure, handoff_cancel = await _run_cleanup_owner(
-        "awaited application handoffs", app_loop.drain_awaited(), _log_shutdown,
+    handoff_failure, background_failure, pending_cancel = await shutdown_handoffs_and_background_tasks(
+        _log_shutdown, pending_cancel, _run_cleanup_owner,
     )
-    pending_cancel = pending_cancel or handoff_cancel
+
+    pool_failure, pending_cancel = await shutdown_agent_pool(_log_shutdown, pending_cancel, _run_cleanup_owner)
+    from infra.agent_pool import live_children as pool_live_children
 
     remaining_forks, fork_count_failure = count_shutdown_owner(
         "fork", _fork_task_count, _log_shutdown,
@@ -363,8 +374,10 @@ async def _shutdown_runtime_services(
     )
     _validate_shutdown_owners(
         {
+            "agent_pool_children": pool_live_children(),
             "native": remaining_native_owners(),
             "awaited_handoffs": app_loop.awaited_count(),
+            "background_tasks": background_remaining(),
             "forks": remaining_forks,
             "host_access": remaining_host_access,
             "host_processes": remaining_processes,
@@ -373,7 +386,8 @@ async def _shutdown_runtime_services(
         (
             fork_failure, fork_count_failure, host_access_count_failure,
             process_count_failure, rollup_failure, refresh_failure, harness_failure,
-            process_failure, host_access_failure, devices_failure, otlp_failure, mcp_failure, handoff_failure,
+            process_failure, host_access_failure, *listener_failures, mcp_failure,
+            handoff_failure, background_failure, pool_failure,
         ),
         process_failure=process_failure,
         pending_cancel=pending_cancel,
@@ -381,5 +395,6 @@ async def _shutdown_runtime_services(
     )
 
     from app_shutdown_storage import finish_storage_shutdown
-    await finish_storage_shutdown(_log_shutdown, pending_cancel,
-                                  run_cleanup_owner=_run_cleanup_owner, shutdown_pool=shutdown_pool)
+    await finish_storage_shutdown(
+        _log_shutdown, pending_cancel, run_cleanup_owner=_run_cleanup_owner, shutdown_pool=shutdown_pool,
+    )

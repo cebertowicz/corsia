@@ -29,14 +29,14 @@ class Page:
     """The one shared page that both the agent and the pane probe; a test moves it between visits."""
 
     def __init__(self):
-        self.now = PasswordProbe("visit-one", "accounts.example.test", frozenset(), PAGE, present_nodes=frozenset())
+        self.now = PasswordProbe("visit-one", "accounts.example.test", frozenset(), PAGE, present_nodes=frozenset(), shown_nodes=frozenset())
         self.pane_probes = 0
         self.probed = asyncio.Event()
 
     def show(self, visit: str, nodes: frozenset[int] = frozenset(), target: str = PAGE,
              *, present: frozenset[int] | None = None) -> None:
         self.now = PasswordProbe(visit, "accounts.example.test", nodes, target,
-                                 present_nodes=nodes if present is None else present)
+                                 present_nodes=nodes if present is None else present, shown_nodes=nodes)
 
     async def agent_probe(self, _known):
         return self.now
@@ -73,6 +73,8 @@ async def plan(isolated_db, monkeypatch):
     step = lifecycle._steps.get(THREAD)
     reprobe = step.reprobe if step is not None else None
     browser_control.pane_disconnected(THREAD, "pane")
+    # A step the agent's own probe opened keeps re-probing with no pane; end it as a closed session would.
+    lifecycle.discard_session(THREAD)
     if reprobe is not None:
         await asyncio.gather(reprobe, return_exceptions=True)
     for registry in (lifecycle._steps, lifecycle._answers, lifecycle._sessions,
@@ -124,6 +126,42 @@ async def test_a_person_step_stays_open_on_its_visit_settles_on_a_new_one_and_wa
 
 
 @pytest.mark.asyncio
+async def test_a_person_step_with_no_pane_open_settles_on_a_new_visit_and_wakes_the_task(plan):
+    """The person finishes the page in the browser window itself; the agent's own probe ends the step."""
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Choose your account")
+    [step] = _steps(db)
+    reprobe = lifecycle._steps[THREAD].reprobe
+    assert reprobe is not None
+    page.show("visit-two")
+    await asyncio.wait_for(reprobe, 1)
+    assert row(db, step["id"])["state"] == "accepted" and page.pane_probes == 0
+    mine = plan["task"]
+    wake = db.execute("SELECT content FROM messages WHERE id=?",
+                      (f"plan-wake:work_selected:{mine.id}:{row(db, mine.id)['revision']}",)).fetchone()
+    assert "Read the page is now your current task" in wake["content"]
+    assert plan["events"] == ["person_step_opened", "person_step_settled"]
+
+
+@pytest.mark.asyncio
+async def test_a_step_a_reprobe_opens_with_no_pane_open_keeps_reprobing_and_settles(plan):
+    """A username page that moves to a password page: the re-probe ends one step and opens the next on the
+    agent's own probe, so the person's sign-in still finishes with no pane open and no Mark done."""
+    page, db = Page(), plan["db"]
+    await browser_control.declare_person_step(THREAD, page.agent_probe, "Sign in")
+    first = lifecycle._steps[THREAD]
+    page.show("visit-two", frozenset({42}))
+    await asyncio.wait_for(first.reprobe, 1)
+    second = lifecycle._steps[THREAD]
+    assert isinstance(second, browser_steps.PasswordStep) and second.reprobe is not None
+    page.show("visit-three")
+    await asyncio.wait_for(second.reprobe, 1)
+    first_row, second_row = _steps(db)
+    assert first_row["state"] == "accepted" and second_row["state"] == "accepted" and page.pane_probes == 0
+    assert not browser_control.password_page(THREAD)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["password", "person"])
 async def test_a_reprobe_on_another_target_settles_neither_kind(plan, kind):
     """Only the agent's own probe, or one of the step's target, can end a step; a popup comes back."""
@@ -152,9 +190,10 @@ async def test_a_reprobe_on_another_target_settles_neither_kind(plan, kind):
 
 
 @pytest.mark.asyncio
-async def test_a_declare_on_an_open_password_step_leaves_it_a_password_step(plan):
+async def test_a_declare_on_an_open_password_step_leaves_it_a_password_step(plan, monkeypatch):
     """The declaration is refused like any command on a password page, and never rewrites the step."""
     page, db = Page(), plan["db"]
+    monkeypatch.setattr(lifecycle, "REPROBE_EVERY", 60)  # a re-check between commands adds a notice or ends the step
     page.show("visit-one", frozenset({42}))
     with pytest.raises(BrowserSessionError, match="asks for a password") as agent:
         await browser_control.require_page_access(THREAD, page.agent_probe, ("snapshot",))
@@ -388,7 +427,7 @@ async def test_a_password_hidden_between_probes_is_guarded_before_the_person_ste
     assert THREAD not in lifecycle._steps
     guard = browser_control._guarded_visits[THREAD]["visit-one"]
     assert guard.seen_nodes == frozenset({42})
-    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes"}
+    assert set(vars(page.now)) == {"visit", "host", "target", "visible_nodes", "present_nodes", "shown_nodes", "address"}
     assert not any("value" in name or "text" in name for name in vars(guard))
     assert plan["events"] == ["person_step_opened"]
 

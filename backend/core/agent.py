@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
-
-from loguru import logger
 
 from core.agent_context_sources import AgentRosterTool
 from tools.agent_roster_update import AgentRosterEntryTool, AgentRosterUpdateTool
@@ -17,7 +14,6 @@ from infra import state
 from infra.config import WORKSPACE
 from infra.settings import get_agent_defaults, get_tool_config
 from core.context_builder import ContextBuilder
-from tools.base import Tool
 from tools.registry import ToolRegistry
 
 
@@ -29,7 +25,7 @@ class CORSIAAgent:
     def __init__(
         self,
         workspace: Path,
-        max_iterations: int = 200,
+        max_iterations: int | None = None,
         memory_window: int = 150,
     ):
         self.workspace = workspace
@@ -93,7 +89,6 @@ async def get_agent() -> CORSIAAgent:
 
         agent = CORSIAAgent(
             workspace=workspace,
-            max_iterations=defaults.get("maxToolIterations", 200),
             memory_window=defaults.get("memoryWindow", 250),
         )
 
@@ -185,8 +180,9 @@ def _register_automation_tools(agent: CORSIAAgent) -> None:
     """Register this thread's schedules and the event rules it writes."""
     from tools.automations import AutomationCancelTool, AutomationListTool, AutomationScheduleTool
     from tools.event_rules import EventRulesTool
+    from tools.attention_rank import AttentionRankTool
 
-    for tool in (AutomationScheduleTool(), AutomationCancelTool(), AutomationListTool(), EventRulesTool()):
+    for tool in (AutomationScheduleTool(), AutomationCancelTool(), AutomationListTool(), EventRulesTool(), AttentionRankTool()):
         agent.tools.register(tool)
 
 
@@ -206,7 +202,7 @@ def _register_agent_roster_tools(agent: CORSIAAgent) -> None:
     agent.tools.register(BulletinDispositionTool())
 
 
-def _register_artifact_tools(agent: CORSIAAgent, workspace: Path) -> None:
+def _register_artifact_tools(agent: CORSIAAgent, workspace: Path, allowed_dir: Path | None) -> None:
     from tools.artifact_list import ArtifactListTool
     from tools.artifact_ownership import ArtifactReleaseTool, ArtifactRehomeTool
     from tools.artifacts import (
@@ -216,6 +212,7 @@ def _register_artifact_tools(agent: CORSIAAgent, workspace: Path) -> None:
         ArtifactResolveTool,
         ArtifactUpdateTool,
     )
+    from tools.keep_file import KeepFileTool
 
     agent.tools.register(ArtifactResolveTool(workspace=workspace))
     agent.tools.register(ArtifactListTool(workspace=workspace))
@@ -225,6 +222,7 @@ def _register_artifact_tools(agent: CORSIAAgent, workspace: Path) -> None:
     agent.tools.register(ArtifactRelocateTool(workspace=workspace))
     agent.tools.register(ArtifactRehomeTool())
     agent.tools.register(ArtifactReleaseTool())
+    agent.tools.register(KeepFileTool(workspace=workspace, allowed_dir=allowed_dir))
 
 
 def _register_managed_process_tools(agent: CORSIAAgent) -> None:
@@ -246,21 +244,11 @@ def _register_managed_process_tools(agent: CORSIAAgent) -> None:
 
 
 def _register_delegation_tools(agent: CORSIAAgent) -> None:
-    from tools.delegate_send import DelegateSendTool
-    from tools.delegate_task import DelegateTaskTool
-    from tools.delegation import DelegateCreateThreadTool, DelegateStatusTool
-    from tools.delegation_model import DelegateSetModelTool
-    from tools.model_catalog import ModelCatalogTool
-    from tools.github_agent_account import GitHubAgentAccountTool
-    from tools.model_sources import ModelSourcesTool
+    from tools.delegation_pack import register as register_delegation_pack
     from tools.register_microsoft import register as register_microsoft_tools
     from tools.register_messages import register as register_messages_tools
 
-    for tool_type in (
-        DelegateCreateThreadTool, DelegateSendTool, DelegateStatusTool,
-        DelegateSetModelTool, DelegateTaskTool, ModelCatalogTool, ModelSourcesTool, GitHubAgentAccountTool,
-    ):
-        agent.tools.register(tool_type())
+    register_delegation_pack(agent)
     _register_google_tools(agent)
     register_microsoft_tools(agent)
     register_messages_tools(agent)
@@ -270,15 +258,29 @@ def _register_google_tools(agent: CORSIAAgent) -> None:
     from tools.google_account import GoogleConnectTool, GoogleStatusTool
     from tools.calendar_list import CalendarDraftInviteTool, CalendarListTool, CalendarSendInviteTool
     from tools.google_email import EmailDraftTool, EmailSendTool
+    from tools.draft_withdraw import DraftWithdrawTool
     from tools.email_read import EmailReadTool, EmailSearchTool
     from tools.google_workspace import GoogleWorkspaceTool
     from tools.mail_host_connect import MailHostConnectTool
 
     for tool in (
         MailHostConnectTool(), EmailSearchTool(), EmailReadTool(), GoogleConnectTool(), GoogleStatusTool(),
-        EmailDraftTool(), EmailSendTool(), CalendarListTool(), CalendarDraftInviteTool(), CalendarSendInviteTool(),
+        EmailDraftTool(), EmailSendTool(), DraftWithdrawTool(), CalendarListTool(), CalendarDraftInviteTool(), CalendarSendInviteTool(),
         GoogleWorkspaceTool(workspace=agent.workspace),
     ):
+        agent.tools.register(tool)
+
+
+def _register_browser_tools(agent: CORSIAAgent, workspace: Path, allowed_dir: Path | None) -> None:
+    from tools.browser import BrowserOpenTool, BrowserScreenshotTool, BrowserCloseTool
+    from tools.browser_actions import BrowserSnapshotTool, BrowserClickTool, BrowserFillTool, BrowserEvalTool, BrowserWaitTool
+    from tools.browser_actions import BrowserPersonStepTool, BrowserInputTool
+    from tools.browser_run_steps import BrowserRunStepsTool
+    from tools.browser_upload import BrowserUploadTool
+    agent.tools.register(BrowserOpenTool(workspace=workspace))
+    for tool in (BrowserSnapshotTool(), BrowserClickTool(), BrowserFillTool(), BrowserScreenshotTool(workspace=workspace),
+                 BrowserEvalTool(), BrowserPersonStepTool(), BrowserRunStepsTool(), BrowserWaitTool(), BrowserCloseTool(), BrowserInputTool(),
+                 BrowserUploadTool(workspace=workspace, allowed_dir=allowed_dir)):
         agent.tools.register(tool)
 
 
@@ -371,18 +373,11 @@ def _register_tools(agent: CORSIAAgent, tool_cfg: dict, workspace: Path):
     agent.tools.register(WriteKnowledgeTool())
     agent.tools.register(SearchKnowledgeTool())
     agent.tools.register(ListKnowledgeTool())
-    from tools.browser import BrowserOpenTool, BrowserScreenshotTool, BrowserCloseTool
-    from tools.browser_actions import BrowserSnapshotTool, BrowserClickTool, BrowserFillTool, BrowserEvalTool, BrowserWaitTool
-    from tools.browser_actions import BrowserPersonStepTool
-    from tools.browser_run_steps import BrowserRunStepsTool
-    agent.tools.register(BrowserOpenTool(workspace=workspace))
-    for tool in (BrowserSnapshotTool(), BrowserClickTool(), BrowserFillTool(), BrowserScreenshotTool(workspace=workspace),
-                 BrowserEvalTool(), BrowserPersonStepTool(), BrowserRunStepsTool(), BrowserWaitTool(), BrowserCloseTool()):
-        agent.tools.register(tool)
+    _register_browser_tools(agent, workspace, allowed_dir)
 
     _register_document_tools(agent, workspace)
 
-    _register_artifact_tools(agent, workspace)
+    _register_artifact_tools(agent, workspace, allowed_dir)
 
     _register_delegation_tools(agent)
 

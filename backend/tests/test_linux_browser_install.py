@@ -4,7 +4,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from host_access import browser_cli as cli, browser_identity as identity, browser_launch
+from host_access import browser_chrome_choice, browser_cli as cli, browser_identity as identity, browser_launch
 from host_access import browser_session_launch as launch, browser_sessions as sessions
 from host_access.browser_cli import chrome_executable as select_chrome
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
@@ -37,6 +37,14 @@ def test_linux_launch_keeps_other_inherited_flags(monkeypatch, blocked):
     assert '--use-fake-device-for-media-stream' in args[1]
 
 
+@pytest.mark.parametrize('inherited', ['--screen-info={1280x800}', '--screen-info'])
+def test_inherited_screen_switch_wins(monkeypatch, inherited):
+    monkeypatch.setattr(browser_launch, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setenv('AGENT_BROWSER_ARGS', inherited)
+    args = browser_launch.managed_launch_args(None, headless=True).splitlines()
+    assert [arg for arg in args if arg.startswith('--screen-info')] == [inherited]
+
+
 @pytest.mark.parametrize(('show_window', 'ua'), [(False, 'Mozilla/5.0 (X11; Linux x86_64) Chrome/156.0.0.0'),
                                                     (False, None), (False, ''), (True, 'Fixture UA')])
 def test_linux_launch_user_agent_is_a_separate_argument(monkeypatch, show_window, ua):
@@ -44,9 +52,12 @@ def test_linux_launch_user_agent_is_a_separate_argument(monkeypatch, show_window
     monkeypatch.setattr(launch, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setenv('AGENT_BROWSER_ARGS', '--foo=1,--bar=2\n--baz=3')
     args = launch.flags(SimpleNamespace(show_window=show_window), ua)
+    screen = '' if show_window else '\n--screen-info={1920x1080}'
     assert args[0:2] == ['--args', '--foo=1\n--bar=2\n--baz=3\n--disable-blink-features=AutomationControlled\n'
-                         '--use-fake-device-for-media-stream']
+                         f'--use-fake-device-for-media-stream{screen}']
     assert ' ' not in args[1]
+    # agent-browser sizes the window on Linux; a window-size switch here would change the page size.
+    assert '--window-size' not in args[1]
     if not show_window and ua:
         assert args[2:4] == ['--user-agent', ua]
         assert args.count(ua) == 1
@@ -60,10 +71,12 @@ def test_linux_launch_user_agent_is_a_separate_argument(monkeypatch, show_window
 async def test_linux_never_downloads_on_first_use(synthetic_browser, monkeypatch):
     monkeypatch.setattr(cli, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(launch, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(browser_chrome_choice, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(cli, 'chrome_executable', lambda: ('/opt/corsia/chromium/chrome', 'system'))
     monkeypatch.setattr(cli, 'chrome_download_missing', lambda: pytest.fail('Linux tried to download'))
     await synthetic_browser.owner._pin_native()
-    assert synthetic_browser.owner._native is not None
+    assert await browser_chrome_choice.for_new_session(synthetic_browser.owner) is False
+    assert synthetic_browser.owner._chrome == '/opt/corsia/chromium/chrome'
     await synthetic_browser.owner.shutdown()
 
 
@@ -87,6 +100,7 @@ def test_linux_selects_managed_browser_and_ignores_environment(monkeypatch, tmp_
 async def test_missing_linux_browser_refuses_without_a_download(synthetic_browser, monkeypatch, tmp_path):
     monkeypatch.setattr(cli, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(launch, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(browser_chrome_choice, 'sys', SimpleNamespace(platform='linux'))
     monkeypatch.setattr(cli, 'chrome_executable', select_chrome)
     monkeypatch.setattr(cli, 'LINUX_CHROME_PATHS', (tmp_path / 'missing',))
     monkeypatch.setattr(cli, 'chrome_download_missing', lambda: pytest.fail('Linux tried to download'))

@@ -9,6 +9,7 @@ import logging
 import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 from collections.abc import Callable
@@ -17,6 +18,8 @@ from typing import Any
 
 import psutil
 
+from infra.fs_durability import write_atomic
+from infra.process_start import start_time
 from llm.managed_omlx_binary import managed_omlx_executable, managed_omlx_install_error, omlx_command
 
 
@@ -40,12 +43,44 @@ def process_exited(pid: int, alive: Callable[[int], bool]) -> bool:
     return waited_pid == pid or not alive(pid)
 
 
+_ending: set[int] = set()  # the processes ``ask_to_end`` signalled, less any found still running
+
+
+def ask_to_end(pid: int) -> None:
+    """Send SIGTERM and note the process: its exit is no crash, and a start still waiting on it has failed."""
+    os.kill(pid, signal.SIGTERM)
+    _ending.add(pid)
+
+
+def asked_to_end(pid: int) -> bool:
+    return pid in _ending
+
+
+def did_not_end(pid: int) -> None:
+    """The stop failed, or the number was recorded for a new process: a later exit is a crash again."""
+    _ending.discard(pid)
+
+
 def pid_path(runtime_dir: Path, server_id: str) -> Path:
     return runtime_dir / f"omlx-{server_id}.pid"
 
 
 def log_path(runtime_dir: Path, server_id: str) -> Path:
     return runtime_dir / f"omlx-{server_id}.log"
+
+
+def _is_recorded(proc: psutil.Process, record: dict[str, Any]) -> bool:
+    if "started" in record:
+        return start_time(proc) == record["started"]
+    return proc.create_time() == record["create_time"]  # an older build's record, before its first read here
+
+
+def _add_start_time(path: Path, record: dict[str, Any], proc: psutil.Process) -> None:
+    """Give an older build's record "started", so a server that kept running through an update is covered too."""
+    try:
+        write_atomic(path, json.dumps({**record, "started": start_time(proc)}).encode())
+    except OSError as exc:  # the server is still ours; the next read tries again
+        log.warning("oMLX record %s could not be updated: %s", path.name, exc)
 
 
 def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOwnerPid = PORT_OWNER_UNKNOWN,
@@ -65,8 +100,10 @@ def read_pid(runtime_dir: Path, server_id: str, *, legacy_port_owner_pid: PortOw
         pid = record["pid"]
         if type(pid) is int and pid > 0:
             proc = psutil.Process(pid)
-            if (proc.create_time() == record["create_time"] and proc.is_running()
+            if (_is_recorded(proc, record) and proc.is_running()
                     and proc.status() != psutil.STATUS_ZOMBIE):
+                if "started" not in record and not preserve_legacy:
+                    _add_start_time(pid_path(runtime_dir, server_id), record, proc)
                 return pid
     except (OSError, ValueError, TypeError, KeyError, psutil.Error):
         pass
@@ -81,14 +118,16 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
 
 
 def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
-    """Bind the supervisor's spawn record to this process's creation time and, for a managed server, its build."""
+    """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
+    did_not_end(pid)
     try:
-        created = psutil.Process(pid).create_time()
+        proc = psutil.Process(pid)
+        created, started = proc.create_time(), start_time(proc)
     except psutil.Error:
         clear_pid(runtime_dir, server_id)
         return
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    record: dict[str, int | float | str] = {"pid": pid, "create_time": created}
+    record: dict[str, int | float | str] = {"pid": pid, "create_time": created, "started": started}
     if omlx_version is not None:
         record["omlx"] = omlx_version
     pid_path(runtime_dir, server_id).write_text(json.dumps(record))
@@ -230,13 +269,20 @@ def port_is_free(port: int) -> bool:
         sock.close()
 
 
-def spawn_process(argv: list[str], log_path: Path) -> subprocess.Popen | dict[str, Any]:
-    """Spawn one supervised process, returning a logged failure if launch fails."""
+def spawn_process(argv: list[str], log_path: Path, api_key: str | None = None) -> subprocess.Popen | dict[str, Any]:
+    """Spawn one supervised process, returning a logged failure if launch fails.
+
+    The server's key goes in its environment, not in ``argv``, which other accounts on the
+    computer can list. oMLX reads the variable over the key in its own settings file.
+    """
+    env = {**os.environ, "OMLX_SUPERVISED": "corsia"}
+    if api_key:
+        env["OMLX_API_KEY"] = api_key
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         log_fh = log_path.open("ab", buffering=0)
         return subprocess.Popen(
-            argv, env={**os.environ, "OMLX_SUPERVISED": "corsia"},
+            argv, env=env,
             stdout=log_fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
@@ -286,16 +332,10 @@ def build_argv(
         ("hot_cache_max_size",       "--hot-cache-max-size"),
         ("initial_cache_blocks",     "--initial-cache-blocks"),
         ("base_path",                "--base-path"),
-        ("api_key",                  "--api-key"),
     ]
     for key, flag in flag_map:
         val = settings.get(key)
         if val is None or val == "":
-            continue
-        if key == "api_key":
-            # A generated key can start with '-', which argparse would read
-            # as an option; the joined form always binds it to the flag.
-            argv.append(f"{flag}={val}")
             continue
         argv.extend([flag, str(val)])
 
@@ -325,6 +365,13 @@ def logged_since(runtime_dir: Path, server_id: str, offset: int | None, text: st
             return text.encode() in file.read()
     except OSError:
         return None
+
+
+def duration_words(seconds: float) -> str:
+    whole = int(seconds)
+    if whole >= 120 and whole % 60 == 0:
+        return f"{whole // 60} minutes"
+    return f"{whole} seconds"
 
 
 def tail_log(runtime_dir: Path, server_id: str, lines: int = 20) -> str:

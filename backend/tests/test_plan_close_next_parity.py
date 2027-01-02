@@ -18,7 +18,7 @@ import pytest
 from core.tool_result_invocation import with_invocation_reference
 from infra.database import get_db
 from plans import admission, service
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_close_next_helpers import (
     assert_block_shape,
     close_params,
@@ -54,8 +54,9 @@ def _scene(thread_id: str, *, criteria: str | None = None) -> dict:
             plan.id, kind="task", title="Task A",
             acceptance_criteria=criteria or "Task A is verified", db=db,
         )
-        queued = add_task(db, plan.id, "Queued work")
+        # Task B ranks above the queued work, so naming it follows plan order.
         task_b = add_task(db, plan.id, "Task B")
+        queued = add_task(db, plan.id, "Queued work")
         blocked = add_task(db, plan.id, "Blocked work")
         service.add_dependency(blocked.id, task_b.id, db=db)
         admission.activate(
@@ -67,7 +68,8 @@ def _scene(thread_id: str, *, criteria: str | None = None) -> dict:
         ids = {task_a.id: "<A>", queued.id: "<Q>", task_b.id: "<B>", blocked.id: "<D>"}
         return {
             "thread_id": thread_id, "identity": identity, "plan_id": plan.id,
-            "a": task_a.id, "b": task_b.id, "labels": {**ids, thread_id: "<thread>"},
+            "a": task_a.id, "b": task_b.id, "queued": queued.id,
+            "labels": {**ids, thread_id: "<thread>"},
             "params": close_params(db, "request_review", task_a.id),
         }
     finally:
@@ -161,7 +163,7 @@ async def _codex(scene: dict, arguments: dict, monkeypatch, call_id: str = "call
 async def test_native_claude_code_and_codex_deliver_the_identical_next_block(
     isolated_db, monkeypatch, named,
 ):
-    scenes = {name: _scene(mk_session(f"parity-{name}")) for name in ("native", "claude", "codex")}
+    scenes = {name: _scene(mk_thread(f"parity-{name}")) for name in ("native", "claude", "codex")}
 
     native_text, native_raw = await _native(scenes["native"], _close_arguments(scenes["native"], named=named))
     claude_text, claude_raw = await _claude_code(scenes["claude"], _close_arguments(scenes["claude"], named=named))
@@ -184,7 +186,15 @@ async def test_native_claude_code_and_codex_deliver_the_identical_next_block(
 async def test_a_codex_close_without_next_node_id_is_actionable_from_field_names_alone(
     isolated_db, monkeypatch,
 ):
-    scene = _scene(mk_session("codex-schema-without-next"))
+    scene = _scene(mk_thread("codex-schema-without-next"))
+    # The app's pick never passes ready work above, so the queued work ranks first here.
+    db = get_db()
+    try:
+        service.reorder_node(scene["queued"], 0, db=db)
+        db.commit()
+        scene["params"] = close_params(db, "request_review", scene["a"])
+    finally:
+        db.close()
 
     text, raw = await _codex(scene, _close_arguments(scene, named=False), monkeypatch)
 
@@ -205,7 +215,7 @@ async def test_a_codex_close_without_next_node_id_is_actionable_from_field_names
 
 @pytest.mark.asyncio
 async def test_the_next_block_stays_whole_in_the_harness_preview_of_a_large_close(isolated_db):
-    scene = _scene(mk_session("preview-large-close"), criteria="Large proof body. " * 1200)
+    scene = _scene(mk_thread("preview-large-close"), criteria="Large proof body. " * 1200)
 
     text, raw = await _claude_code(scene, _close_arguments(scene, named=True))
 

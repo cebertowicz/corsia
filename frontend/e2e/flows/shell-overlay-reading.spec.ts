@@ -123,6 +123,26 @@ test('keeps the same reply and focus when the margin list stops fitting', async 
 	await expect(reply).toBeFocused();
 });
 
+test('centres a toast on the part of the file that shows beside the panel over it', async ({ page, request }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await seedDocument(page, request, false);
+	const pane = page.locator('.pane');
+	if (await pane.evaluate((el) => el.classList.contains('collapsed'))) await page.getByRole('button', { name: 'Toggle panel', exact: true }).click();
+	await expect(page.locator('aside.pane.overlay')).toBeVisible();
+	await page.evaluate(async () => {
+		const { toasts } = await import('/src/lib/stores/toast.ts');
+		toasts.pin('overlay-check', { message: 'Saved to this chat', type: 'error' }); // An error stays until it is dismissed.
+	});
+	await expect(page.locator('.toast')).toBeVisible();
+	const offCentre = () => page.evaluate(() => {
+		const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+		const toast = box('.toast-container');
+		const shows = { left: box('main.main').left, right: box('aside.pane.overlay').left };
+		return Math.round(Math.abs((toast.left + toast.right) / 2 - (shows.left + shows.right) / 2));
+	});
+	await expect.poll(offCentre).toBeLessThanOrEqual(1);
+});
+
 /** Where writing focus sits, and the comment surface that holds it: a thread's card, the list, or the new-comment composer. */
 const activeField = (page: Page) => page.evaluate(() => {
 	const el = document.activeElement;
@@ -150,12 +170,9 @@ async function closeList(page: Page) {
 	await page.waitForTimeout(600);
 }
 
-/**
- * Waits out the header's passing Sent. At a narrow document width it wraps the header's controls onto a second line; when
- * it leaves, the document moves up by that line, so a press aimed at the text before then lands where the text no longer is.
- */
+/** Waits out a visible drawer's passing Sent before pressing the text. */
 async function headerSettled(page: Page) {
-	await expect(page.locator('.document-header .sending-now:has(.sent)')).toHaveCount(0, { timeout: 10_000 });
+	await expect(page.locator('[data-doc-comments-drawer] .sending-now:has(.sent)')).toHaveCount(0, { timeout: 10_000 });
 }
 
 /** The three forms the reader can be writing in, per DocCommentSurface: the list, a thread pinned in a popover, a new draft. */

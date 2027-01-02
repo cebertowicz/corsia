@@ -80,15 +80,16 @@ afterEach(() => {
 /** The step's first try, three minutes before the tests' clock: what the server counts its open time from. */
 const firstTry = { id: 'try-1', ordinal: 1, executor: { thread_id: 'worker', label: 'Worker' }, requirements_revision: 1, selected_at: THREE_MIN_AGO, released_at: null, release_reason: null };
 
+/** A step waiting on its worker, which the server reads Working while the worker is on it. */
 function delegated(): OperatorNode {
 	const base = operatorNode({ id: 'delegated', title: 'Delegated step' });
 	return {
 		...base,
-		display: { label_key: 'waiting', tone_key: 'waiting' },
+		display: { label_key: 'working', tone_key: 'active' },
 		execution: { ...base.execution, condition: 'waiting', attempts: [firstTry] },
 		child: {
 			available: true, plan_id: 'child-plan', thread_id: 'worker',
-			progress: { done: 0, total: 1, open: 1, liveness: 'advancing' },
+			progress: { done: 0, total: 1, open: 1, open_above: 1, liveness: 'advancing' },
 		},
 	};
 }
@@ -176,7 +177,7 @@ describe('plan item live step (AS14)', () => {
 
 		expect(subline('Delegated step')).toBe(`Working 3 min · ${READING}`);
 		// The row follows the worker's Turn frames though no transcript shows it.
-		expect(sent).toContainEqual({ type: 'subscribe_session', thread_id: 'worker' });
+		expect(sent).toContainEqual({ type: 'subscribe_thread', thread_id: 'worker' });
 
 		vi.advanceTimersByTime(2 * 60_000);
 		flushSync();
@@ -187,6 +188,17 @@ describe('plan item live step (AS14)', () => {
 		flushSync();
 		expect(subline('Delegated step')).toBe(`Working 5 min · ${READING}`);
 		expect(liveStepElement('Delegated step')?.classList.contains('dimmed')).toBe(true);
+	});
+
+	it('shows no worker step on a delegated step the server reads Waiting, though its worker runs', () => {
+		// The worker's Turn is on other work while this step's rows wait.
+		const parked = { ...delegated(), display: { label_key: 'waiting', tone_key: 'waiting' } } as OperatorNode;
+		render([parked]);
+		startWorker();
+
+		expect(liveStepElement('Delegated step')).toBeNull();
+		expect(subline('Delegated step') ?? '').not.toContain('Working');
+		expect(spinning('Delegated step')).toBe(false);
 	});
 
 	it('reads Working, undimmed, before the Turn\'s first tool', () => {
@@ -629,13 +641,13 @@ describe('plan item live step (AS14)', () => {
 		flushSync();
 
 		expect(subline('Delegated step')).toBeNull();
-		expect(sent).toContainEqual({ type: 'unsubscribe_session', thread_id: 'worker' });
+		expect(sent).toContainEqual({ type: 'unsubscribe_thread', thread_id: 'worker' });
 	});
 
 	it('shows the same step on reload mid-step, from the subscribe snapshot', () => {
 		render([delegated()]);
 		handleThreadSnapshot({
-			type: 'session_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO,
+			type: 'thread_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO,
 			visible_root_thread_id: 'owner',
 			state: {
 				reasoning: '', content: '', seq: 2,
@@ -650,7 +662,7 @@ describe('plan item live step (AS14)', () => {
 	it('reads an unknown step as Working on reload, timed from its durable start', () => {
 		render([delegated()]);
 		handleThreadSnapshot({
-			type: 'session_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO, state: null,
+			type: 'thread_snapshot', ...turn('worker'), started_at: THREE_MIN_AGO, state: null,
 		});
 		flushSync();
 

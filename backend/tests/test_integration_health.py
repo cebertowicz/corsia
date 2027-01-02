@@ -1,11 +1,9 @@
 
 from __future__ import annotations
 
-import pytest
 from auth_fixtures import OWNER_TOKEN
 
 
-@pytest.mark.integration
 class TestHealthEndpoint:
 
     def test_health_returns_200(self, integration_client):
@@ -24,7 +22,6 @@ class TestHealthEndpoint:
 _TOKEN = OWNER_TOKEN
 
 
-@pytest.mark.integration
 class TestSettingsEndpoint:
 
     def test_settings_returns_200(self, integration_client):
@@ -63,7 +60,6 @@ class TestSettingsEndpoint:
 
 
 
-@pytest.mark.integration
 class TestSystemAuthGap:
 
     def test_metrics_rejects_no_token(self, integration_client):

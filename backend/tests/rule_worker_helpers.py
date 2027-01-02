@@ -60,10 +60,15 @@ workflow:
 _FAKE = textwrap.dedent(
     '''\
     #!{python}
-    import sys, json
+    import os, sys, json
     def emit(o):
         sys.stdout.write(json.dumps(o) + "\\n"); sys.stdout.flush()
     open({reply!r} + ".argv", "w").write(json.dumps(sys.argv))
+    # One line per launch, tagged with the thread CORSIA started this process for. The argv file
+    # above is overwritten by every launch, so a test that needs its own worker's launch reads
+    # this one, which keeps every launch.
+    open({reply!r} + ".launches", "a").write(
+        json.dumps({{"thread": os.environ.get("CORSIA_THREAD_ID"), "argv": sys.argv}}) + "\\n")
     emit({{"type":"system","subtype":"init","session_id":"fake","model":"m","tools":[],"mcp_servers":[],"cwd":"."}})
     for line in sys.stdin:
         if not line.strip():

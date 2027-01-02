@@ -1,6 +1,7 @@
 import { tick } from 'svelte';
 import { EditorView } from '@codemirror/view';
 import type { OpenImageRequest } from '$lib/cm/markdown-image';
+import { spanToShown } from '$lib/cm/stored-text';
 import { applyPlace, captureDocumentPlace, heldPlace, holdPlace, type TextDocumentPlace } from '$lib/documentReadingPlace';
 
 export type { TextDocumentPlace };
@@ -17,14 +18,26 @@ export interface RestoreDocumentPlaceOptions {
 /** Cancel an older restore before starting a new one, and run its completion only if current. */
 export function documentRestorer(root: () => HTMLElement | undefined, restore = restoreDocumentPlace) {
 	let current: AbortController | null = null;
+	function abort() {
+		current?.abort();
+		current = null;
+	}
 	return {
-		abort() { current?.abort(); },
+		abort,
 		restore(place: OpenImageRequest | TextDocumentPlace, options: RestoreDocumentPlaceOptions = {}, then?: () => void) {
-			current?.abort();
+			abort();
 			const controller = new AbortController();
 			current = controller;
-			void restore(root(), place, { ...options, signal: controller.signal }).finally(() => {
-				if (current === controller) { current = null; then?.(); }
+			const finish = () => {
+				if (current !== controller) return;
+				abort();
+				then?.();
+			};
+			// The restorer settles on its own: it calls onPlaced when the place is laid, resolves on every early return, and
+			// is bounded by its own frame budget. A wall-clock timer here would cut a hold that is still working.
+			void restore(root(), place, { ...options, signal: controller.signal }).then(finish, (error) => {
+				console.error('Document place restore failed', error);
+				finish();
 			});
 		},
 	};
@@ -36,7 +49,7 @@ const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() 
 const STABLE_FRAMES = 3;
 /** The editor re-measures the text it left unrendered some time after the width returns, so the place is laid each frame for this long (about 0.75 s) after it last moved. */
 const HOLD_FRAMES = 45;
-/** The pane eases for under half a second; the restore gives up after about four. */
+/** The pane eases for under half a second; the restore gives up after about four, which is its only time bound. */
 const MAX_FRAMES = 240;
 
 /**
@@ -45,8 +58,10 @@ const MAX_FRAMES = 240;
  */
 function restoredPlace(view: EditorView, place: OpenImageRequest | TextDocumentPlace): TextDocumentPlace {
 	if (!('src' in place)) return place;
-	const moved = place.to > view.state.doc.length || !view.state.sliceDoc(place.from, place.to).startsWith('![');
-	return moved ? captureDocumentPlace(view, place.scrollTop) : { from: place.from, top: place.top, scrollTop: place.scrollTop };
+	// An image is held by the place its markdown is in the document; the editor draws that text with plain line breaks.
+	const { from, to } = spanToShown(view.state, { from: place.from, to: place.to });
+	const moved = to > view.state.doc.length || !view.state.sliceDoc(from, to).startsWith('![');
+	return moved ? captureDocumentPlace(view, place.scrollTop) : { from, top: place.top, scrollTop: place.scrollTop };
 }
 
 /**

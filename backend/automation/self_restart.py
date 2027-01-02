@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from automation.restart_queries import latest_update_operation as latest_update_operation
 from automation.restart_queries import usual_update_seconds as usual_update_seconds
 import uuid
 import json
+import sqlite3
 
 from automation.restart_rule import ACTIVE_PHASES, HOLD_PHASES, IN_FLIGHT_TTL_SECONDS
 from automation.restart_rule import row_is_active
@@ -101,20 +103,6 @@ def record_drain_total(operation_id: str, total: int, *, db=None) -> bool:
         return cur.rowcount == 1
 
 
-def latest_update_operation(*, db=None) -> dict | None:
-    """Return the latest non-superseded durable Update operation."""
-    connection = db or get_db()
-    try:
-        row = connection.execute(
-            "SELECT * FROM self_restart_requests WHERE kind='update' "
-            "AND status != 'superseded' ORDER BY requested_at DESC,id DESC LIMIT 1"
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        if db is None:
-            connection.close()
-
-
 def mark_conductor_told(operation_id: str, *, db=None) -> bool:
     """Record exactly one successful corsia-agent notification."""
     with write_transaction(db, scope="restart_operation") as connection:
@@ -130,19 +118,18 @@ def mark_conductor_told(operation_id: str, *, db=None) -> bool:
 def restart_holds_new_work(*, db=None) -> bool:
     """Return cutoff truth once the durable owner has entered steering.
 
-    Admission is also used by deliberately minimal/legacy database fixtures that
-    do not install restart lifecycle state. Such a database cannot contain a
-    durable cutoff, so it has no hold to honor; production startup installs the
-    owner table before serving ingress. ``holding`` reserves an operation without
-    changing the pre-existing build-window ingress behavior.
+    Read the table directly (a sqlite_master probe grows with the schema, on every
+    Turn terminal). Minimal fixtures lack it and hold nothing; production installs
+    it before ingress. ``holding`` reserves without changing build-window ingress.
     """
     connection = db or get_db()
     try:
-        installed = connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' "
-            "AND name='self_restart_requests'"
-        ).fetchone()
-        active = _active_row(connection) if installed is not None else None
+        try:
+            active = _active_row(connection)
+        except sqlite3.OperationalError as error:
+            if str(error) != "no such table: self_restart_requests":
+                raise
+            active = None
         return active is not None and active.get("phase") in HOLD_PHASES - {"holding"}
     finally:
         if db is None:
@@ -380,6 +367,15 @@ def abort_operation(
         settled = cur.rowcount == 1
         if settled:
             revoke_lifecycle_token_for_terminal_operation(connection, operation_id)
+        elif cancelled:
+            # A cancel can be handled before the start it follows. try_acquire refuses an
+            # id already recorded, so that start can't take a hold nobody is left to release.
+            now = _now_iso()
+            connection.execute(
+                "INSERT INTO self_restart_requests (id,status,requested_at,settled_at,updated_at,error) "
+                "VALUES (?,'cancelled',?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                (operation_id, now, now, now, error[:500]),
+            )
         return settled
 
 

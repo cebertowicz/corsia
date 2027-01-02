@@ -57,4 +57,6 @@ MANIFEST = register(ConnectorManifest(
     extract_facts=_extract_facts,
     build_artifact_ref=_artifact_ref,
     requester_fact=REQUESTER_FACT,
+    label="Agent started by a trigger",
+    event_labels={RESULT: "the agent finishes with a result", NO_RESULT: "the agent stops without a result"},
 ))

@@ -13,9 +13,9 @@ from infra.database import write_transaction
 from test_doc_review_requests import request, review_env, fork_comment, stored  # noqa: F401
 
 
-@pytest.mark.parametrize("deleted_comments,pending", [(0, False), (1, True)])
+@pytest.mark.parametrize("deleted_comments", [0, 1])
 def test_empty_submit_finishes_once_without_feedback_or_reviewer_wake(
-    review_env, deleted_comments, pending,
+    review_env, deleted_comments,
 ):
     db, aid = review_env
     row = request(db, aid)
@@ -23,10 +23,10 @@ def test_empty_submit_finishes_once_without_feedback_or_reviewer_wake(
         fork_comment(db, aid, row["id"])
     with write_transaction(db, scope="test_empty_fork_submit"):
         db.execute("DELETE FROM doc_comments")
-        assert review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid) == (pending, [], [])
+        assert review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid) == ([], [])
     assert stored(db, row["id"])["state"] == "submitted"
     with write_transaction(db, scope="test_repeated_empty_fork_submit"):
-        assert review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid) == (False, [], [])
+        assert review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid) == ([], [])
     assert db.execute("SELECT COUNT(*) FROM plan_nodes").fetchone()[0] == 0
 
 
@@ -54,7 +54,7 @@ def test_duplicate_comment_with_submit_delivers_existing_ordinary_feedback(revie
     assert not result["undelivered_batches"]
     assert stored(db, row["id"])["state"] == "submitted"
     with write_transaction(db, scope="test_repeated_duplicate_fork_submit"):
-        assert review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid) == (False, [], [])
+        assert review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid) == ([], [])
     assert stored(db, row["id"])["state"] == "submitted"
     assert db.execute("SELECT COUNT(*) FROM doc_comments").fetchone()[0] == 1
 
@@ -116,8 +116,8 @@ def test_empty_fork_sends_reviewers_existing_batch_and_receipt_counts_it(review_
     row = request(db, aid)
     ordinary_comment(db, aid)
     with write_transaction(db, scope="test_fork_sends_reviewer_batch"):
-        pending, _woken, failures = review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid)
-    assert pending and not failures
+        _woken, failures = review_feedback.submit_fork_feedback(db, row["id"], "reviewer", aid)
+    assert not failures
     assert stored(db, row["id"])["state"] == "submitted"
     receipt = db.execute(
         "SELECT summary FROM context_change_journal WHERE object_kind='thread_context' "
@@ -234,7 +234,9 @@ async def test_registry_strips_forged_review_scope_and_injects_only_trusted_scop
 
 
 @pytest.mark.asyncio
-async def test_registry_uses_only_trusted_review_reader_model(review_env):
+@pytest.mark.parametrize(
+    'comment_tool', ['doc_comments_list', 'doc_comment_create', 'doc_comment_update', 'corsia_api'])
+async def test_registry_uses_only_trusted_reader_model(review_env, comment_tool):
     from infra import state
     from test_tool_registry_identity import _CaptureTool
     from tools.registry import ToolRegistry
@@ -242,20 +244,20 @@ async def test_registry_uses_only_trusted_review_reader_model(review_env):
     class Listing(_CaptureTool):
         @property
         def name(self):
-            return 'doc_comments_list'
+            return comment_tool
 
     registry, tool = ToolRegistry(), Listing()
     registry.register(tool)
     token = state._current_thread_id.set('reviewer')
     try:
-        forged = {'value': 'safe', '_review_reader_model': 'local/model'}
-        assert await registry.execute('doc_comments_list', forged, review_request_id='trusted',
-                                      review_reader_model='cloud/model') == 'ok'
-        assert await registry.execute('doc_comments_list', forged) == 'ok'
+        forged = {'value': 'safe', '_reader_model': 'local/model'}
+        assert await registry.execute(comment_tool, forged, review_request_id='trusted',
+                                      reader_model='cloud/model') == 'ok'
+        assert await registry.execute(comment_tool, forged) == 'ok'
     finally:
         state._current_thread_id.reset(token)
-    assert tool.calls[0]['_review_reader_model'] == 'cloud/model'
-    assert '_review_reader_model' not in tool.calls[1]
+    assert tool.calls[0]['_reader_model'] == 'cloud/model'
+    assert '_reader_model' not in tool.calls[1]
 
 
 @pytest.mark.asyncio
@@ -277,5 +279,5 @@ async def test_executor_passes_request_scope_explicitly(review_env):
         SimpleNamespace(execute=execute), asyncio.Event(), "doc_comments_list", {"artifact_id": aid},
     )
     assert result == "ok"
-    assert calls == [{"review_request_id": row["id"], 'review_reader_model': 'cloud/model'}]
+    assert calls == [{"review_request_id": row["id"], 'reader_model': 'cloud/model'}]
     assert CommentInput.__dataclass_fields__["review_request_id"].default is None

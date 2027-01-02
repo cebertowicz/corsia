@@ -52,7 +52,7 @@ def _parents() -> dict[str, str | None]:
         db.close()
 
 
-def test_session_project_move_rehomes_the_plan_and_its_subagents(isolated_db):
+def test_thread_project_move_rehomes_the_plan_and_its_subagents(isolated_db):
     from api.thread_mutations import _write_metadata_patch
 
     plans = _seed()
@@ -66,7 +66,8 @@ def test_session_project_move_rehomes_the_plan_and_its_subagents(isolated_db):
 async def test_conversation_set_project_rehomes_the_plan_and_its_subagents(
     isolated_db, monkeypatch,
 ):
-    from tools.query_projects import SetConversationProjectTool
+    from tests.corsia_agent_helpers import seed_corsia_agent
+    from tools.conversation_project import SetConversationProjectTool
 
     plans = _seed()
 
@@ -74,7 +75,7 @@ async def test_conversation_set_project_rehomes_the_plan_and_its_subagents(
         return None
 
     monkeypatch.setattr("thread.runtime_boundary.post_context_boundary_effects", _no_boundary)
-    await SetConversationProjectTool().execute("owner", "new")
+    await SetConversationProjectTool().execute("owner", "new", **seed_corsia_agent())
 
     assert _parents() == {"owner": plans["new"], "child": plans["old"]}
 
@@ -89,7 +90,7 @@ def _delete_owner() -> None:
         family = thread_family_ids(db, "owner")
     finally:
         db.close()
-    assert delete_thread_rows("owner", "user", family_versions(family)) == "ok"
+    assert delete_thread_rows("owner", "user", family_versions(family))[0] == "ok"
 
 
 def test_deleting_a_spawner_deletes_its_subagent_and_leaves_that_plan_to_plans(isolated_db):

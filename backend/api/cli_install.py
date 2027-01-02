@@ -21,8 +21,12 @@ from api.provider_sources import recheck_sources_once
 import infra.build_info as build_info
 from cli_location import package_manager_for, path_shadowed_binary, service_binary, service_path
 from connections.vendor_accounts import VENDORS
+from host_access.credential_sanitizer import REDACTION_MARKER, sanitize_credential_text
 from infra.auth import require_user
+from infra.background_tasks import track_background_task
 from infra.failure_reference import new_reference
+from infra.https_context import client_context, curl_settings
+from infra.process_termination import CANCEL_GRACE_SECONDS as _CANCEL_GRACE_SECONDS
 from infra.state.ws import schedule_models_changed
 from tools.private_runtime_files import CLI_INSTALLER_DIR, private_mkstemp
 
@@ -38,12 +42,15 @@ INSTALL_URLS = {
 _ENV_PASSTHROUGH = ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL")
 _DOWNLOAD_TIMEOUT_SECONDS = 30
 _INSTALL_TIMEOUT_SECONDS = 180
-_CANCEL_GRACE_SECONDS = 3
 _MAX_SCRIPT_BYTES = 1_000_000
 _MAX_LOG_CHARS = 2_000
-_SECRET_VALUE = re.compile(
-    r"(?i)\b(token|secret|password|api[_-]?key|authorization)\b(\s*[:=]\s*)(\S+)"
-)
+# Redaction reads this much before the log's tail is cut, so a name and its value stay together.
+# Bounded to keep redaction fast.
+_MAX_REDACT_CHARS = 10 * _MAX_LOG_CHARS
+# An installer's log needs nothing that follows an authorization name on its line.
+_AUTHORIZATION_LINE = re.compile(r"(?i)(\bauthorization\b\\?[\"']?\s*[:=]\s*).+")
+# Runs after the shared redaction, for command options such as `--token=value`.
+_SECRET_VALUE = re.compile(r"(?i)\b(token|secret|password|api[_-]?key|authorization)\b(\s*[:=]\s*)(\S+)")
 
 NO_INTERNET = "no internet connection"
 DOWNLOAD_UNAVAILABLE = "the download service cannot answer"
@@ -119,7 +126,9 @@ def _download_script(vendor: str) -> Path:
     """Download and minimally verify an official shell installer into a temp file."""
     request = _installer_request(vendor)
     try:
-        with urllib.request.urlopen(request, timeout=_DOWNLOAD_TIMEOUT_SECONDS) as response:
+        with urllib.request.urlopen(
+            request, timeout=_DOWNLOAD_TIMEOUT_SECONDS, context=client_context(),
+        ) as response:
             script = response.read(_MAX_SCRIPT_BYTES + 1)
     except TimeoutError as exc:
         raise InstallerFailure(TIMED_OUT) from exc
@@ -148,20 +157,21 @@ def _download_script(vendor: str) -> Path:
 
 
 def _installer_env() -> dict[str, str]:
-    """Build the installer's minimal environment around the launchd service's executable PATH."""
+    """Build the installer's minimal environment around the launchd service's executable PATH.
+
+    The script's own ``curl`` trusts the same certificate authorities as CORSIA's download of the script.
+    """
     env = {name: os.environ[name] for name in _ENV_PASSTHROUGH if name in os.environ}
-    return {**env, "PATH": service_path(), "CODEX_NON_INTERACTIVE": "1"}
-
-
-def _bounded_output(result: subprocess.CompletedProcess[bytes]) -> str:
-    """Return only the bounded installer output needed for classification and safe logs."""
-    return (result.stdout + result.stderr).decode(errors="replace")[-_MAX_LOG_CHARS:]
+    return {**env, **curl_settings(), "PATH": service_path(), "CODEX_NON_INTERACTIVE": "1"}
 
 
 def _failure_reason(vendor: str, result: subprocess.CompletedProcess[bytes]) -> str:
     """Classify known installer output without exposing it through the API."""
-    output = _bounded_output(result)
-    safe_output = _SECRET_VALUE.sub(r"\1\2[redacted]", output)
+    text = (result.stdout + result.stderr).decode(errors="replace")
+    output = text[-_MAX_LOG_CHARS:]
+    safe_output = _AUTHORIZATION_LINE.sub(rf"\1{REDACTION_MARKER}", text[-_MAX_REDACT_CHARS:])
+    safe_output = sanitize_credential_text(safe_output)
+    safe_output = _SECRET_VALUE.sub(rf"\1\2{REDACTION_MARKER}", safe_output)[-_MAX_LOG_CHARS:]
     # WARNING, not INFO: the packaged service logs at WARNING, and this tail is the only record of why.
     log.warning("CLI installer for %s ended with return code %s: %s", vendor, result.returncode, safe_output)
     if "Checksum verification failed" in output:
@@ -346,7 +356,9 @@ async def _start_job(vendor: str, operation: str) -> dict[str, str | None] | JSO
         return _status(vendor)
     job = InstallJob(operation=operation)
     _jobs[vendor] = job
-    job.task = asyncio.create_task(_complete_job(vendor, job))
+    task = asyncio.create_task(_complete_job(vendor, job), name=f"cli_install:vendor_install:{vendor}")
+    job.task = task
+    track_background_task(task)
     return _status(vendor)
 
 

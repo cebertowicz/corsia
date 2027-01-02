@@ -80,9 +80,9 @@ def native_stale_working_dir(
     return None
 
 
-def _default_broadcast(session_id: str, message: dict) -> None:
+def _default_broadcast(thread_id: str, message: dict) -> None:
     from infra import state
-    state.broadcast_to_thread(session_id, message)
+    state.broadcast_to_thread(thread_id, message)
 
 
 def _parent_user_id(parent_thread_id: str, db) -> str:
@@ -90,7 +90,7 @@ def _parent_user_id(parent_thread_id: str, db) -> str:
         "SELECT user_id FROM threads WHERE id = ?", (parent_thread_id,)
     ).fetchone()
     if not row:
-        raise ValueError(f"parent session {parent_thread_id!r} not found")
+        raise ValueError(f"parent thread {parent_thread_id!r} not found")
     return row["user_id"]
 
 
@@ -98,17 +98,17 @@ def _proc_is_alive(session) -> bool:
     return session is not None and session.returncode is None
 
 
-def _artifact_cc_session_id(thread_session_id: str, db) -> str | None:
+def _artifact_cc_session_id(thread_id: str, db) -> str | None:
     from registry.models import find_for_thread
-    row = find_for_thread(thread_session_id, "claude-code", "session", db=db)
+    row = find_for_thread(thread_id, "claude-code", "session", db=db)
     return row["external_id"] if row else None
 
 
-def _artifact_cc_session_cwd(thread_session_id: str, db) -> str | None:
+def _artifact_cc_session_cwd(thread_id: str, db) -> str | None:
     """Return the registered provider cwd used when its transcript is missing."""
     from registry.models import find_for_thread
 
-    row = find_for_thread(thread_session_id, "claude-code", "session", db=db)
+    row = find_for_thread(thread_id, "claude-code", "session", db=db)
     if not row:
         return None
     raw_metadata = row.get("metadata")
@@ -122,7 +122,7 @@ def _artifact_cc_session_cwd(thread_session_id: str, db) -> str | None:
     return cwd if isinstance(cwd, str) and cwd else None
 
 
-def registered_cwd_or_default(session_id: str, db, default: str, confinement) -> str:
+def registered_cwd_or_default(thread_id: str, db, default: str, confinement) -> str:
     """Use a current-scope registered cwd, otherwise the current default.
 
     A confined child always runs in its own directory, the one the launch's
@@ -131,35 +131,35 @@ def registered_cwd_or_default(session_id: str, db, default: str, confinement) ->
     """
     if confinement.confined:
         return confinement.working_dir
-    registered = _artifact_cc_session_cwd(session_id, db)
+    registered = _artifact_cc_session_cwd(thread_id, db)
     if not registered:
         return default
     corrected = native_stale_working_dir(registered, default)
     if corrected is not None:
         log.warning(
-            "CC session %s: registered cwd %s is stale; using project default",
-            session_id,
+            "CC thread %s: registered cwd %s is stale; using project default",
+            thread_id,
             registered,
         )
         return corrected
     if os.path.isdir(registered):
         return registered
     log.warning(
-        "CC session %s: registered cwd %s is gone; using project default",
-        session_id,
+        "CC thread %s: registered cwd %s is gone; using project default",
+        thread_id,
         registered,
     )
     return default
 
 
 def _artifact_cc_session_invocation(
-    thread_session_id: str,
+    thread_id: str,
     db,
 ) -> object | None:
     """Restore only the exact invocation persisted by the real CC owner."""
     from registry.models import find_for_thread
 
-    row = find_for_thread(thread_session_id, "claude-code", "session", db=db)
+    row = find_for_thread(thread_id, "claude-code", "session", db=db)
     if not row:
         return None
     raw_metadata = row.get("metadata")

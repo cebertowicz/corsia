@@ -7,7 +7,6 @@ looked up through the module so one patch point serves every tool.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -17,10 +16,13 @@ from infra.db_async import run_in_db
 from infra.fresh_threads import create_visible_fresh_thread
 from infra.send_service import send_thread_input
 from infra.send_types import InboxQueuedInput
+from infra.tool_result_errors import ToolResultText
 from llm.delegation_model import dispatch_scope, eligible_delegation_model
 from subagents.cc_invocation import CONFINEMENT_NONE, CONFINEMENT_UNTRUSTED, CONFINEMENTS
 from tools import delegation
 from tools.base import Tool
+from tools.delegation_effort import EFFORT_FIELD, admit_effort, parse_effort
+from tools.handed_task import VERSION_FIELD, version_refusal, with_task_line
 
 if TYPE_CHECKING:
     from subagents.cc_spawn import RuleStart
@@ -89,6 +91,7 @@ class DelegateTaskTool(Tool):
                         "'none' keeps your task and returns the result as a chat message."
                     ),
                 },
+                "version": VERSION_FIELD,
                 "confinement": {
                     "type": ["string", "null"], "enum": [*CONFINEMENTS, None],
                     "description": (
@@ -97,6 +100,7 @@ class DelegateTaskTool(Tool):
                         "that could carry injected instructions; any model."
                     ),
                 },
+                "effort": EFFORT_FIELD,
                 "read_paths": {
                     "type": ["array", "null"], "items": {"type": "string"},
                     "description": (
@@ -111,7 +115,7 @@ class DelegateTaskTool(Tool):
     async def execute(self, task: str, **kwargs: Any) -> str:
         from plans import public
 
-        context = delegation._require_context(kwargs)
+        context = await delegation.read_context(kwargs)
         if isinstance(context, str):
             return context
         parent_thread_id, parent = context
@@ -124,35 +128,23 @@ class DelegateTaskTool(Tool):
             ))
         except public.PlanInputError as exc:
             return f"Error: invalid request, fix and resend - {exc}"
+        version = kwargs.get("version")
+        refused = await version_refusal(step, version)
+        if refused is not None:
+            return refused
         started = await _spawn(
             parent_thread_id, parent, with_task_line(task.strip(), step, parent_thread_id), kwargs,
         )
         if isinstance(started, str):
             return started
-        started["plan_task"] = await _hand_over(step, started["thread_id"], parent, requested)
+        started["plan_task"] = await _hand_over(
+            step, started["thread_id"], parent, requested, version=version,
+        )
         # A persistent agent may carry a spawner and is not a worker; a row
         # missing a column answers None, so a running worker keeps its receipt.
         if thread_agent_identity(parent)[1]:
             started["worker_note"] = WORKER_NOTE
         return delegation._json(started)
-
-
-def with_task_line(message: str, step, parent_thread_id: str) -> str:
-    """Append the line naming the handed plan task, or return ``message`` unchanged.
-
-    The task is named by reference, never copied: its intent can be revised
-    after dispatch, so a copy goes stale and a read stays current. The task is
-    in the parent's plan, so the worker reads it with the parent's ``thread_id``
-    (same user and project is the whole access rule), and that read does not
-    depend on the attach, so a failed attach leaves the line true.
-    """
-    if step is None:
-        return message
-    return (
-        f'{message}\n\nYour plan task: "{step.title}" ({step.node_id}). Read its intent and '
-        f"acceptance criteria with plan_read(thread_id='{parent_thread_id}', "
-        f"node_id='{step.node_id}') before you start, and again if you're told it changed."
-    )
 
 
 async def _spawn(
@@ -176,10 +168,20 @@ async def _spawn(
     if isinstance(confined, str):
         return confined
     confinement, read_paths = confined
-    scope = dispatch_scope(kwargs, parent.get("project_id"))
-    model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, **scope))
+    scope = dispatch_scope(kwargs, parent.get("project_id"), started_by=(parent_thread_id,))
+    # A rule-started worker's level was checked with its workflow's settings.
+    effort, effort_error = (kwargs.get("effort"), None) if rule_start is not None else parse_effort(kwargs)
+    if effort_error:
+        return effort_error
+    receipt: dict[str, str] = {}
+    if effort is None or rule_start is not None:
+        own = rule_start is not None and requested_model == parent.get("model")  # its chat's, not a choice
+        model, refusal = await run_in_db(partial(eligible_delegation_model, requested_model, own=own, **scope))
+        refusal = refusal and f"Error: {refusal}"
+    else:
+        model, receipt, refusal = await admit_effort(requested_model, effort, scope)
     if refusal:
-        return f"Error: {refusal}"
+        return refusal
     try:
         requested_is_cc = delegation._is_cc_model(model)
     except Exception as exc:
@@ -187,14 +189,15 @@ async def _spawn(
     if not requested_is_cc and delegation._is_delisted(model):
         return f"Error: requested model {model} is retired or unavailable."
     if requested_is_cc:
-        return await _spawn_claude_code_child(
+        started = await _spawn_claude_code_child(
             parent_thread_id=parent_thread_id,
             task=task,
             title=kwargs.get("title"),
             model_id=model, account_id=kwargs.get("account_id"),
             confinement=confinement, read_paths=read_paths, rule_start=rule_start,
-            effort=kwargs.get("effort"), max_turns=kwargs.get("max_turns"),
+            effort=effort, max_turns=kwargs.get("max_turns"),
         )
+        return {**started, **receipt} if isinstance(started, dict) else started
     if confinement == CONFINEMENT_UNTRUSTED and rule_start is None:
         from llm.resolution import resolve_execution_target
         from subagents.cc_confinement import ConfinementRefused
@@ -207,13 +210,15 @@ async def _spawn(
             except ConfinementRefused as exc:
                 return f"Error: {exc}"
     # Eligibility above is the sole catalog gate for all delegation paths.
-    return await _spawn_native_child(parent_thread_id, parent, task, kwargs, model,
-                                     confinement, read_paths, rule_start)
+    started = await _spawn_native_child(parent_thread_id, parent, task, kwargs, model,
+                                        confinement, read_paths, rule_start, effort)
+    return {**started, **receipt} if isinstance(started, dict) else started
 
 
 async def _spawn_native_child(
     parent_thread_id: str, parent: dict[str, Any], task: str, kwargs: dict[str, Any],
     model: str, confinement: str, read_paths: list[str], rule_start: RuleStart | None,
+    effort: str | None = None,
 ) -> dict[str, Any] | str:
     """Start a native or local worker (``untrusted`` confined to its read paths when asked)."""
     confined_dirs = await _native_read_dirs(parent_thread_id, confinement, read_paths)
@@ -232,6 +237,7 @@ async def _spawn_native_child(
             thread_kind="subagent",
             emit_spawn_chip=True,
             account_id=kwargs.get("account_id"), actor_thread_id=parent_thread_id,
+            reasoning_effort=effort,
         )
         if rule_start is not None:
             await rule_start(thread_row["id"])
@@ -246,7 +252,7 @@ async def _spawn_native_child(
                 "from_title": parent.get("title") or "",
             },
             native_mode="delegation",
-            reasoning_effort=kwargs.get("effort"),
+            reasoning_effort=effort,
         )
     except Exception as e:
         return f"Error delegating task: {e}"
@@ -296,6 +302,7 @@ def _confinement_args(kwargs: dict[str, Any]) -> tuple[str, list[str]] | str:
 
 async def _hand_over(
     step, child_thread_id: str, parent: dict[str, Any], requested, *, via: str = "delegate_task",
+    version: str | None = None,
 ) -> dict:
     """Attach the worker to its task and say what happened.
 
@@ -313,7 +320,7 @@ async def _hand_over(
         return said()
     try:
         deferred = await run_in_db(partial(
-            public.hand_over_delegated_step, step, child_thread_id, parent, via=via,
+            public.hand_over_delegated_step, step, child_thread_id, parent, via=via, version=version,
         ))
     except Exception as exc:
         if not isinstance(exc, (public.PlanError, PermissionError)):
@@ -386,7 +393,7 @@ async def _spawn_claude_code_child(
             effort=effort, max_turns=max_turns,
         )
     except CCWorkingDirMissing as e:
-        return f"Cannot delegate to Claude Code: {e}"
+        return ToolResultText(f"Cannot delegate to Claude Code: {e}", failed=True)
     except Exception as e:
         return f"Error delegating to Claude Code: {e}"
     return {"ok": True, "thread_id": child_id, "model": target.catalog_id}

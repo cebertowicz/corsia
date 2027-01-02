@@ -18,7 +18,7 @@ import json
 
 from infra.database import get_db
 from plans import admission, lifecycle, service, tool_dispatches, turn_admission
-from tests.event_routing_helpers import mk_session
+from tests.event_routing_helpers import mk_thread
 from tests.plan_execution_helpers import add_task, dispatch_rows, open_turn, selected_plan
 
 TOOL = "bash"
@@ -40,7 +40,7 @@ def test_turn_starting_with_one_ready_task_selects_it_before_the_first_tool_call
     isolated_db,
 ):
     """Turn admission selects an active, unselected ready task before the first call."""
-    thread_id = mk_session("turn-start-one-ready")
+    thread_id = mk_thread("turn-start-one-ready")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     task = add_task(db, plan.id, "Ready work")
@@ -79,7 +79,7 @@ def test_release_that_leaves_the_slot_empty_selects_the_next_ready_task_in_the_s
     active, so refilling the slot must move on to the second task, not
     reselect the first.
     """
-    thread_id = mk_session("turn-start-release-empty")
+    thread_id = mk_thread("turn-start-release-empty")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     first = add_task(db, plan.id, "First ready", order_key=0)
@@ -117,7 +117,7 @@ def test_release_that_leaves_the_slot_empty_selects_the_next_ready_task_in_the_s
 
 def test_paused_plan_selects_nothing(isolated_db):
     """A user-owned plan pause never yields its ready work to selection."""
-    thread_id = mk_session("turn-start-paused-plan")
+    thread_id = mk_thread("turn-start-paused-plan")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     task = add_task(db, plan.id, "Ready but paused")
@@ -152,7 +152,7 @@ def test_a_stale_open_attempt_on_a_now_ineligible_task_is_released(isolated_db):
     new is selected, but the stale attempt does not survive the next Turn's
     admission either.
     """
-    thread_id = mk_session("turn-start-stale-review-attempt")
+    thread_id = mk_thread("turn-start-stale-review-attempt")
     db = get_db()
     plan, selected = selected_plan(db, thread_id)
     service.transition_node(selected["node"]["id"], "review_requested", db=db)
@@ -179,7 +179,7 @@ def test_a_stale_open_attempt_on_a_now_ineligible_task_is_released(isolated_db):
 
 def test_user_assigned_tasks_are_never_selected(isolated_db):
     """The only ready work being the user's own task selects nothing for the agent."""
-    thread_id = mk_session("turn-start-user-assigned")
+    thread_id = mk_thread("turn-start-user-assigned")
     db = get_db()
     plan = service.ensure_plan("thread", thread_id, db=db)
     task = add_task(db, plan.id, "User must do this", assignee="user")

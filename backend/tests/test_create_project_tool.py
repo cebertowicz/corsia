@@ -42,6 +42,12 @@ def _no_scaffold_ownership(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_folder_check(monkeypatch):
+    """The same schemas omit the records it reads; test_project_setup_fence covers it on a real one."""
+    monkeypatch.setattr("tools.project_fence.setup_refusal", lambda *_args, **_kwargs: None)
+
+
 def _select_workspace(monkeypatch, api_scaffolding, workspace, *, workspace_id="test"):
     from infra.platform_paths import WorkspaceSelection
 
@@ -113,8 +119,10 @@ def test_execute_does_not_raise_import_error(monkeypatch, tmp_path):
     )
     conn.execute("CREATE TABLE context_change_journal (seq INTEGER PRIMARY KEY)")
     conn.execute("CREATE TABLE connections (id TEXT PRIMARY KEY, provider TEXT NOT NULL)")
+    from infra.project_policy_schema import PROJECT_INFERENCE_POLICY_TABLE_SQL
     from infra.vendor_account_schema import VENDOR_ACCOUNT_SCHEMA_SQL
     conn.executescript(VENDOR_ACCOUNT_SCHEMA_SQL)
+    conn.execute(PROJECT_INFERENCE_POLICY_TABLE_SQL)
     # The conductor's model binds its vendor account from the catalog; an
     # empty catalog reads that model's vendor as unknown, so nothing binds.
     conn.execute(
@@ -654,7 +662,9 @@ async def test_project_create_api_rejects_repo_registration_during_owned_process
     repo.mkdir()
     _select_workspace(monkeypatch, project_scaffolding, workspace)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(projects, "authenticate", lambda _token: {"id": "user-1"})
+    async def _auth_stub(_token):
+        return {"id": "user-1"}
+    monkeypatch.setattr(projects, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
         project_scaffolding,
         "_active_owned_process_count",

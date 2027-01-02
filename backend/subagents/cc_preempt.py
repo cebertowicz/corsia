@@ -29,6 +29,7 @@ from subagents.cc_runtime_state import Broadcast, _CLOSE_LIVE_TIMEOUT_S, _LIVE, 
 
 log = logging.getLogger("subagents.cc_runtime")
 
+# No reading yet: preempt-to-terminal times are not recorded.
 PREEMPT_TERMINAL_TIMEOUT_S = 10.0
 TOOL_BOUNDARY_ACTIVE = "tool_boundary_active"
 
@@ -208,7 +209,7 @@ async def _settle_preempted_turn(
             return False
         await settle_missing_tool_results(
             live=live, child_id=thread_id,
-            identity=identity, bcast=bcast, db=db,
+            identity=identity, bcast=bcast, db=db, ends_turn=True,
         )
         if not live.turn_active:
             return True

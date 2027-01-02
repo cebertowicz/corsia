@@ -109,7 +109,7 @@ async def test_before_row_is_protected_from_an_independent_writer(
             ("user:user:workspace", "Agent responsibility map updated: Release owner")
         ]
         assert events == [
-            {"type": "session_updated", "thread_id": "owner", "title": "Release owner"}
+            {"type": "thread_updated", "thread_id": "owner", "title": "Release owner"}
         ]
 
 

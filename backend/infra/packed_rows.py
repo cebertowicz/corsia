@@ -18,15 +18,17 @@ rename, and a connection wrapper whose ``execute`` does not return SQLite
 cursors (a test's row-counting proxy).
 
 A zero REAL always arrives as ``0.0``, because ``printf`` drops its sign. The
-ordinary fetch can return ``-0.0`` from a column with no REAL affinity or from
-an expression; the two compare equal. No cost column can hold ``-0.0``, since
-REAL affinity stores it as ``0.0``.
+ordinary fetch can return ``-0.0`` from an expression, from a column with no
+REAL affinity, and from SQLite 3.55 on from a REAL column too (before, REAL
+affinity stored it as ``0.0``). The two compare equal.
 """
 
 import json
 import re
 import sqlite3
 from typing import Any
+
+from infra import db_row_count
 
 #: REALs packed as text are 0 or between these magnitudes; others fall back.
 _REAL_MIN, _REAL_MAX = "1e-20", "1e20"
@@ -64,12 +66,15 @@ def fetch_all(db, sql: str, params: Any = ()) -> list:
     if any(_RENAMED.search(name) for name in names):
         return db.execute(sql, params).fetchall()
     try:
-        packed = db.execute(_packed_sql(sql, len(names)), params).fetchone()[0]
+        blob = db.execute(_packed_sql(sql, len(names)), params)
+        db_row_count.packed_read_started(blob)
+        packed = blob.fetchone()[0]
     except sqlite3.OperationalError as error:
         if "BLOB" not in str(error):
             raise
         return db.execute(sql, params).fetchall()
     decoded = json.loads(packed)
+    db_row_count.packed_read_finished(len(decoded))
     if _REAL_MARK in packed:
         decoded = [[_unpack(value) for value in row] for row in decoded]
     factory = shape.row_factory

@@ -1,13 +1,16 @@
 import { get } from 'svelte/store';
 import { emitProductEvent } from '$lib/product_events';
-import { CommentSendRefused, unknownSendFailure, type ChatComment } from '$lib/chatCommentAnchors';
+import { CommentSendRefused, unknownSendFailure, type SendableChatComment } from '$lib/chatCommentAnchors';
 import { retryRefusedForGood } from '$lib/chatCommentDelivery';
 import { adoptCommentThreads } from '$lib/chatCommentRefresh';
 import { apiFetch } from '$lib/api/request';
+import { commentFetch } from '$lib/api/boundedRequest';
+import { retryCommentConnection, retryCommentStatus } from '$lib/commentRetry';
 import { findModelById, workspaceModels } from '$lib/stores/models';
 import { reasoningEffort, threads } from '$lib/stores/threads';
 import { toasts } from '$lib/stores/toast';
 import { viewingDocumentForThread } from '$lib/stores/documentViewport';
+import { TEXT_KEPT } from '$lib/stores/draftKept';
 import { canEditCheckpointWindow } from './v7/modelWarning';
 
 /** What a send asks the runtime to do with the turn in flight. */
@@ -39,15 +42,13 @@ function blockedSendText(cause: ReplySendBlock, noun: 'comment' | 'reply'): stri
 	return `Couldn’t send this ${noun} because the connection is unavailable. Your ${noun} stays here; try again.`;
 }
 
+/** Only a chat with no model to answer waits for the person; a restart or a lost connection passes. */
 function refuse(cause: ReplySendBlock, noun: 'comment' | 'reply'): never {
-	throw new CommentSendRefused(blockedSendText(cause, noun));
+	throw new CommentSendRefused(blockedSendText(cause, noun), false, cause !== 'noModel', cause);
 }
 
-/**
- * The request a press of a box sent, by what it posts, until the server stores it. Pressing again after a
- * refusal or a lost response sends that same request, so the server sees one input, never a second copy.
- */
-const unsettledPosts = new Map<string, string>();
+/** HTTP failures shared with the document comment retry rule. */
+const passing = retryCommentStatus;
 
 /**
  * Whether the person can raise this chat's model's context window in its details, by the model details' own rule
@@ -65,7 +66,7 @@ function windowEditable(threadId: string): boolean {
  * Only the box keeps the text, so only a box line says so.
  */
 export function commentFailure(detail: unknown, reference: unknown, noun: 'comment' | 'reply', act: 'sent' | 'retried', threadId: string): { text: string; final: boolean } {
-	const kept = act === 'sent' ? ' Your text stays here to copy.' : '';
+	const kept = act === 'sent' ? ` ${TEXT_KEPT}` : '';
 	if (detail === 'chat_not_found') return { text: `This chat is deleted, so this ${noun} couldn’t be ${act}.${kept}`, final: true };
 	if (detail === 'comment_quote_gone') return { text: `The text this ${noun} quotes isn’t in the chat, so this ${noun} couldn’t be ${act}.${kept}`, final: true };
 	if (detail === 'comment_model_cap') {
@@ -81,7 +82,7 @@ async function adoptPosted(response: Response, threadId: string, noun: 'comment'
 	const result = await response.json().catch(() => null);
 	if (!response.ok) {
 		const failure = commentFailure(result?.detail, result?.reference, noun, act, threadId);
-		throw new CommentSendRefused(failure.text, failure.final);
+		throw new CommentSendRefused(failure.text, failure.final, passing(response.status), String(response.status));
 	}
 	adoptCommentThreads(threadId, Array.isArray(result?.messages) ? result.messages : []);
 }
@@ -92,7 +93,7 @@ async function adoptPosted(response: Response, threadId: string, noun: 'comment'
  * has stored it, with the commented rows' threads as they now stand on screen; rejects with the sentence
  * the box shows when it was not stored.
  */
-export async function postChatComment(reply: ChatComment, threadId: string | null | undefined, restarting: boolean, modelReady: boolean): Promise<void> {
+export async function postChatComment(reply: SendableChatComment, threadId: string | null | undefined, restarting: boolean, modelReady: boolean): Promise<void> {
 	// A comment thread exists only on a message in a bound chat, so an unbound composer is never asked to send one.
 	if (!threadId) throw new Error('Cannot send reply: no chat');
 	const noun = reply.root_cid ? 'reply' : 'comment';
@@ -100,23 +101,20 @@ export async function postChatComment(reply: ChatComment, threadId: string | nul
 	if (blocked) refuse(blocked, noun);
 	const { id, seq, from_off, to_off, quote, anchor_prefix, anchor_suffix, note, root_user_message_id, root_cid } = reply;
 	const comment = { id, seq, from_off, to_off, quote, anchor_prefix, anchor_suffix, note, root_user_message_id, root_cid };
-	// Each press makes the comment a new id, so the post is known by what it says and where.
-	const key = JSON.stringify([threadId, seq, from_off, to_off, quote, note, root_user_message_id ?? null, root_cid ?? null]);
-	let body = unsettledPosts.get(key);
-	if (!body) {
-		const viewingDocument = viewingDocumentForThread(threadId);
-		const effort = get(reasoningEffort);
-		body = JSON.stringify({ input_id: crypto.randomUUID(), comment, ...(viewingDocument ? { viewing_document: viewingDocument } : {}), ...(effort ? { reasoning_effort: effort } : {}) });
-		unsettledPosts.set(key, body);
-	}
+	// The draft's own id names the input, so pressing again after a refusal or a lost response is the same input and the server stores one comment, never a second copy.
+	const viewingDocument = viewingDocumentForThread(threadId);
+	const effort = get(reasoningEffort);
+	const body = JSON.stringify({ input_id: reply.input_id, comment, ...(viewingDocument ? { viewing_document: viewingDocument } : {}), ...(effort ? { reasoning_effort: effort } : {}) });
 	let response: Response;
 	try {
-		response = await apiFetch(`/api/threads/${encodeURIComponent(threadId)}/chat-comments`, {
+		response = await commentFetch(`/api/threads/${encodeURIComponent(threadId)}/chat-comments`, {
 			method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
 		});
-	} catch { refuse('notAccepted', noun); }
+	} catch (error) {
+		if (retryCommentConnection(error)) refuse('notAccepted', noun);
+		throw error;
+	}
 	await adoptPosted(response, threadId, noun, 'sent');
-	unsettledPosts.delete(key);
 	// Counted once the server holds it: a refused press, or a press again after a lost answer, is not another comment.
 	emitComposerSend(threadId, '', 0, [comment]);
 }

@@ -25,12 +25,13 @@ from datetime import datetime, timezone
 
 from loguru import logger
 
+from infra.background_tasks import background_tasks, track_background_task
 from infra.db_async import run_in_db
 import tools.mcp_oauth_protocol as protocol
 import tools.mcp_oauth_secrets as mcp_oauth_secrets
 import tools.mcp_oauth_store as store
 from tools.mcp_config import MCPConfigError, url_origin
-from tools.mcp_oauth_errors import SignInError
+from tools.mcp_oauth_errors import SignInError, from_provider_error
 from tools.mcp_oauth_listener import CallbackListener, allowed_hosts, oauth_settings
 
 EXPIRY_SECONDS = 300.0
@@ -71,7 +72,6 @@ class Result:
 
 _flows: dict[str, Flow] = {}
 _results: dict[str, Result] = {}
-_background: set[asyncio.Task] = set()
 
 
 def _iso(epoch: float) -> str:
@@ -227,15 +227,6 @@ def _detach(flow: Flow) -> bool:
     return True
 
 
-async def _close(flow: Flow) -> bool:
-    """Forget a flow once, under the app's lock, and wind it down. False when it had already ended."""
-    async with store.grant_lock(flow.app_id):
-        detached = _detach(flow)
-    if detached:
-        await _wind_down(flow)
-    return detached
-
-
 async def _wind_down(flow: Flow) -> None:
     """Stop a forgotten flow's timer and listener, and audit what the listener refused."""
     if flow.timer is not None and flow.timer is not asyncio.current_task():
@@ -246,11 +237,14 @@ async def _wind_down(flow: Flow) -> None:
             await audit(flow.app_id, f"sign_in_refused:{kind}:{count}", ("system", "sign_in_listener"))
 
 
-async def _end(flow: Flow, failure: SignInError | None) -> None:
-    """Close a flow once and record how it ended."""
-    if not await _close(flow) or failure is None:
-        return
-    _results[flow.app_id] = Result(failure.failure_class, failure.words, time.time())
+async def _end(flow: Flow, failure: SignInError) -> None:
+    """End a flow once and record how it ended. The record is made under the app's lock, before the audits below:
+    until they finish the app must not read as one with neither a pending flow nor a result."""
+    async with store.grant_lock(flow.app_id):
+        if not _detach(flow):
+            return
+        _results[flow.app_id] = Result(failure.failure_class, failure.words, time.time())
+    await _wind_down(flow)
     action = "sign_in_expired" if failure.failure_class == "timed_out" else f"sign_in_failed:{failure.failure_class}"
     await audit(flow.app_id, action, ("system", "sign_in"))
 
@@ -305,8 +299,6 @@ async def _callback(flow: Flow, query: dict[str, str]) -> tuple[int, str, bool, 
 
 
 def protocol_error(query: dict[str, str]) -> SignInError:
-    from tools.mcp_oauth_errors import from_provider_error
-
     return from_provider_error(query.get("error"), query.get("error_description"))
 
 
@@ -383,9 +375,7 @@ def _connect_in_background(app_id: str) -> None:
         except Exception:
             logger.warning("connecting app {} after sign-in failed", app_id)
 
-    task = asyncio.create_task(connect())
-    _background.add(task)
-    task.add_done_callback(_background.discard)
+    track_background_task(asyncio.create_task(connect(), name="mcp_oauth_flow:connect"))
 
 
 async def stop_all() -> None:
@@ -393,7 +383,10 @@ async def stop_all() -> None:
     flows = list(_flows.values())
     for flow in flows:
         await cancel(flow.app_id, actor=("system", "shutdown"))
-    tasks = [flow.timer for flow in flows if flow.timer is not None] + list(_background)
+    # Connects end here, before the MCP sessions shut down, not at the keeper's later drain.
+    loop = asyncio.get_running_loop()
+    tasks = [flow.timer for flow in flows if flow.timer is not None] + [
+        t for t in background_tasks if t.get_name() == "mcp_oauth_flow:connect" and t.get_loop() is loop]
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)

@@ -1,6 +1,9 @@
 import { AnimationFrameCoalescer, type PanePoint } from './browserPane';
 
-type MouseInput = { type: 'input_mouse'; eventType: string; x: number; y: number; button?: string; clickCount?: number; deltaX?: number; deltaY?: number };
+type MouseInput = { type: 'input_mouse'; eventType: string; x: number; y: number; button?: string; clickCount?: number; deltaX?: number; deltaY?: number; reduced?: boolean };
+
+/** Whether the person viewing this pane asked their device for reduced motion. */
+export const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 type WheelDelta = { deltaX: number; deltaY: number; deltaMode: number };
 
 // CDP's mouseWheel deltas are CSS pixels; a line is the 40 px Chrome scrolls per wheel line.
@@ -20,6 +23,12 @@ export function keyModifiers(event: KeyboardEvent) {
 export function keyText(event: KeyboardEvent) {
 	if (event.type !== 'keydown' || event.metaKey || event.ctrlKey) return '';
 	return event.key === 'Enter' ? '\r' : event.key.length === 1 ? event.key : '';
+}
+
+/** A message that carries what the person typed or pasted, as opposed to a pointer move or a page command. */
+export function isPersonText(message: object): boolean {
+	const { type } = message as { type?: unknown };
+	return type === 'input_keyboard' || type === 'clipboard_paste';
 }
 
 /** The keyboard message the shared page receives for one key event. */
@@ -46,17 +55,17 @@ export class BrowserPaneInput {
 
 	constructor(private send: (message: MouseInput) => void, private readonly onScroll: (delta: PanePoint) => void = () => {}) {}
 
-	private mouse(eventType: string, point: PanePoint): void {
-		this.send({ type: 'input_mouse', eventType, ...point, button: eventType === 'mouseMoved' && this.pressed === null ? 'none' : this.pressedButton, clickCount: eventType === 'mouseMoved' ? 0 : 1 });
+	private mouse(eventType: string, point: PanePoint, reduced = false): void {
+		this.send({ type: 'input_mouse', eventType, ...point, button: eventType === 'mouseMoved' && this.pressed === null ? 'none' : this.pressedButton, clickCount: eventType === 'mouseMoved' ? 0 : 1, ...(reduced ? { reduced } : {}) });
 	}
 
 	press(event: PointerPosition, point: PanePoint): void {
-		if (this.pressed !== null || this.touch) return;
+		if (this.pressed !== null) return;
 		this.flush();
-		if (event.pointerType === 'touch') {
-			this.touch = { start: event, last: event, point, dragging: false };
-			return;
-		}
+		// Any new press replaces a touch still held. The pane passes on only the primary finger, so a new one means the last
+		// has lifted, even if its end never arrived; an end that comes late must not click while another press is under way.
+		this.touch = event.pointerType === 'touch' ? { start: event, last: event, point, dragging: false } : null;
+		if (this.touch) return;
 		this.mouse('mouseMoved', point);
 		this.pressedButton = event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left';
 		this.pressed = event.pointerId;
@@ -84,22 +93,27 @@ export class BrowserPaneInput {
 		this.onScroll({ x: delta.deltaX, y: delta.deltaY });
 	}
 
-	release(event: PointerPosition, point: PanePoint, cancelled = false): void {
+	release(event: PointerPosition, point: PanePoint, cancelled = false): boolean {
 		this.flush();
 		const touch = this.touch;
 		if (event.pointerType === 'touch') {
-			if (!touch || event.pointerId !== touch.start.pointerId) return;
-			if (!touch.dragging && !cancelled) {
+			if (!touch || event.pointerId !== touch.start.pointerId) return false;
+			const tapped = !touch.dragging && !cancelled;
+			if (tapped) {
 				this.pressedButton = 'left';
 				this.mouse('mouseMoved', touch.point);
-				this.mouse('mousePressed', touch.point);
+				// A tap can show a field the page's view cuts off: the host scrolls it in at once for a viewer who asked for
+				// reduced motion, and BrowserPaneTouch hides that move in a crossfade, instead of easing it.
+				this.mouse('mousePressed', touch.point, reducedMotion());
 				this.mouse('mouseReleased', point);
 			}
 			this.touch = null;
+			return tapped;
 		} else if (this.pressed === event.pointerId) {
 			this.mouse('mouseReleased', point);
 			this.pressed = null;
 		}
+		return false;
 	}
 
 

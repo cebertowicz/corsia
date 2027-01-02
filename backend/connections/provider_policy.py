@@ -29,9 +29,9 @@ def capabilities(provider_key: str) -> dict:
 
 def _row(project_id: str | None, provider_key: str, *, db):
     if project_id is None:
-        return db.execute("SELECT rollover,order_json,disabled_json,revision FROM provider_policies "
+        return db.execute("SELECT rollover,disabled_json,revision FROM provider_policies "
                           "WHERE project_id IS NULL AND provider_key=?", (provider_key,)).fetchone()
-    return db.execute("SELECT rollover,order_json,disabled_json,revision FROM provider_policies "
+    return db.execute("SELECT rollover,disabled_json,revision FROM provider_policies "
                       "WHERE project_id=? AND provider_key=?", (project_id, provider_key)).fetchone()
 
 
@@ -39,7 +39,6 @@ def _entry(provider_key: str, row, *, scope: str) -> dict:
     return {
         "provider_key": provider_key, "capabilities": capabilities(provider_key), "scope": scope,
         "rollover": bool(row["rollover"]) if row else False,
-        "order": json.loads(row["order_json"]) if row and row["order_json"] else None,
         "disabled": json.loads(row["disabled_json"]) if row else [],
         "revision": row["revision"] if row else 0,
     }
@@ -63,7 +62,7 @@ def effective_policy(project_id: str | None, provider_key: str, *, db) -> dict:
 def _provider_policy_entry(project_id: str | None, provider_key: str, *, db) -> dict:
     """Build the public representation for one effective provider policy."""
     policy = effective_policy(project_id, provider_key, db=db)
-    ordered = _in_saved_order(list_accounts(provider=provider_key, db=db), policy["order"])
+    ordered = sorted(list_accounts(provider=provider_key, db=db), key=lambda item: (item['created_at'], item['id']))
     return {
         **policy,
         "units": [{"id": account["id"], "label": account["name"], "enabled": account["id"] not in policy["disabled"]}
@@ -71,46 +70,40 @@ def _provider_policy_entry(project_id: str | None, provider_key: str, *, db) -> 
     }
 
 
-def _validate(provider_key: str, *, rollover, order, disabled, db) -> tuple:
-    """Check a write and return its order and disabled lists without this provider's removed accounts."""
+def _validate(provider_key: str, *, rollover, disabled, db) -> list:
+    """Check a write and omit this provider's removed accounts."""
     capability = capabilities(provider_key)
     if type(rollover) is not bool:
         raise AccountError("rollover must be a boolean")
-    if order is not None and (not isinstance(order, list) or any(not isinstance(item, str) for item in order)
-                              or len(order) != len(set(order))):
-        raise AccountError("order must be an ordered list of account ids or null")
     if not isinstance(disabled, list) or any(not isinstance(item, str) for item in disabled) or len(disabled) != len(set(disabled)):
         raise AccountError("disabled must be a list of account ids")
     accounts = list_accounts(provider=provider_key, include_removed=True, db=db)
     ids = {account["id"] for account in accounts if account["state"] != "removed"}
     removed = {account["id"] for account in accounts if account["state"] == "removed"}
     # Removing an account leaves its id in the stored lists, which every read ignores; drop it here rather than reject a client echoing them.
-    order = None if order is None else [item for item in order if item not in removed]
     disabled = [item for item in disabled if item not in removed]
-    if any(item not in ids for item in (order or []) + disabled):
+    if any(item not in ids for item in disabled):
         raise AccountError("policy account must belong to this provider")
     if rollover and not capability["rollover"]:
         raise AccountError("rollover is not available for this provider")
-    return order, disabled
+    return disabled
 
 
-def _upsert(project_id: str | None, provider_key: str, *, rollover: bool, order, disabled: list[str], revision: int, db) -> None:
-    db.execute("""INSERT INTO provider_policies(project_id,provider_key,rollover,order_json,disabled_json,revision)
-                  VALUES (?,?,?,?,?,?)
-                  ON CONFLICT DO UPDATE SET rollover=excluded.rollover,order_json=excluded.order_json,
+def _upsert(project_id: str | None, provider_key: str, *, rollover: bool, disabled: list[str], revision: int, db) -> None:
+    db.execute("""INSERT INTO provider_policies(project_id,provider_key,rollover,disabled_json,revision)
+                  VALUES (?,?,?,?,?)
+                  ON CONFLICT DO UPDATE SET rollover=excluded.rollover,
                     disabled_json=excluded.disabled_json,revision=excluded.revision""",
-               (project_id, provider_key, int(rollover), json.dumps(order) if order is not None else None,
-                json.dumps(disabled), revision))
+               (project_id, provider_key, int(rollover), json.dumps(disabled), revision))
 
 
 def _clone_workspace_policies(project_id: str, *, db) -> None:
-    for row in db.execute("SELECT provider_key,rollover,order_json,disabled_json,revision FROM provider_policies WHERE project_id IS NULL").fetchall():
+    for row in db.execute("SELECT provider_key,rollover,disabled_json,revision FROM provider_policies WHERE project_id IS NULL").fetchall():
         _upsert(project_id, row["provider_key"], rollover=bool(row["rollover"]),
-                order=json.loads(row["order_json"]) if row["order_json"] else None,
                 disabled=json.loads(row["disabled_json"]), revision=row["revision"], db=db)
 
 
-def set_policy(project_id: str | None, provider_key: str, *, rollover: bool, order,
+def set_policy(project_id: str | None, provider_key: str, *, rollover: bool,
                disabled: list[str], expected_revision: int, db=None) -> dict:
     """The only writer for one effective provider policy entry."""
     with write_transaction(db, scope="provider_policy") as connection:
@@ -124,8 +117,8 @@ def set_policy(project_id: str | None, provider_key: str, *, rollover: bool, ord
         before = effective_policy(project_id, provider_key, db=connection)
         if before["revision"] != expected_revision:
             raise PolicyChanged("provider policy revision changed; refresh before acting")
-        order, disabled = _validate(provider_key, rollover=rollover, order=order, disabled=disabled, db=connection)
-        _upsert(project_id, provider_key, rollover=rollover, order=order, disabled=disabled,
+        disabled = _validate(provider_key, rollover=rollover, disabled=disabled, db=connection)
+        _upsert(project_id, provider_key, rollover=rollover, disabled=disabled,
                 revision=expected_revision + 1, db=connection)
         _refresh(project_id, provider_key, db=connection)
         return _provider_policy_entry(project_id, provider_key, db=connection)
@@ -155,16 +148,9 @@ def ordered_accounts(provider_key: str, policy: dict, *, selection_only: bool = 
     if accounts is None:
         accounts = (list_account_selection_facts(provider_key, db=db) if selection_only
                     else list_accounts(provider=provider_key, db=db))
-    return _in_saved_order([account for account in accounts if account['provider'] == provider_key
-                            and account['state'] != 'removed' and account['id'] not in policy['disabled']], policy['order'])
-
-
-def _in_saved_order(accounts: list[dict], order) -> list[dict]:
-    """The one rollover-order rule: saved order first, then every other account in provider order."""
-    if order is None:
-        return accounts
-    by_id = {account["id"]: account for account in accounts}
-    return [by_id[item] for item in order if item in by_id] + [account for account in accounts if account["id"] not in order]
+    return sorted((account for account in accounts if account['provider'] == provider_key
+                   and account['state'] != 'removed' and account['id'] not in policy['disabled']),
+                  key=lambda account: (account['created_at'], account['id']))
 
 
 def policy_payload(project_id: str | None, *, db) -> dict:

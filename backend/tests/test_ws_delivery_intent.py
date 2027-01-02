@@ -72,7 +72,7 @@ async def test_main_ws_protocol_intent_controls_canonical_contract_not_metadata(
 
     db = _db()
     socket = _Socket()
-    session = {"id": "thread-1", "reasoning_effort": None}
+    thread = {"id": "thread-1", "reasoning_effort": None}
     try:
         async def run_in_db(call):
             return call()
@@ -90,13 +90,11 @@ async def test_main_ws_protocol_intent_controls_canonical_contract_not_metadata(
             },
             get_db_fn=_Db,
             run_in_db_fn=run_in_db,
-            get_thread_for_user_fn=lambda *_args, **_kwargs: session,
+            get_thread_for_user_fn=lambda *_args, **_kwargs: thread,
             touch_thread_fn=lambda *_args, **_kwargs: None,
             send_thread_input_fn=lambda *args, **kwargs: _persist_queue(
                 db, *args, **kwargs,
             ),
-            handle_cc_main_message_fn=lambda *_args, **_kwargs: None,
-            handle_codex_main_message_fn=lambda *_args, **_kwargs: None,
         )
 
         contract = db.execute(
@@ -122,11 +120,11 @@ async def test_subagent_ws_protocol_defaults_invalid_or_missing_intent_to_apply_
 
     db = _db()
     socket = _Socket()
-    session = {"id": "thread-1", "model": "codex/gpt-5-codex", "spawned_by": "parent"}
-    monkeypatch.setattr(execution_class, "execution_class", lambda _session: "codex_sub")
+    thread = {"id": "thread-1", "model": "codex/gpt-5-codex", "spawned_by": "parent"}
+    monkeypatch.setattr(execution_class, "execution_class", lambda _thread: "codex_sub")
     try:
         async def owned_thread(_user, _thread_id):
-            return session
+            return thread
 
         await handle_subagent_feed(
             socket,
@@ -162,14 +160,14 @@ async def test_subagent_feed_rejects_removed_model_without_dispatch(monkeypatch)
     from ws.subagent_control import handle_subagent_feed
 
     removed_model = "omlx@local/qwen-flash-next"
-    session = {
+    thread = {
         "id": "stale-child",
         "model": removed_model,
         "spawned_by": "parent",
     }
 
     async def owned_thread(_user, _thread_id):
-        return session
+        return thread
 
     def missing_model(model):
         raise ModelUnavailableError(model, f"Model '{model}' not found in catalog")
@@ -242,8 +240,8 @@ async def test_native_subagent_feed_delivers_through_delegation(monkeypatch):
 
     db = _db()
     socket = _Socket()
-    session = {"id": "thread-1", "model": "native/test", "spawned_by": "parent"}
-    monkeypatch.setattr(execution_class, "execution_class", lambda _session: "native")
+    thread = {"id": "thread-1", "model": "native/test", "spawned_by": "parent"}
+    monkeypatch.setattr(execution_class, "execution_class", lambda _thread: "native")
 
     async def persist(*args, **kwargs):
         return await _persist_queue(db, *args, **kwargs)
@@ -251,7 +249,7 @@ async def test_native_subagent_feed_delivers_through_delegation(monkeypatch):
     send = AsyncMock(side_effect=persist)
     try:
         async def owned_thread(_user, _thread_id):
-            return session
+            return thread
 
         await handle_subagent_feed(
             socket,
@@ -275,13 +273,13 @@ async def test_native_main_thread_refuses_subagent_feed(monkeypatch):
     from infra import execution_class
     from ws.subagent_control import handle_subagent_feed
 
-    session = {"id": "thread-1", "model": "native/test", "spawned_by": None}
-    monkeypatch.setattr(execution_class, "execution_class", lambda _session: "native")
+    thread = {"id": "thread-1", "model": "native/test", "spawned_by": None}
+    monkeypatch.setattr(execution_class, "execution_class", lambda _thread: "native")
     send = AsyncMock()
     socket = _Socket()
 
     async def owned_thread(_user, _thread_id):
-        return session
+        return thread
 
     await handle_subagent_feed(
         socket,

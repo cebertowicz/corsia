@@ -95,7 +95,7 @@ async def _foreground_result(
             from core._tool_result_delivery_support import ToolResultBindingError
 
             raise ToolResultBindingError(
-                "harness tool execution lacks session, Turn, or invocation identity"
+                "harness tool execution lacks thread, Turn, or invocation identity"
             )
         delivery = await persist_delivery(
             thread_id=thread_id,

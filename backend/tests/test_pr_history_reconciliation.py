@@ -8,7 +8,7 @@ import pytest
 
 from infra.database import get_db
 from registry import models, pinning, pr_history_reconciliation as history
-from tests.registry_helpers import make_session
+from tests.registry_helpers import make_thread
 
 
 @pytest.fixture()
@@ -17,7 +17,7 @@ def db(isolated_db):
 
 
 def _register(db, number: int, *, pinned: bool = False) -> tuple[str, str]:
-    thread_id = make_session(db, prefix=f"pr-history-{number}")
+    thread_id = make_thread(db, prefix=f"pr-history-{number}")
     artifact = models.register_artifact(
         integration="github", type="pull-request", external_id=f"o/r#{number}",
         parent_thread_id=thread_id, title=f"PR #{number}", db=db,
@@ -34,7 +34,7 @@ def _subscribe(db, number: int) -> None:
     """Give PR ``number`` a second registration from another thread."""
     models.register_artifact(
         integration="github", type="pull-request", external_id=f"o/r#{number}",
-        parent_thread_id=make_session(db, prefix=f"pr-history-sub-{number}"),
+        parent_thread_id=make_thread(db, prefix=f"pr-history-sub-{number}"),
         title=f"PR #{number}", db=db,
     )
     db.commit()
@@ -115,6 +115,27 @@ def test_lookup_error_prevents_every_write(db):
     with pytest.raises(RuntimeError, match="GitHub unavailable"):
         history.reconcile(db, lookup_state=lookup, apply=True, expected_terminal_count=2)
     assert _state(db, first)[1] is None
+
+
+@pytest.mark.parametrize("stdout, state", [
+    ('{"state":"open","merged_at":null}', "open"),
+    ('{"state":"closed","merged_at":"2026-11-30T10:00:00Z"}', "merged"),
+])
+def test_github_lookup_reads_open_and_merged(monkeypatch, stdout, state):
+    monkeypatch.setattr(
+        history.subprocess, "run",
+        lambda *_a, **_k: type("Result", (), {"stdout": stdout})(),
+    )
+    assert history._github_state("o/r#9") == state
+
+
+def test_github_lookup_refuses_an_unknown_state(monkeypatch):
+    monkeypatch.setattr(
+        history.subprocess, "run",
+        lambda *_a, **_k: type("Result", (), {"stdout": '{"state":"draft"}'})(),
+    )
+    with pytest.raises(ValueError, match="Unrecognized GitHub PR state"):
+        history._github_state("o/r#9")
 
 
 def test_github_lookup_uses_current_state_without_pr_content(monkeypatch):

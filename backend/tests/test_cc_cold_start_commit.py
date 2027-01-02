@@ -190,7 +190,7 @@ class TestColdStartCommit:
                 "sm-lock", "task text", target=cc_target("opus"),
                 binary="/fake/binary",
                 claude_dir=str(tmp_path / "no-claude-home"),
-                broadcast=lambda _session, _message: None,
+                broadcast=lambda _thread, _message: None,
             )
         finally:
             rt._LIVE.pop("sm-lock", None)
@@ -230,7 +230,7 @@ class TestColdStartCommit:
                 "sm-replace", "task text", target=cc_target("opus"),
                 binary="/fake/binary", claude_dir=str(tmp_path / "cc-home"),
                 allow_provider_resume=False,
-                broadcast=lambda _session, _message: None,
+                broadcast=lambda _thread, _message: None,
             )
         finally:
             rt._LIVE.pop("sm-replace", None)
@@ -287,7 +287,7 @@ class TestColdStartCommit:
                 "sm-rollback", "task text", target=cc_target("opus"),
                 binary="/fake/binary", claude_dir=str(tmp_path / "cc-home"),
                 allow_provider_resume=False,
-                broadcast=lambda _session, _message: None,
+                broadcast=lambda _thread, _message: None,
             )
         assert rt._LIVE.get("sm-rollback") is None
 
@@ -346,7 +346,7 @@ class TestColdStartCommit:
                 "sm-guard", "task text", target=cc_target("opus"),
                 binary="/fake/binary", claude_dir=str(tmp_path / "cc-home"),
                 allow_provider_resume=False,
-                broadcast=lambda _session, _message: None,
+                broadcast=lambda _thread, _message: None,
             )
 
         live = rt._LIVE.get("sm-guard")

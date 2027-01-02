@@ -51,6 +51,10 @@ class KeyStoreError(ValueError):
     """A key store request was refused. The text is safe to show; it never holds a value."""
 
 
+class MissingStoredValue(KeyStoreError):
+    """A saved credential has a reference but the key store holds no value for it. Never raised for an unreadable store."""
+
+
 def keys_dir() -> Path:
     """The private folder holding the values file, resolved at call time."""
     from infra import config
@@ -135,29 +139,19 @@ def resolve(conn: sqlite3.Connection, names: Iterable[str]) -> dict[str, str]:
     return {name: values[ref] for name, ref in rows if values.get(ref)}
 
 
-def store_missing(conn: sqlite3.Connection, values: dict[str, str], now: str) -> list[str]:
-    """Store each value whose entry has none yet, row and all; return the names stored. For migrations."""
-    stored = []
-    for name in sorted(values):
-        if conn.execute(
-            "SELECT 1 FROM key_store_entries WHERE name = ? AND value_ref IS NOT NULL", (name,),
-        ).fetchone():
-            continue
-        ref = put(conn, name, values[name])
-        conn.execute(
-            "INSERT INTO key_store_entries (name, created_at, set_at, value_ref) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(name) DO UPDATE SET set_at = COALESCE(set_at, excluded.set_at),"
-            " value_ref = excluded.value_ref",
-            (name, now, now, ref),
-        )
-        stored.append(name)
-    return stored
-
-
-def flat_values() -> dict[str, str]:
-    """Values the earlier flat format kept under the entry name itself. For the 106 -> 107 step."""
+def present(conn: sqlite3.Connection, names: Iterable[str]) -> set[str]:
+    """Return names with a nonempty stored value, without returning the values."""
+    wanted = list(dict.fromkeys(names))
+    if not wanted:
+        return set()
+    marks = ",".join("?" * len(wanted))
     with _lock:
-        return {name: value for name, value in _read().items() if _REF_SEPARATOR not in name}
+        rows = conn.execute(
+            f"SELECT name, value_ref FROM key_store_entries WHERE name IN ({marks}) AND value_ref IS NOT NULL",
+            wanted,
+        ).fetchall()
+        values = _read()
+        return {name for name, ref in rows if values.get(ref)}
 
 
 def sweep(conn: sqlite3.Connection | None = None) -> int:

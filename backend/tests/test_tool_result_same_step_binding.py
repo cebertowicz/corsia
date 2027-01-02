@@ -233,13 +233,13 @@ def test_malformed_or_contradictory_bound_sibling_refuses_fallback(
 async def test_codex_old_turn_completion_is_ignored_after_restart(isolated_db, monkeypatch):
     from codex_runtime_fixtures import _admit_active_turn
     from infra.database import get_db
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_event_delivery import runtime_event_handler
     from subagents.codex_runtime_state import _LiveCodex
 
     thread_id = "restart-thread"
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id, turn_id="restart-turn")
     session = CodexAppServerSession(
         binary="unused", task=None, codex_thread_id="restart-provider",
@@ -277,7 +277,7 @@ async def test_codex_pre_execution_rejections_settle_on_separate_steps(
 ) -> None:
     """Callbacks refused before execution settle as undispatched on separate steps."""
     from codex_runtime_fixtures import _admit_active_turn
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_event_delivery import runtime_event_handler
     from subagents.codex_runtime_state import _LiveCodex
@@ -286,7 +286,7 @@ async def test_codex_pre_execution_rejections_settle_on_separate_steps(
     provider_thread_id = "race-provider"
     provider_turn_id = "race-provider-turn"
     call_ids = ("first-call", "second-call")
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id, turn_id="race-turn")
     session = CodexAppServerSession(
         binary="unused", task=None, codex_thread_id=provider_thread_id,
@@ -353,7 +353,7 @@ async def test_codex_call_declared_behind_input_settlement_binds_its_step(
     import asyncio
 
     from codex_runtime_fixtures import _admit_active_turn
-    from shared_send_fixtures import _insert_session
+    from shared_send_fixtures import _insert_thread
     from subagents import harness_tool_bridge
     from subagents.codex_app_server import CodexAppServerSession
     from subagents.codex_runtime_event_delivery import (
@@ -367,7 +367,7 @@ async def test_codex_call_declared_behind_input_settlement_binds_its_step(
     provider_thread_id = "held-provider"
     provider_turn_id = "held-provider-turn"
     call_id = "held-call"
-    _insert_session(thread_id, model="codex/gpt-5-codex", spawned_by=None)
+    _insert_thread(thread_id, model="codex/gpt-5-codex", spawned_by=None)
     identity = _admit_active_turn(thread_id, turn_id="held-turn")
     session = CodexAppServerSession(
         binary="unused", task=None, codex_thread_id=provider_thread_id,

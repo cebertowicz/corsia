@@ -18,6 +18,7 @@ the handler in effect, and detaches exactly the objects it attached.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import traceback
 from collections import deque
@@ -39,8 +40,8 @@ _EXCLUDED_LOGGERS = ("uvicorn.access",)
 # ``uvicorn.error`` never reaches root; the handler is attached there too.
 _NON_PROPAGATING_LOGGERS = ("uvicorn",)
 _SEEN_ATTR = "_corsia_log_captured"
-_BACKEND_ROOT = Path(__file__).resolve().parents[2]
-_REPO_ROOT = _BACKEND_ROOT.parent
+# As the interpreter names this file and as the disk does: a record's path starts with one or the other.
+_REPO_ROOTS = tuple(dict.fromkeys((Path(os.path.abspath(__file__)).parents[3], Path(__file__).resolve().parents[3])))
 _TRUNCATED = " …[truncated]"
 
 #: OpenTelemetry severity numbers for the level names CORSIA uses.
@@ -157,12 +158,17 @@ def _format_exception(exc_type: Any, exc_value: Any, exc_tb: Any) -> str | None:
 
 
 def _relative_path(path: str | None) -> str | None:
+    """The path below the repository, else the bare name; never looks at the file, as this runs in every log call."""
     if not path:
         return None
     try:
-        return Path(path).resolve().relative_to(_REPO_ROOT).as_posix()
-    except (ValueError, OSError):
+        absolute = Path(os.path.abspath(path))
+    except OSError:  # a relative name, and the working directory is gone
         return Path(path).name
+    for root in _REPO_ROOTS:
+        if absolute.is_relative_to(root):
+            return absolute.relative_to(root).as_posix()
+    return absolute.name
 
 
 def _severity(name: str, number: int) -> tuple[int, str]:

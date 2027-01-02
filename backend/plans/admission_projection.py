@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import sqlite3
 
 import plans.admission_attempts as admission_attempts
+from plans.admission_attempts import slot_holders
 import plans.blocked_wait as blocked_wait
 import plans.node_waits as node_waits
 import plans.service as service
@@ -174,7 +175,7 @@ def _facts(node_plans, *, db, memo=None) -> _Facts:
     ``memo`` carries the plan states a delegated step's wait reads, so a
     projection that walks related plans walks each of them once.
     """
-    from plans import wait_causes
+    from plans import decision_waits, wait_causes
 
     pairs = list(node_plans)
     holds, dependencies, watches, attempts = _indexes(
@@ -187,7 +188,7 @@ def _facts(node_plans, *, db, memo=None) -> _Facts:
         watches,
         attempts,
         in_flight,
-        wait_causes.decision_causes(pairs, db=db),
+        decision_waits.decision_causes(pairs, db=db),
         wait_causes.delegation_causes(pairs, db=db, memo=memo),
         wait_causes.paused_since(pairs, db=db),
     )
@@ -218,7 +219,6 @@ def _conflict_index(plan_ids: set[str], executors: set[str], *, db) -> dict:
     write path that actually refuses selection also uses, so what the agent is
     told is in its way and what genuinely blocks it cannot drift apart.
     """
-    from plans.admission_attempts import slot_holders
 
     return {
         slot: {

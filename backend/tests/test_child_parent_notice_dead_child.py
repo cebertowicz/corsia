@@ -526,7 +526,7 @@ def test_f3_survives_a_dying_child_that_is_itself_a_delegator(db):
 
     Its own open leaf still names a live grandchild, and the archive guard
     refuses such a node. Unhandled, that exception escapes into thread
-    archive, session delete, and the retention sweep, where one such thread
+    archive, thread delete, and the retention sweep, where one such thread
     would abort the whole run.
     """
     from plans import mutations, service

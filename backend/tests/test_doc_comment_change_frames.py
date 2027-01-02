@@ -16,8 +16,6 @@ import pytest
 from delegation_docs_fixtures import _OWNER, _mk_thread, _patch, _post, _registrable_roots, doc
 from test_doc_suggestions import QUOTE, _own, _own_in_folder, _suggest, _tool_decide
 
-pytestmark = pytest.mark.integration
-
 
 @pytest.fixture
 def frames(monkeypatch):

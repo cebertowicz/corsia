@@ -5,6 +5,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from '@playwr
 import { saveEvidenceScreenshot, TEST_TOKEN } from '../support/corsia';
 import { expectContrast, GRAPHIC, TEXT } from '../support/contrast';
 import { openSuggestionDocument, setEvidenceViewport } from '../support/docSuggestions';
+import { enterDocumentEdit } from '../support/documentReading';
 
 async function openSuggestionFlow(page: Page, request: APIRequestContext) {
 	const text = '# Suggestions\n\nThe first line is loose.\n\nThe second line is fine.\n\nThe third line will change.\n';
@@ -31,7 +32,7 @@ test('@flow:document-suggestions an agent\'s suggestions are refused when stale,
 	const refusedNote = "The text doesn't match this suggestion.";
 	await openComments();
 	for (const id of [loose, fine, stale]) await expect(accept(id)).toBeEnabled();
-	await expect(drawer.getByRole('button', { name: `Accept all from ${reviewerTitle}`, exact: true })).toBeEnabled();
+	await expect(drawer.getByRole('button', { name: 'Accept suggestions', exact: true })).toBeEnabled();
 
 	// The file changes on disk underneath the open canvas, the way another program edits it. The open
 	// document is live, so it neither refuses an HTTP save nor raises a banner: it takes the outside text
@@ -170,6 +171,9 @@ test('@flow:document-suggestions @surface:doc-line-start commented lines start w
 	]);
 	await expect(page.locator('.cm-comment-anchor')).toHaveCount(2);
 	await expect(page.locator('.cm-suggestion-del')).toHaveCount(1);
+	// A touch opening is Reading, where every line is contenteditable=false and the probe below has
+	// nothing to measure; Edit is a no-op on a mouse opening.
+	await enterDocumentEdit(page);
 	// Each line's first text glyph, skipping widgets such as the comment marker, against the
 	// line's own content box and the scroller's visible left edge.
 	const starts = await editor.evaluate((content) => {
@@ -250,7 +254,7 @@ test('@flow:document-suggestions accept-all stays singular while its real reques
 	await setEvidenceViewport(page, testInfo);
 	const { accept, drawer, loose, openComments, reviewerTitle, row } = await openSuggestionFlow(page, request);
 	await openComments();
-	const acceptAll = drawer.getByRole('button', { name: new RegExp(`^(Accept all from ${reviewerTitle}|Accepting…)$`) });
+	const acceptAll = drawer.getByRole('button', { name: /^(Accept suggestions|Accepting…)$/ });
 	const delayed = await delayDecision(page, loose);
 	await acceptAll.click();
 	await delayed.arrived;
@@ -337,11 +341,11 @@ test('@flow:document-suggestions recovers from inline decision and accept-all fa
 	await inResolved(first.drawer, () => expect(resolvedList(page).locator(`[data-comment-id="${first.fine}"]`).getByRole('region', { name: /^rejected suggestion by / })).toBeVisible());
 	const second = await openSuggestionFlow(page, request);
 	await second.openComments();
-	const acceptAll = second.drawer.getByRole('button', { name: `Accept all from ${second.reviewerTitle}`, exact: true });
+	const acceptAll = second.drawer.getByRole('button', { name: 'Accept suggestions', exact: true });
 	await failOneDecision(page, second.loose, 'accept');
 	await acceptAll.click();
 	await expect(second.drawer.getByRole('alert')).toHaveText('Synthetic accept failure');
-	await expect(acceptAll).toHaveText(`Accept all from ${second.reviewerTitle}`);
+	await expect(acceptAll).toHaveText('Accept suggestions');
 	await expect(second.drawer.getByText(/skipped$/)).toHaveCount(0);
 	await expectContrast(page, testInfo, 'document-suggestions-accept-all-failure', { failure: { target: second.drawer.getByRole('alert'), min: TEXT } });
 	await acceptAll.click();
@@ -370,7 +374,7 @@ test('@flow:document-suggestions a document opens after the text a decided sugge
 	});
 	await expect(editor).toContainText('The first line stays.');
 	await expect(editor).not.toContainText('The last line');
-	await expect(page.getByText(/^Couldn't open /)).toHaveCount(0);
+	await expect(page.getByText(/^Couldn’t open /)).toHaveCount(0);
 	await expect(page.locator('.cm-suggestion-del').filter({ hasText: 'stays' })).toHaveCount(1);
 	// The decided suggestion is closed, so it is neither counted open nor reported as a comment without a place.
 	const pill = page.getByRole('button', { name: /^1 comment\b/ });

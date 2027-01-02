@@ -7,6 +7,7 @@ from typing import Any
 
 from host_access.failure_reasons import (
     ACTIVATION_FAILED_STAGE,
+    ACTIVATION_REVIEWER_UNAVAILABLE_REASON,
     BROWSER_ISOLATION_FAILED_STAGE,
     REVIEWER_UNAVAILABLE_REASON,
     is_holder_safe,
@@ -29,6 +30,7 @@ from infra.host_access_leases import (
     MAX_POLICY_EXCEPTIONS,
     LeaseError,
 )
+from infra.host_access_lease_types import MAX_SAVED_ITEMS
 from tools.base import Tool
 from tools.host_access_exception_schema import policy_exception_schema
 
@@ -125,7 +127,7 @@ class RequestHostAccessTool(Tool):
             "code, safe reason_category, and concrete guidance; its private "
             "reviewer text is withheld. Do not retry an unchanged request. "
             "A blocked review failure reports its known stage without guessing; "
-            "reviewer_unavailable adds guidance on when to retry. "
+            "reviewer_unavailable adds guidance on when to retry; activation_reviewer_unavailable means it was approved but could not start because the reviewer model cannot run. "
             "For an external-agent exception, submit only the exact literal "
             "command and canonical existing absolute working_directory; approval "
             "always awaits a human decision. If either changes, release_host_access({}) "
@@ -202,6 +204,21 @@ class RequestHostAccessTool(Tool):
                         "working_directory, never repo_name; approval always awaits the human."
                     ),
                 },
+                "saved_items": {
+                    "type": "array",
+                    "maxItems": MAX_SAVED_ITEMS,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": (
+                        "Short names of the Settings › Credentials items the plan's commands use. "
+                        "A command uses one only as \"$(corsia item NAME)\" in its own double "
+                        "quotes, with host: true, in the foreground and with no output redirected "
+                        "to a file: as an argument, or into a program's input as exactly "
+                        "printf '%s' \"$(corsia item NAME)\" | PROGRAM, where the value never "
+                        "enters any process's argument list. The person "
+                        "always decides a request that lists one, and CORSIA hides each value "
+                        "in the command's output."
+                    ),
+                },
             },
         }
 
@@ -241,6 +258,7 @@ class RequestHostAccessTool(Tool):
             next_step = "project_policy_changed_re_request_host_access"
         elif lease["state"] == "blocked" and terminal_reason in {
             ACTIVATION_FAILED_STAGE,
+            ACTIVATION_REVIEWER_UNAVAILABLE_REASON,
             BROWSER_ISOLATION_FAILED_STAGE,
         }:
             # A post-verdict activation/isolation failure needs a different

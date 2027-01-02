@@ -56,6 +56,6 @@
 	h2 { margin: 0; color: var(--text-primary); font-size: var(--text-title3); }
 	.explanation, .state { margin: 0; color: var(--text-secondary); font-size: var(--text-footnote); line-height: var(--lh-normal); }
 	.state { display: flex; min-height: 120px; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); text-align: center; }
-	.state.error { color: var(--red); }
+	.state.error { color: var(--red-text); }
 	.comments { display: flex; flex-direction: column; gap: var(--space-2); }
 </style>

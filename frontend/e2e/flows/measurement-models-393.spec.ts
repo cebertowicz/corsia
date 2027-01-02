@@ -1,7 +1,7 @@
 import { test } from '../support/test';
 import { expect, type APIRequestContext } from '@playwright/test';
 import { loginByUrl } from '../support/corsia';
-import { agentsBody, createAgent, createProject } from '../support/measurement-fixture';
+import { agentsBody, createAgent, createProject, mockAveragePeriods, mockCostBody } from '../support/measurement-fixture';
 import { waitForMainSlideToSettle } from '../support/sidebar';
 
 /**
@@ -76,7 +76,15 @@ async function expectCosts(item: import('@playwright/test').Locator, pair: (type
 }
 const FIRST_SHARE = `${(TOKEN_SHARES[0].share_of_tokens * 100).toFixed(1)}%`;
 
-type ModelsOutcome = 'rows' | 'none' | 'fail-once';
+type ModelsOutcome = 'rows' | 'none' | 'fail-once' | keyof typeof SIZED;
+/** Every priced model with tasks in the first `count` size classes; with `atLeast`, the first one's figures all carry that prefix. */
+function sized(count: number, atLeast = false) {
+	return PAIRS.map((pair, row) => (pair.spend_usd === null || pair.recording_gap ? pair : {
+		...pair,
+		sizes: ['XS', 'S', 'M', 'L', 'XL', 'XXL'].slice(0, count).map((size, index) => ({ size, tasks: 20, cost_per_task: [0.12, 1.07, 3.09, 8.56, 41.2, 128.4][index], cost_change: index % 2 ? -0.07 : 0.12, change_reason: 'none', first_try: index === 0 ? 1 : 0.94, partial: index === 2, recording_gap: atLeast && row === 0 })),
+	}));
+}
+const SIZED = { 'three-sizes': sized(3), 'six-sizes': sized(6), 'four-at-least': sized(4, true) };
 
 function serveModels(mode: ModelsOutcome) {
 	return async (page: import('@playwright/test').Page, project: { id: string; name: string }, agentId: string, agentName: string) => {
@@ -87,6 +95,12 @@ function serveModels(mode: ModelsOutcome) {
 				await route.fulfill({ json: agentsBody(project, agentId, agentName, url) });
 				return;
 			}
+			if (url.pathname.endsWith('/cost')) {
+				// The Models table shows a cost change only once Cost has answered that its weeks can be compared.
+				const grain = url.searchParams.get('grain');
+				await route.fulfill({ json: { ...mockCostBody(grain), average_periods: mockAveragePeriods(grain), marks: [], not_compared: null } });
+				return;
+			}
 			if (url.pathname.endsWith('/models')) {
 				modelsCalls += 1;
 				// A read that stays broken would not prove Retry does anything, so the
@@ -95,7 +109,7 @@ function serveModels(mode: ModelsOutcome) {
 					await route.fulfill({ status: 500, contentType: 'application/json', body: '{"detail":"models unavailable"}' });
 					return;
 				}
-				await route.fulfill({ json: { rows: mode === 'none' ? [] : PAIRS, min_tasks: 14, token_shares: mode === 'none' ? [] : TOKEN_SHARES, unmatched_failed_turns: 0, unresolved_token_share: 0, total_spend_usd: mode === 'none' ? 0 : 1400, period: { grain: 'days', timezone: 'UTC', current: '2026-10-05', range: { from: '2026-09-21', to: '2026-10-04' }, latest: { from: '2026-09-28', to: '2026-10-04' }, previous: { from: '2026-09-21', to: '2026-09-27' } } } });
+				await route.fulfill({ json: { rows: mode === 'none' ? [] : mode in SIZED ? SIZED[mode as keyof typeof SIZED] : PAIRS, min_tasks: 14, token_shares: mode === 'none' ? [] : TOKEN_SHARES, unmatched_failed_turns: 0, unresolved_token_share: 0, total_spend_usd: mode === 'none' ? 0 : 1400, period: { grain: 'days', timezone: 'UTC', current: '2026-10-05', range: { from: '2026-09-21', to: '2026-10-04' }, latest: { from: '2026-09-28', to: '2026-10-04' }, previous: { from: '2026-09-21', to: '2026-09-27' } } } });
 				return;
 			}
 			const ids = url.searchParams.get('ids')?.split(',').filter(Boolean) ?? [];
@@ -136,6 +150,12 @@ async function atRest(page: import('@playwright/test').Page, target: import('@pl
 	// Looping indicators (a loading pulse elsewhere on the page) never finish, so only finite ones count.
 	await page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== 'running'
 		|| animation.effect?.getTiming().iterations === Infinity));
+	// The Models table answers a resize one frame after it is laid out; on a busy machine the box can read the same twice before that.
+	await page.evaluate(() => new Promise<void>((done) => {
+		let frames = 3;
+		const next = () => { if (frames-- > 0) requestAnimationFrame(next); else done(); };
+		next();
+	}));
 	let last = '';
 	await expect.poll(async () => {
 		const now = JSON.stringify(await target.boundingBox());
@@ -268,6 +288,46 @@ test.describe('@flow:measurement-models-393 @surface:measurement the Models sect
 		}
 	});
 
+	// The side navigation takes 280px or more from a window over 768px, so the section can be narrower there than in a
+	// smaller window. What the table needs depends on its size classes and figures: it shows wherever it fits, and stacks where it doesn't.
+	for (const { mode, columns, table, stacked } of [
+		{ mode: 'three-sizes', columns: 3, table: [601, 840, 1100], stacked: [600, 769] },
+		{ mode: 'six-sizes', columns: 6, table: [1100], stacked: [601, 769, 840, 1000] },
+		{ mode: 'four-at-least', columns: 4, table: [1100], stacked: [601, 893, 1000] },
+	] as const) test(`between phone and desktop widths, the Models table shows where it fits and stacks where it does not (${mode})`, async ({ page, request }, testInfo) => {
+		await page.setViewportSize({ width: 1280, height: 4000 });
+		const section = await enter(page, request, mode, mode, testInfo);
+		await expect(section.locator('thead tr.sub th')).toHaveCount(columns);
+		// The changes come with Cost's answer; the widths below hold only with them drawn.
+		await expect(section.locator('td.size').first()).toContainText('+12%');
+		const card = page.locator('section[aria-label="Cost"]');
+		for (const width of [...table, ...stacked].sort((a, b) => a - b)) {
+			await page.setViewportSize({ width, height: 4000 });
+			await atRest(page, card);
+			const seen = await section.evaluate((el) => {
+				const drawn = [...el.querySelectorAll<HTMLElement>('table, tbody th, tbody td, tbody td span, .legend li, .legend em')].filter((node) => node.offsetParent);
+				const broken: string[] = [];
+				for (const holder of el.querySelectorAll('.legend span, tbody th .name, tbody td.size span')) {
+					const text = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT);
+					for (let node = text.nextNode(); node; node = text.nextNode()) for (const word of node.textContent!.matchAll(/\S+/g)) {
+						const range = document.createRange();
+						range.setStart(node, word.index);
+						range.setEnd(node, word.index + word[0].length);
+						if (new Set([...range.getClientRects()].filter((rect) => rect.width).map((rect) => Math.round(rect.top))).size > 1) broken.push(word[0]);
+					}
+				}
+				return {
+					past: Math.round(Math.max(...drawn.map((node) => node.getBoundingClientRect().right)) - el.getBoundingClientRect().right),
+					stacked: getComputedStyle(el.querySelector('table')!).display === 'block', broken,
+				};
+			});
+			expect(seen.stacked, `${width}: stacked only where the table does not fit`).toBe((stacked as readonly number[]).includes(width));
+			expect(seen.past, `${width}: nothing is drawn past the section's right edge`).toBeLessThanOrEqual(0);
+			expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth), `${width}: nothing spills out of the Cost card`).toBeLessThanOrEqual(0);
+			expect(seen.broken, `${width}: no name or figure breaks inside a word`).toEqual([]);
+		}
+	});
+
 	test('a scope that recorded no model usage says so', async ({ page, request }, testInfo) => {
 		const section = await enter(page, request, 'none', 'none', testInfo);
 		await expect(section.getByText('No models were used for this selection.')).toBeVisible();
@@ -279,7 +339,7 @@ test.describe('@flow:measurement-models-393 @surface:measurement the Models sect
 		await expect(alert).toBeVisible();
 		// Raw transport text is not an explanation. The visible sentence names what
 		// could not be loaded; the status code belongs in the log.
-		await expect(alert).toContainText('Could not load models.');
+		await expect(alert).toContainText('Couldn’t load models.');
 		expect(await alert.textContent(), 'the status code stays out of the sentence').not.toMatch(/500/);
 		await expect(section.getByText(FIRST_SHARE)).toHaveCount(0);
 

@@ -4,6 +4,7 @@ import { expect, type Page } from '@playwright/test';
 import { test } from '../support/test';
 import { openLiveDocument, seedLiveDocument, serverText, type LiveDocument } from '../support/liveDocument';
 import { layouts } from '../support/liveConcurrency';
+import { enterDocumentEdit } from '../support/documentReading';
 
 /**
  * Typing in a document never moves it. Each stretch of typing is saved a moment after it stops, and the live session
@@ -22,7 +23,7 @@ const RENDERED = ['# Typing never moves this', INTRO, 'Paragraph below the table
 const TYPING_MS = 2500;
 /** Long enough after the last keystroke for the save's 700 ms wait, the write itself and its settling. */
 const AFTER_TYPING_MS = 2500;
-/** The wait the status component allows an unsettled write before it says so (SETTLING_NOTICE_AFTER_MS in DocLiveStatus.svelte, which a spec cannot import); the held-write case runs past it. */
+/** The wait the status component allows an unsettled write before it says so (WRITE_STUCK_AFTER_MS in stores/deviceSaveWatch.ts, which a spec cannot import); the held-write case runs past it. */
 const NOTICE_AFTER_MS = 2000;
 /** How long the held-write case watches before the wait ends, leaving room for a slow screenshot or a loaded host. */
 const WATCH_MS = NOTICE_AFTER_MS - 1000;
@@ -78,6 +79,8 @@ async function open(page: Page, request: Parameters<typeof seedLiveDocument>[0],
 	// The table renders as a widget, so its pipe-delimited source lines are not in the editor's text.
 	await openLiveDocument(page, document, RENDERED);
 	await expect(page.locator('.cm-md-table table')).toBeVisible();
+	// The 393 layout runs in the touch project, which opens in Reading and takes no typing; choose Edit before the rest wait (a no-op at 1440).
+	await enterDocumentEdit(page);
 	// The editor at rest: nothing animating before the first sample.
 	await expect.poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity).length)).toBe(0);
 	return document;
@@ -114,7 +117,7 @@ for (const [width, height, project] of layouts) {
 			test.setTimeout(120_000);
 			await page.setViewportSize({ width, height });
 			await open(page, request, width);
-			const notice = page.getByRole('status').filter({ hasText: 'This write is still settling' });
+			const notice = page.getByRole('status').filter({ hasText: 'Still saving. If it doesn’t finish' });
 			await expect(notice).toHaveCount(0);
 			await frame(page, `${width}-1-at-rest`);
 			const sampling = sample(page, WATCH_MS);

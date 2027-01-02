@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { test } from '../support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { createSession, openAppByUrl, sendChatMessage, waitForWsConnected } from '../support/corsia';
+import { createThread, openAppByUrl, sendChatMessage, waitForWsConnected } from '../support/corsia';
 import { seedMockResponses } from '../support/mock';
 
 async function openThread(page: Page, title: string): Promise<void> {
@@ -33,7 +33,7 @@ for (const { name, width, height, inset, theme } of [
 		test.setTimeout(90_000);
 		test.skip(testInfo.project.name !== 'chromium-desktop', 'sizes are set explicitly');
 		const title = `chat-motion-${name}-${Date.now()}`;
-		await createSession(request, title);
+		await createThread(request, title);
 		await page.setViewportSize({ width, height });
 		await setTopInset(page, inset);
 		await openThread(page, title);

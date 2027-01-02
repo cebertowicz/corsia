@@ -119,6 +119,47 @@ async def test_paths_outside_the_workspace_are_refused(tool, workspace, monkeypa
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("args, answer", [
+    (["drive", "+upload", "in.txt"], "UPLOAD_HELPER"),
+    (["drive", "--format", "json", "+upload", "in.txt"], "UPLOAD_HELPER"),
+    (["drive:v3", "+upload", "in.txt", "--name", "a.txt"], "UPLOAD_HELPER"),
+    (["drive", "files", "get", "-o", "x"], "PATHS"),
+    (["drive", "files", "get", "-ox"], "PATHS"),
+    (["drive", "files", "get", "-o=x"], "PATHS"),
+    (["script", "+push", "--script", "S1"], "PUSH_HELPER"),
+    (["script", "--format", "json", "+push", "--script", "S1"], "PUSH_HELPER"),
+    (["script", "+push", "--script", "S1", "--dir", "src"], "PUSH_HELPER"),
+    (["script", "+push", "--script", "S1", "--dir=src"], "PUSH_HELPER"),
+    (["gmail", "+send", "-a", "in.txt"], "MAIL"),
+    (["gmail", "+send", "-ain.txt"], "MAIL"),
+    (["gmail", "+send", "--attach", "in.txt"], "MAIL"),
+    (["gmail", "+send", "--attach=in.txt"], "MAIL"),
+])
+async def test_a_file_named_in_args_is_answered_without_calling_gws(tool, monkeypatch, args, answer):
+    fake = use(monkeypatch, FakeGws(recorded("drive_list")))
+    result = await tool.execute(args=args)
+    assert fake.calls == []
+    assert result == getattr(gws_messages, answer)
+    assert result.failed
+
+
+async def test_a_workspace_file_is_uploaded_through_the_upload_argument(tool, workspace, monkeypatch):
+    fake = use(monkeypatch, FakeGws(recorded("drive_list"), {"drive files create": '{"id": "F1"}'}))
+    body = {"name": "a.txt", "parents": ["D1"]}
+    assert await tool.execute(args=["drive", "files", "create"], body=body, upload="in.txt") == '{"id": "F1"}'
+    assert fake.real_runs() == [[
+        "drive", "files", "create", "--json", json.dumps(body), "--upload", str((workspace / "in.txt").resolve()),
+    ]]
+
+
+async def test_text_that_only_mentions_a_file_word_is_sent(tool, monkeypatch):
+    fake = use(monkeypatch, FakeGws(recorded("docs_insert"), '{"documentId": "D1"}'))
+    for text in ("see +upload", "run +push", "use --dir or -o"):
+        args = ["docs", "+write", "--document", "D1", "--text", text]
+        assert await tool.execute(args=args) == '{"documentId": "D1"}'
+        assert fake.real_runs()[-1] == args
+
+
 async def test_workspace_paths_are_passed_to_gws_as_absolute_paths(tool, workspace, monkeypatch):
     fake = use(monkeypatch, FakeGws(recorded("drive_list"), {"drive files get": '{"saved": 1}'}))
     await tool.execute(args=["drive", "files", "get"], output="out/doc.txt", upload="in.txt")
@@ -336,6 +377,18 @@ def test_a_missing_gws_is_not_found_and_nothing_is_fetched(monkeypatch, tmp_path
     )
 
 
+@pytest.mark.parametrize("bundled", [False, True])
+def test_a_missing_gws_says_how_to_get_it_on_a_source_install(monkeypatch, tmp_path, no_download, bundled):
+    from infra import platform_paths
+    from tools import managed_runtime
+
+    monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: tmp_path / "Empty.app" if bundled else None)
+    monkeypatch.setattr(managed_runtime, "installed_runtime_path", lambda kind, **_k: None)
+    with pytest.raises(GwsUnavailable) as caught:
+        gws_run.gws_program()
+    assert str(caught.value) == gws_messages.NOT_FOUND + ("" if bundled else gws_messages.FETCHED_AT_START)
+
+
 def test_the_installed_lookup_fetches_nothing_and_finds_only_a_verified_pin(monkeypatch, tmp_path, no_download):
     from tools import managed_runtime
 
@@ -352,6 +405,73 @@ def test_the_installed_lookup_fetches_nothing_and_finds_only_a_verified_pin(monk
         managed_runtime.json.dumps({"kind": "gws", "arch": selected, **managed_runtime._pin_record(pin)}), encoding="utf-8",
     )
     assert managed_runtime.installed_runtime_path("gws", root=root) == install / "gws"
+
+
+@pytest.fixture
+def gws_cache(monkeypatch, tmp_path):
+    """A runtime cache holding gws 0.0.1, and a pin for 9.9.9 that downloads from a local file."""
+    import dataclasses
+    import hashlib
+    import tarfile
+
+    from infra import platform_paths
+    from tools import managed_runtime
+
+    program, archive, cache = tmp_path / "gws", tmp_path / "gws.tar.gz", tmp_path / "cache"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(program, "gws")
+    selected = managed_runtime.machine_key()
+    pins = managed_runtime.RUNTIME_PINS["gws"]
+    monkeypatch.setitem(pins, selected, dataclasses.replace(
+        pins[selected], version="9.9.9", url=archive.as_uri(), sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
+    monkeypatch.setattr(managed_runtime, "runtime_cache_root", lambda home=None: cache)
+    monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: None)
+    old = cache / "gws" / "0.0.1" / selected
+    old.mkdir(parents=True)
+    old.chmod(0o555)
+    return types.SimpleNamespace(
+        archive=archive,
+        versions=lambda: sorted(path.name for path in (cache / "gws").iterdir() if not path.name.startswith(".")),
+    )
+
+
+def test_a_start_fetches_a_missing_gws_and_drops_the_one_it_replaces(gws_cache):
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["9.9.9"]
+    assert gws_run.gws_program().read_text(encoding="utf-8") == "#!/bin/sh\n"
+
+
+def test_a_start_with_its_own_gws_leaves_another_installs_version(gws_cache, monkeypatch):
+    """Every install on the computer shares the cache, so only a fetch may delete the version it replaces."""
+    from tools import managed_runtime
+
+    managed_runtime.ensure_runtime("gws", arch=managed_runtime.machine_key())
+    monkeypatch.setattr(managed_runtime, "_download", lambda *_a, **_k: pytest.fail("already installed"))
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["0.0.1", "9.9.9"]
+
+
+def test_a_failed_fetch_is_logged_and_the_next_start_tries_again(gws_cache, caplog):
+    good = gws_cache.archive.read_bytes()
+    gws_cache.archive.write_bytes(b"cut off")
+    with caplog.at_level("WARNING", logger=gws_run.log.name):
+        gws_run.install_missing_gws()
+    assert "could not set up CORSIA's gws copy" in caplog.text
+    assert "0.0.1" in gws_cache.versions()
+    with pytest.raises(GwsUnavailable):
+        gws_run.gws_program()
+    gws_cache.archive.write_bytes(good)
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["9.9.9"]
+
+
+def test_the_app_fetches_nothing_at_start(gws_cache, monkeypatch, tmp_path):
+    from infra import platform_paths
+
+    monkeypatch.setattr(platform_paths, "app_bundle_root", lambda *_a, **_k: tmp_path / "CORSIA.app")
+    gws_run.install_missing_gws()
+    assert gws_cache.versions() == ["0.0.1"]
 
 
 @pytest.fixture

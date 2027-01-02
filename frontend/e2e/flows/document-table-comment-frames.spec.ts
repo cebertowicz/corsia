@@ -2,8 +2,9 @@ import path from 'node:path';
 import { closeComments, expectCommentsShown, openComments } from '../support/commentDrawer';
 import { test } from '../support/test';
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { createSession, loginByUrl, TEST_TOKEN } from '../support/corsia';
+import { createThread, loginByUrl, TEST_TOKEN } from '../support/corsia';
 import { longPressThenSelect } from '../support/tableCells';
+import { enterDocumentEdit } from '../support/documentReading';
 
 /**
  * Where a comment's text lands. With the comment list open beside the editor (desktop), a navigation brings a table row and a
@@ -33,7 +34,7 @@ async function openDocument(page: Page, size: { width: number; height: number },
 	await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
 	const request = page.request, params = { token: TEST_TOKEN };
 	const title = `table-frames-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-	const threadId = await createSession(request, title);
+	const threadId = await createThread(request, title);
 	const roots: Array<{ kind: string; path: string }> = (await (await request.get('/api/files/tree', { params })).json()).roots;
 	const workspace = roots.find((root) => root.kind === 'workspace')?.path;
 	expect(workspace).toEqual(expect.any(String));
@@ -208,6 +209,8 @@ test.describe('@flow:document-table-comment-frames @surface:documents phone', ()
 	test('the draft sheet leaves a commented table cell above where it rests', async ({ page }, testInfo) => {
 		test.setTimeout(90_000);
 		await openDocument(page, { width: 390, height: 844 });
+		// This journey opens a cell editor with a tap; a touch opening is Reading, which opens none, so choose Edit first.
+		await enterDocumentEdit(page);
 		const { handle, scrollTop } = await viewportOf(page);
 		const cell = page.locator('.cm-md-table td', { hasText: 'owner-10' });
 		await expect(async () => {

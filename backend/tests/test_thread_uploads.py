@@ -33,7 +33,9 @@ async def test_registered_thread_upload_projects_to_vision_targets(
     workspace.mkdir()
     legacy_uploads = tmp_path / "legacy-uploads"
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _auth_input: {"id": "steve"})
+    async def _auth_stub(_auth_input):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
 
     uploaded = await uploads.upload_file(
         None,
@@ -87,7 +89,9 @@ async def test_thread_upload_is_canonical_artifact_and_downloads_for_owner(
     legacy_uploads = tmp_path / "legacy-uploads"
     monkeypatch.setattr(config, "WORKSPACE", workspace)
     monkeypatch.setattr(uploads, "UPLOADS_DIR", legacy_uploads)
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "steve"})
+    async def _auth_stub2(_credential):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub2)
 
     result = await uploads.upload_file(
         None,
@@ -156,18 +160,22 @@ async def test_upload_download_keeps_user_boundary_and_legacy_files_safe(
     outside.write_bytes(b"must not serve")
     monkeypatch.setattr(config, "WORKSPACE", workspace)
     monkeypatch.setattr(uploads, "UPLOADS_DIR", legacy_uploads)
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "leksi"})
+    async def _auth_stub3(_credential):
+        return {"id": "leksi"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub3)
 
     with pytest.raises(HTTPException, match="Access denied") as denied:
         await uploads.serve_upload("steve", "legacy-id", "old.txt", None)
     assert denied.value.status_code == 403
 
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "steve"})
+    async def _auth_stub4(_credential):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub4)
     legacy_response = await uploads.serve_upload("steve", "legacy-id", "old.txt", None)
     assert legacy_response.path == str(legacy)
 
     legacy_before = set(legacy_uploads.rglob("*"))
-    with pytest.raises(HTTPException, match="thread_id is required") as missing_session:
+    with pytest.raises(HTTPException, match="thread_id is required") as missing_thread:
         await uploads.upload_file(
             None,
             UploadFile(
@@ -176,7 +184,7 @@ async def test_upload_download_keeps_user_boundary_and_legacy_files_safe(
                 headers={"content-type": "text/plain"},
             ),
         )
-    assert missing_session.value.status_code == 400
+    assert missing_thread.value.status_code == 400
     assert set(legacy_uploads.rglob("*")) == legacy_before
 
     models.register_artifact(
@@ -207,7 +215,9 @@ async def test_agent_artifact_reference_includes_registered_upload_path(
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(config, "WORKSPACE", workspace)
-    monkeypatch.setattr(uploads, "authenticate", lambda _credential: {"id": "steve"})
+    async def _auth_stub5(_credential):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub5)
 
     uploaded = await uploads.upload_file(
         None,

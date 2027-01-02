@@ -46,11 +46,11 @@ async def test_cancelled_create_caller_starts_committed_fork(review_env, monkeyp
         connection = get_db()
         try:
             row = stored(connection, request_id)
-            return row, SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer")
+            return row, SimpleNamespace(fork_id=row["fork_id"], thread_id="reviewer"), ""
         finally:
             connection.close()
 
-    async def run(request_id, prepared, cancel_event):
+    async def run(request_id, prepared, cancel_event, _no_cold):
         running.set()
         await cancel_event.wait()
 

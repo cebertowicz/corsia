@@ -227,7 +227,7 @@ def test_list_query_filter_is_opt_in_and_default_body_is_unchanged(isolated_db):
         b'"user_decided_at":null,"activated_at":null,'
         b'"activation_wake_delivered_at":null,"expires_at":null,'
         b'"terminal_reason":null,"created_at":"2026-07-21T06:56:26Z",'
-        b'"updated_at":"2026-07-21T06:56:26Z",'
+        b'"updated_at":"2026-07-21T06:56:26Z","saved_items":[],'
         b'"root_thread_title":"Steve root","reviewer":null},'
         b'{"id":"terminal-lease","root_thread_id":"steve-root",'
         b'"user_id":"steve","state":"rejected","purpose":"Rejected lease",'
@@ -243,7 +243,7 @@ def test_list_query_filter_is_opt_in_and_default_body_is_unchanged(isolated_db):
         b'"user_decided_at":null,"activated_at":null,'
         b'"activation_wake_delivered_at":null,"expires_at":null,'
         b'"terminal_reason":null,"created_at":"2026-07-21T06:56:25Z",'
-        b'"updated_at":"2026-07-21T06:56:25Z",'
+        b'"updated_at":"2026-07-21T06:56:25Z","saved_items":[],'
         b'"root_thread_title":"Steve root","reviewer":null}]}'
     )
     assert scoped.status_code == 200

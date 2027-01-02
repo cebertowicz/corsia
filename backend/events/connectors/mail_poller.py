@@ -32,6 +32,7 @@ from events.connectors import get_manifest, gmail_feed as feed
 from events.connectors.gmail import EMAIL_RECEIVED
 from events.platform import DIGESTED, FILTERED, WOKE, PlatformDelivery, deliver_platform_event_sync
 from events.resolve import Target
+from infra.background_tasks import track_background_task
 from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db
 from infra.time import utc_now_iso
@@ -316,7 +317,10 @@ async def run_cycle() -> int | None:
     _set_state("enabled")
     now = time.monotonic()
     due = [account_id for account_id in connected if _due.get(account_id, 0.0) <= now]
-    tasks = {account_id: asyncio.create_task(_run_account(account_id)) for account_id in due}
+    tasks = {account_id: asyncio.create_task(_run_account(account_id), name="mail_poller:poll_account")
+             for account_id in due}
+    for task in tasks.values():
+        track_background_task(task)
     _inflight.update(tasks)
     for account_id, task in tasks.items():
         try:

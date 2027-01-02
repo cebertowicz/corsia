@@ -10,11 +10,15 @@ async function scrollScreen(page: Page, selector: string, scroll: 'top' | 'botto
     const anchor = document.querySelector(selector);
     if (!anchor) throw new Error('Scenario content is missing');
     let current: HTMLElement | null = anchor as HTMLElement;
+    let nearest: HTMLElement | null = null;
     while (current) {
       const overflow = getComputedStyle(current).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') nearest ??= current;
       if ((overflow === 'auto' || overflow === 'scroll') && current.scrollHeight > current.clientHeight) break;
       current = current.parentElement;
     }
+    // Content that fits its scroller at this width (a short drawer on a tall screen) has the same top and bottom.
+    current ??= nearest;
     if (!current) throw new Error('Scenario has no scrollable content');
     // Scroll as a reader does: their wheel ends the document's reading-line hold, which otherwise puts a bare scrollTop back.
     current.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: scroll === 'top' ? -1 : 1 }));
@@ -47,10 +51,11 @@ async function settle(page: Page) {
 
 // Where the Workspace panel covers the canvas instead of docking beside it, the screen with it open and with it
 // closed are different layouts, so both are shot. Switches to the state not yet shot and returns its file suffix and
-// caption, or returns undefined, with the page unchanged, where the panel does not overlay.
+// caption, or returns undefined, with the page unchanged, where the panel does not overlay. Under a modal dialog (a
+// drawer over the app) the panel can't change, since the dialog covers its toggle, so that screen has one layout.
 async function togglePanelOverlay(page: Page): Promise<{ suffix: string; caption: string } | undefined> {
   const toggle = page.getByRole('button', { name: 'Toggle panel', exact: true });
-  if (!(await toggle.isVisible())) return undefined;
+  if (!(await toggle.isVisible()) || (await page.locator('[role="dialog"][aria-modal="true"]').count())) return undefined;
   const wasOverlaid = (await overlaidPanel(page).count()) > 0;
   await toggle.click();
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -71,9 +76,15 @@ type Variant = { widths: number[]; apply: (page: Page) => Promise<void> };
 
 /** No test residue on screen: a seeded id, a test label, or the mock model's name. */
 async function expectNoResidue(page: Page) {
+  const residue = /\be2e\b|\d{13}/i;
   await expect(page.locator('.version-overlay')).toHaveCount(0);
   await expect(page.getByText('Mock Test Model', { exact: true })).toHaveCount(0);
-  await expect(page.locator('body')).not.toContainText(/\be2e\b|\d{13}/i);
+  // Read as shown, with a break between separate labels: a chart's numbers joined end to end look like a seeded id.
+  await expect(page.locator('body')).not.toContainText(residue, { useInnerText: true });
+  // That break also falls inside a long name drawn in two pieces, its start and its kept end: read each of those whole.
+  // MiddleName, a file's row (AttachmentRow), and a saved login's site and user name (SettingsLogins) draw one so.
+  const inTwoPieces = page.locator('.name.cut, .title.split, .site:has(> .end), .user:has(> .uend)');
+  await expect(inTwoPieces.filter({ hasText: residue, visible: true })).toHaveCount(0);
 }
 
 async function capture(page: Page, request: APIRequestContext, name: string, output: string, selectedWidths?: number[]) {
@@ -159,14 +170,16 @@ async function capture(page: Page, request: APIRequestContext, name: string, out
 
 test.use({ seedPerTest: true });
 test.skip(!process.env.CONTACT_SHEET_SCENARIO, 'Run through scripts/contact-sheet');
-test('capture contact sheet', async ({ page, request }) => {
-  test.skip(process.env.CONTACT_SHEET_REGRESSION === '1', 'Regression test only');
+
+// Which tests run is settled as they are declared: a skip inside the body comes after the fixture that restarts the backend.
+const testWhen = (wanted: boolean) => wanted ? test : test.skip;
+
+testWhen(process.env.CONTACT_SHEET_REGRESSION !== '1')('capture contact sheet', async ({ page, request }) => {
   test.setTimeout(1_800_000);
   await capture(page, request, process.env.CONTACT_SHEET_SCENARIO ?? '', process.env.CONTACT_SHEET_OUT ?? '');
 });
 
-test('chat composer initializes at the captured width', async ({ page, request }) => {
-  test.skip(process.env.CONTACT_SHEET_SCENARIO !== 'chat', 'Chat regression only');
+testWhen(process.env.CONTACT_SHEET_SCENARIO === 'chat')('chat composer initializes at the captured width', async ({ page, request }) => {
   test.setTimeout(120_000);
   const output = path.join(process.env.CONTACT_SHEET_OUT ?? '', 'regression');
   const captured = await capture(page, request, 'chat', output, [1440, 1440, 393]);

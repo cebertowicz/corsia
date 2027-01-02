@@ -43,6 +43,8 @@ _CODEX_APP_SERVER_DISABLED_FEATURES = (
     "image_generation",
     # CORSIA owns memory; Codex-native memories would inject a second store.
     "memories",
+    # Vendor-set feature switches would change a pinned version's behavior remotely.
+    "statsig_gates",
 )
 # CORSIA delivers every instruction a managed Claude Code session receives.
 # These match at any depth, so they drop the user, ancestor, working-directory,
@@ -127,13 +129,6 @@ def _codex_config_args(values: tuple[str, ...]) -> list[str]:
 def codex_governance_config_args() -> list[str]:
     """Render the governance controls shared by every Codex invocation."""
     return _codex_config_args(_CODEX_APP_SERVER_CONTROLS)
-
-
-def codex_project_discovery_args() -> list[str]:
-    """Disable Codex project docs and provider-native skill discovery."""
-    return _codex_config_args(
-        (_CODEX_PROJECT_DOC_CONTROL, *_CODEX_NATIVE_SKILL_CONTROLS)
-    )
 
 
 def codex_app_server_config_override_args(values: tuple[str, ...]) -> list[str]:

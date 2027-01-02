@@ -25,7 +25,7 @@ import logging
 from typing import Any
 
 from core.token_estimation import _estimate_messages_tokens, _text_tokens
-from infra.lesson_usage_attribution import without_lesson_estimates
+from infra.lesson_usage_attribution import without_lesson_estimates, attach_lesson_estimates
 
 logger = logging.getLogger(__name__)
 
@@ -285,7 +285,6 @@ def _attach_snapshot_projection(
     snapshot_id: str | None, continuity_mode: str,
 ) -> None:
     """Attach the selected snapshot and fresh view-only descriptor estimates."""
-    from infra.lesson_usage_attribution import attach_lesson_estimates
 
     usage["snapshot_id"] = snapshot_id or snapshot.get("snapshot_id")
     usage["context_snapshot"] = snapshot

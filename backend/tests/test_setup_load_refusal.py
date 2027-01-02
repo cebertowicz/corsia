@@ -12,6 +12,12 @@ from onboarding.local_download_state import normalize
 MODEL = LocalModel("owner/example", 1000, 32768)
 
 
+@pytest.fixture(autouse=True)
+def _the_name_is_the_downloads_own(monkeypatch):
+    """No other model has this one's name; test_local_model_names.py covers one that does."""
+    monkeypatch.setattr("llm.providers.omlx_model_names.held_by_another", AsyncMock(return_value=False))
+
+
 @pytest.mark.parametrize("cause", ["other", "connection"])
 def test_unrelated_failure_does_not_expose_message_in_setup(cause):
     from llm.local_sources import _project_local_flight
@@ -58,6 +64,27 @@ async def test_missing_recorded_model_returns_to_download_state(monkeypatch, tmp
     assert result["state"] == "stopped"
     assert local_setup.selected_model() is None
     local_setup_flow.keep_loaded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_retry_finds_the_model_after_its_recorded_window_changed(monkeypatch, tmp_path):
+    """Clearing the earlier window cap rewrites the record; the retry still means the same model."""
+    from dataclasses import replace
+
+    monkeypatch.setattr("infra.config.STATE_ROOT", tmp_path)
+    monkeypatch.setattr(local_setup, "_flight", local_setup._Flight())
+    monkeypatch.setattr(local_setup, "_notify_models_changed", lambda: None)
+    monkeypatch.setattr(local_setup_flow.prepare, "join", AsyncMock())
+    monkeypatch.setattr("llm.local_sources.local_server_for_install", AsyncMock(return_value=("server", 8210, True)))
+    recorded = replace(MODEL, context_window=1_048_576)
+    monkeypatch.setattr("llm.local_model.set_up_model", lambda: recorded)
+    monkeypatch.setattr("llm.local_keep_loaded._model_rows", AsyncMock(return_value=[{"id": MODEL.model}]))
+    monkeypatch.setattr("llm.providers.omlx_lifecycle.read_loaded", AsyncMock(return_value=[]))
+    keep = AsyncMock(return_value={"status": "loaded"})
+    monkeypatch.setattr(local_setup_flow, "keep_loaded", keep)
+
+    assert (await local_setup_flow._setup_new_omlx(lambda *_a, **_k: None, [], MODEL, retry_after_load_failure=True))["ok"]
+    keep.assert_awaited_once_with("server", recorded, force_pin=True)
 
 
 @pytest.mark.asyncio

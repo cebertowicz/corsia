@@ -185,8 +185,8 @@ let urlSyncStarted = false;
  * The selection lives in the URL as well as in these stores.
  *
  * A doorway writes its scope before this surface mounts so the page hydrates to
- * what the reader clicked, a reload returns to the same view, and back and forward
- * walk the selections already made (PL-2).
+ * what the reader clicked (PL-2), and a reload returns to the same view. A selection
+ * replaces the current history entry, so Back leaves the screen, not the last filter.
  */
 function syncUrl(): void {
 	if (applyingUrl || typeof window === 'undefined') return;
@@ -271,7 +271,7 @@ async function loadPanels(panels: string[], grain: MeasurementGrain, scope: Meas
 		const params = grainScopeParams(grain, scope);
 		params.set('ids', panelSeriesIds(panels));
 		const response = await apiFetch(`/api/measurement/series?${params}`, { signal: controller.signal });
-		if (!response.ok) throw new Error('Could not load measurement');
+		if (!response.ok) throw new Error('Couldn’t load measurement');
 		const data = await response.json() as { rows?: MeasurementRow[]; period?: unknown; windows?: Record<string, SeriesWindows>; average_periods?: unknown; minimum_n?: unknown };
 		if (selection !== selectionKey(get(measurementGrain), get(measurementScope))) return;
 		const rows = decodeSeriesRows(data.rows ?? []);
@@ -284,7 +284,7 @@ async function loadPanels(panels: string[], grain: MeasurementGrain, scope: Meas
 		}));
 	} catch (error) {
 		if ((error as DOMException).name === 'AbortError') return;
-		settle((panel, states) => ({ loading: false, rows: keptRows(panel, states), error: 'Could not load this measurement.', selection, ...keptWindows(panel, states) }));
+		settle((panel, states) => ({ loading: false, rows: keptRows(panel, states), error: 'Couldn’t load this measurement.', selection, ...keptWindows(panel, states) }));
 	}
 }
 

@@ -5,15 +5,27 @@ import json
 
 import pytest
 
-from host_access import browser_control
+from host_access import browser_agent_verbs, browser_cli, browser_control, browser_dom_write, browser_output_blanking
 from host_access.browser_sessions import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError
 from tests.skill_sidecar_helpers import POINTER
 from tools import browser_run_steps, browser_runtime
+
+NOT_FOUND = browser_agent_verbs.NOT_FOUND
 
 
 @pytest.fixture
 def tool():
     return browser_run_steps.BrowserRunStepsTool()
+
+
+def mock_call(monkeypatch, fake_run):
+    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+
+    async def checked(args, *, trusted_check, **kwargs):
+        value = await fake_run(args, **kwargs)
+        return value, trusted_check(value)
+
+    monkeypatch.setattr(browser_run_steps, "_run_owned_checked", checked)
 
 
 async def invoke(tool, monkeypatch, responses, **kwargs):
@@ -23,7 +35,7 @@ async def invoke(tool, monkeypatch, responses, **kwargs):
         calls.append((args, run_kwargs))
         return responses.pop(0)
 
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     result = await tool.execute("google-setup/console-project", _thread_id="thread", **kwargs)
     return json.loads(result), calls
 
@@ -38,9 +50,47 @@ def page_at(url, calls):
 
 
 @pytest.mark.asyncio
+async def test_site_check_uses_real_url_but_only_returns_hidden_output(monkeypatch):
+    from host_access import browser_output_blanking
+
+    secret = "12345678"
+    address = f"https://{secret}.example.com/path/{secret}"
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+    monkeypatch.setattr(browser_output_blanking, "saved_values", lambda: frozenset({secret}))
+    monkeypatch.setattr(browser_run_steps, "registrable_domain", lambda host: "example.com" if host.endswith(".example.com") else "")
+
+    async def run_browser(_thread_id, args, **_kwargs):
+        return json.dumps({"title": "Console"}) if args == ["get", "title"] else json.dumps({"url": address})
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    saw, allowed, refusal = await browser_run_steps._saw("thread", "action", {"example.com"})
+    assert allowed and refusal is None
+    assert saw["url_path"] == ""  # the hidden host is not a parseable URL
+    assert address not in str(saw) and secret not in str(saw)
+    assert not browser_run_steps._allowed("https://[hidden].example.com/", {"example.com"})
+    def invalid_domain(_host):
+        raise ValueError(address)
+    monkeypatch.setattr(browser_run_steps, "registrable_domain", invalid_domain)
+    assert not browser_run_steps._allowed(address, {"example.com"})
+    saw, allowed, refusal = await browser_run_steps._saw("thread", "action", {"example.com"})
+    assert not allowed and refusal is None
+    assert address not in str(saw) and secret not in str(saw)
+
+    async def error(_thread_id, args, **_kwargs):
+        if args == ["get", "title"]:
+            return "Console"
+        raise BrowserSessionError(f"bad URL {address}")
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", error)
+    with pytest.raises(browser_runtime.BrowserOwnerError) as exc:
+        await browser_run_steps._saw("thread", "action", {"example.com"})
+    assert address not in str(exc.value) and secret not in str(exc.value)
+
+
+@pytest.mark.asyncio
 async def test_runs_a_server_owned_file_successfully(tool, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://console.cloud.google.com/one", calls))
+    mock_call(monkeypatch, page_at("https://console.cloud.google.com/one", calls))
 
     result = json.loads(await tool.execute("google-setup/console-project", _thread_id="thread"))
 
@@ -51,7 +101,7 @@ async def test_runs_a_server_owned_file_successfully(tool, monkeypatch):
 @pytest.mark.asyncio
 async def test_project_resume_stops_before_api_enablement(tool, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://console.cloud.google.com/home", calls))
+    mock_call(monkeypatch, page_at("https://console.cloud.google.com/home", calls))
 
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
 
@@ -62,11 +112,11 @@ async def test_project_resume_stops_before_api_enablement(tool, monkeypatch):
 @pytest.mark.asyncio
 async def test_off_domain_page_never_receives_a_type_or_click(tool, monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://evil.example.test/login", calls))
+    mock_call(monkeypatch, page_at("https://evil.example.test/login", calls))
 
     result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
 
-    assert result == {"ok": False, "step": "client-name", "says": "Name the client CORSIA.",
+    assert result == {"ok": False, "steps": [], "step": "client-name", "says": "Name the client CORSIA.",
                       "saw": {"title": "Console", "url_path": "/login", "missing": 'role=textbox[name="Name"]'}}
     assert all(args[0] == "get" for args in calls)
 
@@ -74,7 +124,7 @@ async def test_off_domain_page_never_receives_a_type_or_click(tool, monkeypatch)
 @pytest.mark.asyncio
 async def test_miss_returns_only_safe_shape_without_page_text(tool, monkeypatch):
     secret = "client_secret_should_not_escape"
-    result, _calls = await invoke(tool, monkeypatch, ["Error: missing", "Console", "https://console.cloud.google.com/projectcreate"])
+    result, _calls = await invoke(tool, monkeypatch, [NOT_FOUND, "Console", "https://console.cloud.google.com/projectcreate"])
 
     assert result == {"ok": False, "step": "project-page", "says": "Open Google Cloud's project page.",
                       "saw": {"title": "Console", "url_path": "/projectcreate", "missing": "action"}}
@@ -89,17 +139,19 @@ async def test_miss_returns_only_safe_shape_without_page_text(tool, monkeypatch)
     (BrowserSessionError("the browser is no longer open"), "Error: the browser is no longer open"),
     (Exception("failure"), f"Error: {browser_runtime.COMMAND_FAILED}"),
 ])
-@pytest.mark.parametrize("before,start_at", [
-    ([], None),
-    (["ok"], None),
-    (["ok", "Console"], None),
-    (["Error: missing"], None),
-    (["Error: missing", "Console"], None),
-    ([], "project-ready"),
-    ([], "project-name"),
-    (["Console"], "project-name"),
+@pytest.mark.parametrize("before,start_at,ran,step,may_have_run", [
+    ([], None, [], "project-page", True),  # the step's own command
+    (["ok"], None, ["project-page"], "project-name", False),  # the look after it: the step has run
+    (["ok", "Console"], None, ["project-page"], "project-name", False),
+    ([NOT_FOUND], None, [], "project-page", False),  # the look after a step that couldn't be done
+    ([NOT_FOUND, "Console"], None, [], "project-page", False),
+    ([], "project-ready", [], "project-ready", True),
+    ([], "project-name", [], "project-name", False),  # the look before the step
+    (["Console"], "project-name", [], "project-name", False),
+    (["ok"], "project-ready", ["project-ready"], None, False),  # the look after the last step: none is left
 ])
-async def test_owner_error_stops_at_each_command_or_read(tool, monkeypatch, error, message, before, start_at):
+async def test_owner_error_names_the_step_to_go_on_from(tool, monkeypatch, error, message, before, start_at, ran, step,
+                                                         may_have_run):
     responses = list(before)
     calls = []
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
@@ -110,7 +162,11 @@ async def test_owner_error_stops_at_each_command_or_read(tool, monkeypatch, erro
         raise error
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", start_at=start_at, _thread_id="thread"))
-    assert result == {"ok": False, "error": message.removeprefix("Error: ")}
+    assert (result["ok"], result["error"], result["steps"]) == (False, message.removeprefix("Error: "), ran)
+    may_have_run = may_have_run and not isinstance(error, BrowserSetupError)  # raised before anything starts
+    assert (result.get("step"), result.get("may_have_run", False)) == (step, may_have_run)
+    assert ("says" in result) is (step is not None)
+    assert "start_at" not in result  # a skill reads it as "this page is the person's"
     assert len(calls) == len(before) + 1
 
 
@@ -123,18 +179,157 @@ async def test_wait_does_not_retry_browser_session_error(tool, monkeypatch):
         raise BrowserSessionError("the browser is no longer open")
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
-    assert result == {"ok": False, "error": "the browser is no longer open"}
+    assert result["error"] == "the browser is no longer open" and result["step"] == "project-ready"
     assert len(calls) == 1 and calls[0][0] == "wait"
 
 
+def _before_it_acts(error):
+    error.may_have_run = False
+    return error
+
+
+CREATE = ["click", 'role=button[name="Create"s]']
+
+
+async def _create_ends(tool, monkeypatch, ending):
+    """The run from the client's name on, with ``ending`` raised or answered at the click that creates the client."""
+    calls = []
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+
+    async def run_browser(thread_id, args, **kwargs):
+        calls.append(args)
+        if args == CREATE:
+            if isinstance(ending, Exception):
+                raise ending
+            return ending
+        if args[0] == "get":
+            return json.dumps({"title": "Console"} if args[1] == "title" else {"url": "https://console.cloud.google.com/auth/clients"})
+        return "ok"
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    return json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread")), calls
+
+
 @pytest.mark.asyncio
-async def test_raised_guard_refusal_keeps_resume_point(tool, monkeypatch):
+@pytest.mark.parametrize("note", ["", "\nThe step couldn't be recorded."])
+async def test_a_click_that_timed_out_may_have_run(tool, monkeypatch, note):
+    """Its client gave up and the browser may still be doing it. The answer comes back as text, not as an error raised."""
+    timed_out = browser_cli.render_model_result(browser_cli.CommandResult(-1, "", "", timed_out=True), redactions={})
+    result, calls = await _create_ends(tool, monkeypatch, timed_out + note)
+    assert result == {"ok": False, "error": (timed_out + note).removeprefix("Error: "), "steps": ["client-name"],
+                      "step": "client-create", "says": result["says"], "may_have_run": True}
+    assert calls[-1] == CREATE  # the page isn't looked at: the browser is busy, and what the click opened may show a secret
+
+
+def _answered(text):
+    return browser_cli.render_model_result(browser_cli.CommandResult(1, json.dumps({"success": False, "error": text}), ""),
+                                           redactions={})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer,says", [
+    (_answered("Operation timed out. The page may still be loading or the element may not exist."), browser_runtime.COMMAND_FAILED),
+    (_answered("CDP command timed out: Input.dispatchMouseEvent"), browser_runtime.COMMAND_FAILED),
+    (_answered("CDP response channel closed"), browser_runtime.COMMAND_FAILED),
+    (_answered("Evaluation error: Account 4417"), browser_runtime.COMMAND_FAILED),  # it can quote the page
+    (_answered(""), browser_runtime.COMMAND_FAILED),
+    # the click may have worked: only its answer was withheld
+    (browser_output_blanking.UNCHECKED, browser_output_blanking.UNCHECKED.removeprefix("Error: ")),
+])
+async def test_a_click_answered_with_an_error_may_have_run(tool, monkeypatch, answer, says):
+    result, calls = await _create_ends(tool, monkeypatch, answer)
+    assert result == {"ok": False, "error": says, "steps": ["client-name"],
+                      "step": "client-create", "says": result["says"], "may_have_run": True}
+    assert calls[-1] == CREATE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "Element not found. Verify the selector is correct and the element exists in the DOM.",
+    "Element not found: role=button",
+    "Element exists but is not visible. Wait for it to become visible or scroll it into view.",
+    "Element '#create' is covered by <div>Account 4417</div> at its click point, so the input would land on that element instead.",
+])
+async def test_a_click_with_no_target_to_act_on_is_a_miss(tool, monkeypatch, text):
+    """agent-browser says so before it presses, and what covers the target can hold the page's own words."""
+    result, _calls = await _create_ends(tool, monkeypatch, _answered(text))
+    assert (result["step"], "may_have_run" in result, "error" in result) == ("client-create", False, False)
+    assert result["saw"]["missing"] == CREATE[1] and "4417" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start_at,step", [(None, "project-page"), ("project-name", "project-name")])
+async def test_an_open_or_a_fill_answered_with_an_error_may_have_run(tool, monkeypatch, start_at, step):
+    looks = [] if start_at is None else ["Console", "https://console.cloud.google.com/projectcreate"]
+    result, _calls = await invoke(tool, monkeypatch, [*looks, _answered("CDP response channel closed")], start_at=start_at)
+    assert (result["step"], result["may_have_run"]) == (step, True)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_that_meets_a_busy_browser_keeps_trying(monkeypatch):
+    """A wait changes nothing on the page, so a client that gave up on it leaves nothing in doubt."""
+    busy = browser_cli.render_model_result(browser_cli.CommandResult(-1, "", "", timed_out=True), redactions={})
+    answers = [busy, busy, "ok"]
+
+    async def call(_args, **_kwargs):
+        return answers.pop(0)
+
+    monkeypatch.setattr(browser_run_steps, "_call", call)
+    monkeypatch.setattr(browser_run_steps, "_RETRY_PAUSE_S", 0)
+    step = {"id": "shown", "action": "wait_for", "selector": "#shown", "timeout": 30, "says": "Wait."}
+    assert await browser_run_steps._perform(step, "thread") == "ok" and answers == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,may_have_run", [
+    (_before_it_acts(browser_dom_write.DomWriteRefused("no_box")), False),
+    (browser_dom_write.DomWriteRefused("page_error"), True),
+    (_before_it_acts(BrowserSessionError(browser_control.PAGE_CHECK_REFUSED)), False),
+    (BrowserSessionError("the browser is no longer open"), True),
+])
+async def test_a_click_known_not_to_have_been_sent_is_the_step_to_do_next(tool, monkeypatch, error, may_have_run):
+    result, _calls = await _create_ends(tool, monkeypatch, error)
+    assert (result["steps"], result["step"], result["error"]) == (["client-name"], "client-create", str(error))
+    assert result.get("may_have_run", False) is may_have_run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_at,ran,step,may_have_run", [
+    (["click", 'role=button[name="Create"s]'], ["client-name"], "client-create", True),
+    # The click has returned, so the client exists: naming it again would make a second one.
+    (["get", "title"], ["client-name", "client-create"], "download-json", False),
+])
+async def test_a_click_that_ran_is_never_named_as_the_next_step(tool, monkeypatch, fails_at, ran, step, may_have_run):
+    calls = []
+    clicked = ["click", 'role=button[name="Create"s]']
+    monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
+
+    async def run_browser(thread_id, args, **kwargs):
+        calls.append(args)
+        if args == fails_at and (args == clicked or clicked in calls):
+            raise BrowserSessionError("the page took too long")
+        if args[0] == "get":
+            return json.dumps({"title": "Console"} if args[1] == "title" else {"url": "https://console.cloud.google.com/auth/clients"})
+        return "ok"
+
+    monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
+    result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
+    assert (result["steps"], result["step"], result.get("may_have_run", False)) == (ran, step, may_have_run)
+    assert calls.count(clicked) == 1
+
+
+SAVED_LOGIN = browser_control.PASSWORD_SAVED_LOGIN.format(site="https://accounts.example.test", username="alex")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [browser_control.PASSWORD_PAGE, SAVED_LOGIN])
+async def test_raised_guard_refusal_keeps_resume_point(tool, monkeypatch, refusal):
     monkeypatch.setattr(browser_runtime, "_check_installed", lambda: None)
     async def run_browser(*args, **kwargs):
-        raise BrowserSessionError(browser_control.PASSWORD_PAGE)
+        raise BrowserSessionError(refusal)
     monkeypatch.setattr(browser_runtime.PROCESS_OWNER, "run_browser", run_browser)
     result = json.loads(await tool.execute("google-setup/console-project", _thread_id="thread"))
-    assert result["message"] == browser_control.PASSWORD_PAGE
+    assert result["message"] == refusal
     assert result["start_at"] == "project-page" and not result["ok"]
 
 
@@ -142,7 +337,16 @@ async def test_raised_guard_refusal_keeps_resume_point(tool, monkeypatch):
 async def test_off_domain_stop_returns_safe_miss(tool, monkeypatch):
     result, _calls = await invoke(tool, monkeypatch, ["ok", "Elsewhere", "https://evil.example.test/path"])
 
-    assert result == {"ok": False, "step": "project-page", "says": "Open Google Cloud's project page.",
+    # The step ran, so it is listed and the next one is named with what that one needs.
+    assert result == {"ok": False, "steps": ["project-page"], "step": "project-name", "says": "Name the project CORSIA.",
+                      "saw": {"title": "Elsewhere", "url_path": "/path", "missing": 'role=textbox[name="Project name"]'}}
+
+
+@pytest.mark.asyncio
+async def test_off_domain_stop_after_the_last_step_names_no_step(tool, monkeypatch):
+    result, _calls = await invoke(tool, monkeypatch, ["ok", "Elsewhere", "https://evil.example.test/path"], start_at="project-ready")
+
+    assert result == {"ok": False, "steps": ["project-ready"],
                       "saw": {"title": "Elsewhere", "url_path": "/path", "missing": "action"}}
 
 
@@ -155,6 +359,8 @@ async def test_off_domain_stop_returns_safe_miss(tool, monkeypatch):
     (["ok", f"Error: {browser_control.PERSON_STEP_DECLINED}"], browser_control.PERSON_STEP_DECLINED, "project-name"),
     (["ok", "Console", f"Error: {browser_control.PERSON_STEP_DECLINED}"], browser_control.PERSON_STEP_DECLINED, "project-name"),
     ([f"Error: {browser_control.PASSWORD_DECLINED}"], browser_control.PASSWORD_DECLINED, "project-page"),
+    ([f"Error: {SAVED_LOGIN}"], SAVED_LOGIN, "project-page"),
+    (["ok", f"Error: {SAVED_LOGIN}"], SAVED_LOGIN, "project-name"),
 ])
 async def test_guard_refusals_keep_message_and_resume_point(tool, monkeypatch, responses, message, start_at):
     result, _calls = await invoke(tool, monkeypatch, responses)
@@ -166,8 +372,8 @@ async def test_guard_refusals_keep_message_and_resume_point(tool, monkeypatch, r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("start_at,expected", [("project-create", "project-ready"), ("project-ready", None)])
-async def test_post_step_refusal_resumes_after_completed_step(tool, monkeypatch, start_at, expected):
-    message = browser_control.PERSON_STEP
+@pytest.mark.parametrize("message", [browser_control.PERSON_STEP, SAVED_LOGIN])
+async def test_post_step_refusal_resumes_after_completed_step(tool, monkeypatch, start_at, expected, message):
     responses = (["Console", "https://console.cloud.google.com/home"] if start_at == "project-create" else []) + ["ok", f"Error: {message}"]
     result, _calls = await invoke(tool, monkeypatch, responses, start_at=start_at)
     assert result["message"] == message
@@ -183,7 +389,7 @@ async def test_action_timeouts(tool, monkeypatch):
     async def fake_run(args, **kwargs):
         calls.append((args, kwargs))
         return "Console" if args == ["get", "title"] else "https://console.cloud.google.com/home" if args == ["get", "url"] else "ok"
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     await tool.execute("google-setup/console-project", _thread_id="thread")
     await tool.execute("google-setup/console-client", start_at="download-wait", _thread_id="thread")
     commands = [(args, kwargs) for args, kwargs in calls if args[0] != "get"]
@@ -212,7 +418,7 @@ async def test_selector_wait_retries_until_success_or_deadline(tool, monkeypatch
         if args[0] == "wait":
             return responses.pop(0)
         return "Console" if args[1] == "title" else "https://console.cloud.google.com/home"
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     result = json.loads(await tool.execute("google-setup/console-project", start_at="project-ready", _thread_id="thread"))
     assert result["ok"] is success
     if not success:
@@ -230,7 +436,7 @@ async def test_start_at_resumes_from_named_step(tool, monkeypatch):
         calls.append(args)
         return "ok" if args[0] not in {"get"} else ("Console" if args[1] == "title" else "https://console.cloud.google.com/auth/clients")
 
-    monkeypatch.setattr(browser_run_steps, "_call", fake_run)
+    mock_call(monkeypatch, fake_run)
     result = json.loads(await tool.execute("google-setup/console-client", start_at="client-name", _thread_id="thread"))
 
     assert result["ok"] is True
@@ -357,7 +563,7 @@ async def test_installed_skill_runs_and_logs_origin(tmp_path, monkeypatch):
         {"id": "click", "says": "Click", "action": "click", "selector": "#go"}
     ]}), encoding="utf-8")
     calls = []
-    monkeypatch.setattr(browser_run_steps, "_call", page_at("https://example.com/", calls))
+    mock_call(monkeypatch, page_at("https://example.com/", calls))
     messages = []
     sink = browser_run_steps.logger.add(messages.append, format="{message}", level="INFO")
     try:

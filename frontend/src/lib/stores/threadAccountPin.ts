@@ -13,7 +13,7 @@ export const TURN_RUNNING = 'A turn is running; try again when it finishes.';
 const REFUSALS: Record<string, string> = {
 	account_change_requires_idle: TURN_RUNNING,
 };
-export const PIN_FAILED = "Couldn't switch accounts. Try again.";
+export const PIN_FAILED = "Couldn’t switch accounts. Try again.";
 
 /** The refusal's reason code, which the backend writes first in its detail (`<code>; <advice>`). */
 export function reasonOf(detail: unknown): string | null {

@@ -96,6 +96,7 @@ def install(tmp_path, monkeypatch) -> Lab:
     """Patch only the jail and policy lookups and seed one Turn."""
     from tests.test_cc_tool_result_echo_binding import _seed_thread
     from tools import host_access_gate, shell, shell_guard
+    from tools import shell_worktree_guard
 
     real_exec = asyncio.create_subprocess_exec
 
@@ -114,8 +115,8 @@ def install(tmp_path, monkeypatch) -> Lab:
     monkeypatch.setattr(shell, "is_safehouse_available", lambda: True)
     monkeypatch.setattr(shell, "safehouse_version_error", lambda: None)
     monkeypatch.setattr(shell, "is_path_allowed", lambda *_a, **_k: True)
-    monkeypatch.setattr(shell_guard, "list_registered_repo_policies", lambda: [])
-    monkeypatch.setattr(shell_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
+    monkeypatch.setattr(shell_worktree_guard, "list_registered_repo_policies", lambda: [])
+    monkeypatch.setattr(shell_worktree_guard, "get_allowed_dirs_rw", lambda: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_sandbox_add_dirs_rw", lambda _thread_id, policies=None: [tmp_path])
     monkeypatch.setattr(shell_guard, "get_allowed_dirs_ro", lambda policies=None: [])
     monkeypatch.setattr(shell_guard.shutil, "which", lambda _name: "/opt/homebrew/bin/safehouse")

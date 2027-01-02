@@ -193,7 +193,7 @@
 
 	.rollup-error {
 		font-size: var(--text-footnote);
-		color: var(--red);
+		color: var(--red-text);
 		padding: 4px 0;
 		margin: 0;
 	}

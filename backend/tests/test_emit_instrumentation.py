@@ -16,40 +16,42 @@ if _BACKEND_DIR not in sys.path:
 
 
 
-def test_session_started_emits_on_create(mock_posthog, monkeypatch):
-    from api import threads as sessions_mod
+def test_thread_started_emits_on_create(mock_posthog, monkeypatch):
+    from api import threads as threads_mod
 
     fake_user = {"id": "steve"}
-    fake_session = {
+    fake_thread = {
         "id": "sess-created",
         "user_id": "steve",
         "profile": "personal",
         "title": "Test",
         "model": None,
         "project_id": None,
-        "parent_session_id": None,
+        "parent_thread_id": None,
         "spawned_by": None,
         "created_at": "2026-06-17T00:00:00",
         "updated_at": "2026-06-17T00:00:00",
     }
 
     async def _fake_create_visible_fresh_thread(**kwargs):
-        return fake_session
+        return fake_thread
 
-    monkeypatch.setattr(sessions_mod, "authenticate", lambda token: fake_user)
+    async def _auth_stub(token):
+        return fake_user
+    monkeypatch.setattr(threads_mod, "authenticate_async", _auth_stub)
     monkeypatch.setattr(
-        sessions_mod,
+        threads_mod,
         "create_visible_fresh_thread",
         _fake_create_visible_fresh_thread,
     )
 
-    result = asyncio.run(sessions_mod.create_thread(
+    result = asyncio.run(threads_mod.create_thread(
         token="x", body={"profile": "personal", "title": "Test"},
     ))
     sid = result["thread_id"]
 
-    assert ("session.started", sid) in mock_posthog
-    props = mock_posthog.by_event("session.started")[0]
+    assert ("thread.started", sid) in mock_posthog
+    props = mock_posthog.by_event("thread.started")[0]
     assert props["project_id"] is None
 
 
@@ -111,7 +113,7 @@ def test_model_load_completed_emits(mock_posthog, monkeypatch):
          patch("core.agent.get_agent", new=AsyncMock(return_value=fake_agent)):
         _ctx.return_value.build_system_prompt.return_value = ""
         body = ns.ModelBody(model="qwen3-coder-30b")
-        asyncio.run(ns.load_model("srv-1", body))
+        asyncio.run(ns.load_model("srv-1", body, user={"token_kind": "session"}))
 
     events = [evt for evt, _sid in mock_posthog]
     assert "model.load.completed" in events
@@ -135,7 +137,7 @@ def test_model_load_failed_emits(mock_posthog, monkeypatch):
 
     body = ns.ModelBody(model="qwen3-coder-80b")
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(ns.load_model("srv-1", body))
+        asyncio.run(ns.load_model("srv-1", body, user={"token_kind": "session"}))
     assert exc_info.value.status_code == 507
 
     events = [evt for evt, _sid in mock_posthog]
@@ -178,8 +180,10 @@ def test_attachment_added_emits_on_upload(mock_posthog, monkeypatch, tmp_path):
     from fastapi import UploadFile
     import io
 
-    monkeypatch.setattr(uploads, "authenticate", lambda token: {"id": "steve"})
-    monkeypatch.setattr(uploads, "_thread_upload_root", lambda session_id, user_id: tmp_path)
+    async def _auth_stub(token):
+        return {"id": "steve"}
+    monkeypatch.setattr(uploads, "authenticate_async", _auth_stub)
+    monkeypatch.setattr(uploads, "_thread_upload_root", lambda thread_id, user_id: tmp_path)
     monkeypatch.setattr(uploads.registry_service, "register_upload", lambda *args, **kwargs: None)
 
     upload = UploadFile(

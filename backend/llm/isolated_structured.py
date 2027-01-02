@@ -8,12 +8,14 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, TypeVar, cast
+from typing import Any, Awaitable, Callable, TypeVar, cast
 from uuid import UUID
 
 from loguru import logger
 
 from connections.harness_process import killed_on_exit
+from infra.cache_write_split import split_from_columns
+from infra.db_async import run_in_db
 from llm.isolated_failure import (
     nonnegative_cost as _nonnegative_cost,
     nonnegative_count as _nonnegative_count,
@@ -22,12 +24,9 @@ from llm.isolated_failure import (
 from llm.isolated_contract import (
     DEFAULT_ISOLATED_TIMEOUT_SECONDS,
     IsolatedStructuredRequest,
-    IsolatedStructuredTelemetry,
-    IsolatedStructuredUsageCollector,
-    StructuredDispatchObserver,
-    StructuredRawResultObserver,
     TelemetrySink,
     _TelemetryAccumulator,
+    _capture_claude_telemetry,
     prepare_isolated_structured_request,
 )
 from llm.resolution import ExecutionTarget
@@ -167,6 +166,7 @@ def _capture_native_telemetry(
     for source, destination in token_fields.items():
         if source in usage:
             setattr(observed, destination, _nonnegative_count(usage[source]))
+    observed.cache_write_split = split_from_columns(usage)
     if any(getattr(observed, field) is not None for field in token_fields.values()):
         cost = _nonnegative_cost(usage.get("cost_usd"))
         # Native adapters use 0.0 both for free models and missing pricing.
@@ -187,40 +187,6 @@ def _capture_native_telemetry(
             observed.cost_source = "corsia_pricing"
 
 
-def _capture_claude_telemetry(
-    envelope: dict[str, Any],
-    target: ExecutionTarget,
-    request: "IsolatedStructuredRequest",
-) -> None:
-    observed = request._telemetry
-    model_usage = envelope.get("modelUsage")
-    if isinstance(model_usage, dict):
-        expected = target.expected_reported_model or target.transport_model
-        if isinstance(model_usage.get(expected), dict):
-            observed.reported_model = expected
-        elif len(model_usage) == 1:
-            sole_model, metadata = next(iter(model_usage.items()))
-            if isinstance(sole_model, str) and isinstance(metadata, dict):
-                observed.reported_model = sole_model
-
-    usage = envelope.get("usage")
-    if isinstance(usage, dict):
-        token_fields = {
-            "input_tokens": "prompt_tokens",
-            "output_tokens": "completion_tokens",
-            "cache_creation_input_tokens": "cache_creation_tokens",
-            "cache_read_input_tokens": "cache_read_tokens",
-            "total_tokens": "total_tokens",
-        }
-        for source, destination in token_fields.items():
-            if source in usage:
-                setattr(observed, destination, _nonnegative_count(usage[source]))
-    cost = _nonnegative_cost(envelope.get("total_cost_usd"))
-    if cost is not None:
-        observed.cost_usd = cost
-        observed.cost_source = "provider_reported"
-
-
 def _capture_codex_usage(
     usage: dict[str, Any],
     observed: _TelemetryAccumulator | None,
@@ -235,13 +201,13 @@ def _capture_codex_usage(
     token_fields = {
         "inputTokens": "prompt_tokens",
         "outputTokens": "completion_tokens",
-        "cacheCreationInputTokens": "cache_creation_tokens",
+        "cacheWriteInputTokens": "cache_creation_tokens",  # omitted: the protocol's 0, as in from_codex
         "cachedInputTokens": "cache_read_tokens",
         "totalTokens": "total_tokens",
     }
     for source, destination in token_fields.items():
-        if source in totals:
-            setattr(observed, destination, _nonnegative_count(totals[source]))
+        if source in totals or source == "cacheWriteInputTokens":
+            setattr(observed, destination, _nonnegative_count(totals.get(source, 0)))
 
 
 async def _validate_native_target(target: ExecutionTarget) -> ExecutionTarget:
@@ -257,7 +223,7 @@ def _make_provider_params(model: str) -> dict[str, Any]:
 
 
 async def _chat_completion(**kwargs):
-    from llm import chat_completion
+    from llm.router import chat_completion
 
     return await chat_completion(**kwargs)
 
@@ -894,10 +860,10 @@ async def _invoke_claude_code_structured(
     )
     from llm.isolated_admission import admit_structured, require_structured_write
     from connections.account_runtime import LaunchHomes
-    request = admit_structured(target, request)
+    request = await run_in_db(admit_structured, target, request)
     env = _claude_structured_env(request, clean_env=clean_env, claude_dir=cast(LaunchHomes, request.vendor_launch).claude_dir)
     with tempfile.TemporaryDirectory(prefix="corsia-isolated-cc-") as cwd:
-        require_structured_write(target, request)
+        await run_in_db(require_structured_write, target, request)
         process = await asyncio.create_subprocess_exec(
             binary,
             *_claude_structured_argv(target, request),
@@ -916,7 +882,7 @@ async def _invoke_claude_code_structured(
             async with killed_on_exit(process):
                 if request.dispatch_observer is not None:
                     await request.dispatch_observer()
-                require_structured_write(target, request)
+                await run_in_db(require_structured_write, target, request)
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(request.user_prompt.encode()),
                     timeout=request.timeout_seconds,
@@ -2072,8 +2038,7 @@ async def _invoke_codex_structured(
             f"Codex target is unavailable: {target.availability_reason or 'unknown'}"
         )
     from llm.isolated_admission import admit_structured
-
-    request = admit_structured(target, request)
+    request = await run_in_db(admit_structured, target, request)
     terminal = (terminal_factory or _new_terminal_future)()
     capture = _CodexInvocationCapture(request=request, terminal=terminal)
     from connections.account_operation import operation_home
@@ -2092,14 +2057,9 @@ async def _invoke_codex_structured(
                 request_log=[],
                 raw_messages=[],
             )
-        capture.session = _new_codex_invocation_session(
-            target,
-            request,
-            capture,
-            binary=binary,
-            working_dir=working_dir,
-            codex_home=codex_home,
-            session_factory=session_factory,
+        capture.session = await run_in_db(
+            _new_codex_invocation_session, target, request, capture, binary=binary,
+            working_dir=working_dir, codex_home=codex_home, session_factory=session_factory,
         )
         return await _run_codex_invocation(
             target,

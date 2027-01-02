@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
+from api.local_model_guard import free_model_name, require_person_for_model, require_person_for_setting
+from infra.auth import is_person_session, require_user
 from infra.db_async import run_in_db
 from infra.failure_reference import new_reference
 from infra.product_events import emit_product_event
 from infra.state.ws import notify_models_changed
 from llm import network_discovery as nd
+from llm.local_model_load import seat_lock
 from llm.providers import for_provider
 
 router = APIRouter(tags=["network-servers"])
@@ -32,7 +37,7 @@ async def lifecycle_action(server_id: str, action: str):
         raise HTTPException(400, detail=f"Invalid lifecycle action: {action}")
 
     server = await run_in_db(nd.get_server, server_id)
-    if not server:
+    if not server or (server.get("status") == "removed" and action != "stop"):
         raise HTTPException(404, detail="Server not found")
 
     provider = server.get("provider", "")
@@ -84,6 +89,31 @@ async def lifecycle_action(server_id: str, action: str):
     return result
 
 
+async def _require_stopped(server_id: str) -> None:
+    from llm.providers.omlx_supervisor import stop_confirmed
+
+    if not await stop_confirmed(server_id):
+        log.warning("Removing model server %s: its stop could not be confirmed", server_id)
+        raise HTTPException(500, detail="Couldn’t stop the model server. Try again.")
+
+
+@router.delete("/{server_id}")
+async def remove_server(server_id: str):
+    """Remove a server; safe to repeat. CORSIA's own must be confirmed stopped; a person's is never stopped."""
+    from llm.managed_omlx_binary import is_corsia_managed_server
+
+    server = await run_in_db(nd.get_server, server_id)
+    own = bool(server) and is_corsia_managed_server(server)
+    if own:
+        await _require_stopped(server_id)
+    if not await run_in_db(nd.remove_server, server_id):
+        raise HTTPException(404, detail="Server not found")
+    # A start already past its own check when the row went has spawned by now; later ones are refused.
+    if own:
+        await _require_stopped(server_id)
+    return {"ok": True, "server_id": server_id}
+
+
 @router.get("/{server_id}/settings")
 async def get_daemon_settings(server_id: str):
     server = await run_in_db(nd.get_server, server_id)
@@ -95,6 +125,80 @@ async def get_daemon_settings(server_id: str):
     if not result.get("ok"):
         raise HTTPException(503, detail=result.get("message", "Daemon unreachable"))
     return {k: v for k, v in result.items() if k != "ok"}
+
+
+async def _managed_server(server_id: str) -> dict:
+    """The server row when it is CORSIA's own managed oMLX; the person's own servers are refused."""
+    from llm.managed_omlx_binary import is_corsia_managed_server
+
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    if not is_corsia_managed_server(server):
+        raise HTTPException(403, detail="Agents manage only CORSIA's built-in local model server")
+    return server
+
+
+def _raise_unless_ok(result: dict) -> dict:
+    """A provider's answer without its ok flag, or its failure raised."""
+    if not result.get("ok"):
+        raise HTTPException(result.get("status", 502), detail=result.get("message", "Request failed"))
+    return {k: v for k, v in result.items() if k != "ok"}
+
+
+class ModelDownload(BaseModel):
+    repo_id: str
+
+
+@router.post("/{server_id}/models/download")
+async def download_daemon_model(server_id: str, body: ModelDownload, user: dict = Depends(require_user)):
+    """Have the server download any Hugging Face model by repo id; oMLX's answer carries the task id.
+
+    Follow the task with GET models/download/{task_id}, then refresh the list with
+    POST lifecycle/reload and read GET models. An agent gets a 403 when
+    this computer already has the model, or another repository's model has its name; the reason says which.
+    """
+    server = await _managed_server(server_id)
+    async with free_model_name(server, body.repo_id, user):
+        result = await for_provider(server["provider"]).start_model_download({"server_id": server_id}, body.repo_id)
+    emit_product_event(
+        "model", "agent_download", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
+    )
+    return _raise_unless_ok(result)
+
+
+@router.get("/{server_id}/models/download/{task_id}")
+async def read_daemon_model_download(server_id: str, task_id: str):
+    """The server's record of one model download: its status and sizes."""
+    server = await _managed_server(server_id)
+    return _raise_unless_ok(await for_provider(server["provider"]).read_download_task({"server_id": server_id}, task_id))
+
+
+@router.put("/{server_id}/settings")
+async def update_daemon_settings(server_id: str, body: dict, user: dict = Depends(require_user)):
+    """Change server-wide settings (flat JSON); read them back with GET settings.
+
+    Only CORSIA's managed server. Change a server-wide setting only while it has no active
+    requests (read it first). A cache change unloads every loaded model before oMLX answers
+    (``runtime_applied`` then lists ``cache``, with a ``note``); each reloads on its next
+    request. A 504 means oMLX got the change but did not answer: read the settings back
+    before sending it again. Keys, tokens, passwords, host, port, TLS and oMLX's sign-in
+    switches are refused. An agent can turn the cache on or off and size it, and change request,
+    memory and sampling settings; a refusal lists the names. Every other setting is the
+    person's to change, the cache folder included.
+    """
+    server = await _managed_server(server_id)
+    if not body:
+        raise HTTPException(400, detail="Body must be a non-empty JSON object")
+    module = for_provider(server["provider"])
+    if (reason := module.refused_setting(body)) is not None:
+        raise HTTPException(400, detail=reason)
+    require_person_for_setting(module.person_only_setting(body), user, server_id)
+    result = await module.save_global_settings({"server_id": server_id}, body)
+    emit_product_event(
+        "model", "agent_settings", properties={"server_id": server_id, "ok": bool(result.get("ok"))},
+    )
+    return _raise_unless_ok(result)
 
 
 @router.get("/{server_id}/models/{model_id:path}/runtime-info")
@@ -116,9 +220,28 @@ async def get_daemon_model_runtime_info(
     return {k: v for k, v in result.items() if k != "ok"}
 
 
+@router.get("/{server_id}/models/{model_id:path}/settings")
+async def get_daemon_model_settings(server_id: str, model_id: str):
+    """One model's saved per-model settings (output cap, idle timeout, pin and the rest): the read of what the PUT below writes."""
+    server = await run_in_db(nd.get_server, server_id)
+    if not server:
+        raise HTTPException(404, detail="Server not found")
+    provider_module = for_provider(server["provider"])
+    if not hasattr(provider_module, "get_model_settings"):
+        raise HTTPException(400, detail=f"{server['provider']} doesn't support per-model settings")
+    result = await provider_module.get_model_settings({"server_id": server_id}, model_id)
+    if not result.get("ok"):
+        status = result.get("status", 502)
+        if status in (404, 503):  # an unknown model, or the admin call's own fixed reason
+            raise HTTPException(status, detail=result.get("message"))
+        log.warning("Could not read model settings: %s", result.get("message"))
+        raise HTTPException(502, detail="Couldn’t read this model’s settings. Try again.")
+    return {k: v for k, v in result.items() if k != "ok"}
+
+
 @router.put("/{server_id}/models/{model_id:path}/settings")
 async def update_daemon_model_settings(
-    server_id: str, model_id: str, body: dict,
+    server_id: str, model_id: str, body: dict, user: dict = Depends(require_user),
 ):
     server = await run_in_db(nd.get_server, server_id)
     if not server:
@@ -127,7 +250,12 @@ async def update_daemon_model_settings(
         raise HTTPException(400, detail="Body must be a non-empty JSON object")
     cfg = {"server_id": server_id}
     provider_module = for_provider(server["provider"])
-    result = await provider_module.update_model_settings(cfg, model_id, body)
+    require_person_for_setting(provider_module.person_only_model_setting(body), user, server_id)
+    agent_pin = provider_module.pins(body) and not is_person_session(user)
+    async with seat_lock(server_id) if agent_pin else nullcontext():
+        if agent_pin:
+            await require_person_for_model(server, model_id, user)
+        result = await provider_module.update_model_settings(cfg, model_id, body)
     if not result.get("ok"):
         status = result.get("status", 502)
         log.warning("Could not save model settings: %s", result.get("message"))

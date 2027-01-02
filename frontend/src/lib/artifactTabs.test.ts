@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLoadSignal, applyOwnSave, applyRevisionCheck, closeTab, emptyWorkspace, getActiveTab, hasChangedTab, isTabChanged, openLegacyDiscussionTab, openSubagentTab, openTab, renameTab, resolveTabArtifact, restoreWorkspace, type RevisionCheck, type ThreadArtifactWorkspace } from './artifactTabs';
+import { applyLoadSignal, applyOwnSave, applyRevisionCheck, closeTab, consumeLanding, emptyWorkspace, getActiveTab, hasChangedTab, isTabChanged, openLegacyDiscussionTab, openSubagentTab, openTab, renameTab, resolveTabArtifact, restoreWorkspace, type RevisionCheck, type ThreadArtifactWorkspace } from './artifactTabs';
 
 function withTabs(...opens: { artifactId?: string | null; path: string; title: string }[]): ThreadArtifactWorkspace {
 	return opens.reduce((ws, input) => openTab(ws, input), emptyWorkspace());
@@ -284,6 +284,19 @@ describe('availability and relocation', () => {
 		expect(ws.tabs[0].status).toBe('loading');
 	});
 
+	it('keeps an unavailable tab settled when a load that began earlier answers late', () => {
+		let ws = withTabs({ artifactId: 'art-1', path: '/a.md', title: 'a' });
+		const instanceId = idOf(ws, '/a.md');
+		ws = applyRevisionCheck(ws, instanceId, found({ exists: false, revision: null }))!;
+		for (const status of ['loading', 'ready', 'error'] as const) {
+			expect(applyLoadSignal(ws, { instanceId, status, revision: 'r1' })).toBeNull();
+		}
+		// The file coming back still opens it, and the load that follows counts.
+		ws = applyRevisionCheck(ws, instanceId, found({ revision: 'r2' }))!;
+		ws = applyLoadSignal(ws, { instanceId, status: 'ready', revision: 'r2' })!;
+		expect(ws.tabs[0]).toMatchObject({ status: 'ready', loadedRevision: 'r2' });
+	});
+
 	it('flips between ready and readonly as write permission changes', () => {
 		let ws = withTabs({ path: '/a.md', title: 'a' });
 		const instanceId = idOf(ws, '/a.md');
@@ -388,5 +401,23 @@ describe('restoreWorkspace', () => {
 		expect(restoreWorkspace(null)).toBeNull();
 		expect(restoreWorkspace({ tabs: 'nope' })).toBeNull();
 		expect(restoreWorkspace({ tabs: [] })).toBeNull();
+	});
+});
+
+describe('a reply landing that names its thread', () => {
+	it('carries the named thread, replaces it on a later open of the same tab, and is consumed with the landing', () => {
+		let ws = openTab(emptyWorkspace(), { artifactId: 'doc', path: '/d.md', title: 'd', landOn: 'new-replies', landOnCommentId: 'a' });
+		const id = ws.activeTabId!;
+		expect(getActiveTab(ws)).toMatchObject({ landOn: 'new-replies', landOnCommentId: 'a' });
+		ws = openTab(ws, { artifactId: 'doc', path: '/d.md', title: 'd', landOn: 'new-replies', landOnCommentId: 'b' });
+		expect(ws.activeTabId).toBe(id);
+		expect(getActiveTab(ws)).toMatchObject({ landOn: 'new-replies', landOnCommentId: 'b' });
+		// A landing that names no thread drops the earlier one rather than reusing it.
+		ws = openTab(ws, { artifactId: 'doc', path: '/d.md', title: 'd', landOn: 'new-replies' });
+		expect(getActiveTab(ws)?.landOnCommentId).toBeUndefined();
+		ws = openTab(ws, { artifactId: 'doc', path: '/d.md', title: 'd', landOn: 'new-replies', landOnCommentId: 'b' });
+		ws = consumeLanding(ws, id)!;
+		expect(getActiveTab(ws)?.landOn).toBeUndefined();
+		expect(getActiveTab(ws)?.landOnCommentId).toBeUndefined();
 	});
 });

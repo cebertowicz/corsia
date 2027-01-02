@@ -6,14 +6,17 @@ import { forceParsing } from '@codemirror/language';
 import { GFM } from '@lezer/markdown';
 import { cursorCharLeft, cursorCharRight, deleteCharBackward, deleteCharForward } from '@codemirror/commands';
 import { commentMarks, setCommentRanges } from './comment-marks';
+import { PORTRAIT_IMAGE } from './markdown-image-portrait';
 import { commentRail } from './comment-rail';
+import { parseStored, storedTextExtension } from './stored-text';
 import { markdownLivePreview } from './markdown-live';
 import { installLinkTargetResolver } from '$lib/linkTargetResolver';
 import { placeTop } from '$lib/documentReadingPlace';
 import {
-	FAILED_IMAGE, imageContext, imageOpener, imageRequestAt, MISSING_IMAGE, NOT_AN_IMAGE, refreshMarkdownImages, resolveImagePath, UNAVAILABLE_IMAGE,
+	drawImage, FAILED_IMAGE, imageContext, imageOpener, imageRequestAt, MISSING_IMAGE, NOT_AN_IMAGE, refreshMarkdownImages, UNAVAILABLE_IMAGE,
 	type ImageContext, type OpenImageRequest,
 } from './markdown-image';
+import { resolveImagePath } from './markdown-image-source';
 
 const DOC_PATH = '/ws/notes/plan.md';
 const CONTEXT: ImageContext = { docPath: DOC_PATH, projectId: 'p1', token: 'tok' };
@@ -401,6 +404,57 @@ describe('markdown images in the live preview', () => {
 	});
 });
 
+describe('a portrait image in the live preview', () => {
+	const loaded = (selector: string, view: EditorView, size?: { width: number; height: number }) => {
+		const img = view.dom.querySelector<HTMLImageElement>(selector)!;
+		if (size) {
+			Object.defineProperty(img, 'naturalWidth', { value: size.width, configurable: true });
+			Object.defineProperty(img, 'naturalHeight', { value: size.height, configurable: true });
+		}
+		img.dispatchEvent(new Event('load'));
+		return img.closest<HTMLElement>('.cm-md-image, .cm-md-cell-image')!;
+	};
+
+	it('is marked once it has loaded taller than wide, and a landscape, square or unloaded one is not', () => {
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 1032, height: 2237 }).classList.contains(PORTRAIT_IMAGE)).toBe(true);
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 3780, height: 2625 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 500, height: 500 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		// Before the image loads (no natural size yet), and when it loads at no size, it renders as it always did.
+		expect(mount(DOC).dom.querySelector('.cm-md-image')!.classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		expect(loaded('.cm-md-image img', mount(DOC), { width: 0, height: 0 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+	});
+
+	it('follows the image when its file is replaced and loads again, and keeps the mark when the widget is reused', () => {
+		const view = mount(DOC);
+		const wrap = loaded('.cm-md-image img', view, { width: 786, height: 1704 });
+		expect(wrap.classList.contains(PORTRAIT_IMAGE)).toBe(true);
+		view.dispatch({ selection: { anchor: 0 } });
+		expect(view.dom.querySelector('.cm-md-image')).toBe(wrap);
+		expect(wrap.classList.contains(PORTRAIT_IMAGE)).toBe(true);
+		expect(loaded('.cm-md-image img', view, { width: 1600, height: 1000 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+	});
+
+	it('is never marked in an open table cell’s editor, so the same image is not a different size open and drawn', () => {
+		const cellEditor = document.createElement('div');
+		cellEditor.className = 'cm-md-cell-editor';
+		const wrap = document.createElement('div');
+		wrap.className = 'cm-md-image';
+		cellEditor.append(wrap);
+		document.body.append(cellEditor);
+		const img = drawImage(wrap, 'A phone', '/api/files/content?path=/ws/a.png').querySelector('img')!;
+		Object.defineProperty(img, 'naturalWidth', { value: 786 });
+		Object.defineProperty(img, 'naturalHeight', { value: 1704 });
+		img.dispatchEvent(new Event('load'));
+		expect(wrap.classList.contains(PORTRAIT_IMAGE)).toBe(false);
+		cellEditor.remove();
+	});
+
+	it('is never marked in a table cell', () => {
+		const view = mount('| Phone |\n| - |\n| ![A phone](img/a.png) |\n', 0);
+		expect(loaded('.cm-md-table td img', view, { width: 786, height: 1704 }).classList.contains(PORTRAIT_IMAGE)).toBe(false);
+	});
+});
+
 describe('images in a rendered table', () => {
 	const TABLE_DOC = ['# Shots', '', '| Phone | Desktop |', '| - | - |', '| ![A phone](img/a.png) | ![A desktop](/ws/other/b.png) |', ''].join('\n');
 	const cells = (view: EditorView) => [...view.dom.querySelectorAll<HTMLImageElement>('.cm-md-table td img')];
@@ -459,5 +513,30 @@ describe('links in a rendered table', () => {
 
 	it('leaves a cell link as written when the document has no path', () => {
 		expect(hrefs(mount(LINK_DOC, 0, null))[0]).toBe('../onboarding/steps.md#top');
+	});
+});
+
+describe('an image in a file with Windows line endings', () => {
+	const PIN = '![](shots/a.png)';
+	/** Twenty lines above the image: the file holds its markdown 21 characters further along than the editor draws it. */
+	const WINDOW_DOC = [...Array.from({ length: 20 }, (_, n) => `filler ${n + 1}`), '', PIN, '', 'after the image'].join('\r\n') + '\r\n';
+	/** The editor as the app opens such a file: plain line breaks to draw, and the record of how each is stored. */
+	function mountStored(opener: (request: OpenImageRequest) => void): EditorView {
+		const parsed = parseStored(WINDOW_DOC);
+		const view = new EditorView({
+			state: EditorState.create({ doc: parsed.text, extensions: [markdown({ extensions: GFM }), markdownLivePreview, imageContext.of(() => CONTEXT), storedTextExtension(WINDOW_DOC), imageOpener.of(opener)] }),
+			parent: document.body,
+		});
+		if (!forceParsing(view, view.state.doc.length, 1_000)) throw new Error('markdown parser did not finish');
+		views.push(view);
+		return view;
+	}
+	it('gives what opening the image a comment is on needs at the place the file holds its markdown', async () => {
+		const view = mountStored(vi.fn());
+		const img = view.dom.querySelector<HTMLImageElement>('.cm-md-image img')!;
+		Object.defineProperty(img, 'complete', { configurable: true, value: true });
+		Object.defineProperty(img, 'naturalWidth', { value: 640 });
+		const at = WINDOW_DOC.indexOf(PIN);
+		expect(await imageRequestAt(document.body, { from: at, to: at + PIN.length })).toMatchObject({ alt: '', from: at, to: at + PIN.length });
 	});
 });

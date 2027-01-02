@@ -7,9 +7,59 @@ import re
 import unicodedata
 from pathlib import Path
 
+from tools.macos_path_names import system_name, without_prefix
+
+# The most links a system follows in one path before it refuses to open it: 40 on Linux
+# (path_resolution(7)), 32 on macOS (MAXSYMLINKS in sys/param.h). A round of naming follows
+# at least one link, so a path that needs more rounds than this opens nothing.
+_MAX_LINKS = 40
+
 
 def canonical(path: Path) -> Path:
-    return path.expanduser().resolve(strict=False)
+    """Resolve links and give the path the name the system uses for that place.
+
+    A new name is resolved again, because links in it have not been followed yet.
+    """
+    place = without_prefix(path.expanduser())
+    for _ in range(_MAX_LINKS):
+        resolved = place.resolve(strict=False)
+        place = system_name(resolved)
+        if place == resolved:
+            return place
+    raise RuntimeError(f"Too many links in {path}")
+
+
+def links_followed(path: Path) -> frozenset[Path]:
+    """Every link the system follows on the way to ``path``, named by the folder that holds it.
+
+    A place that can't be read as a link is passed over, as ``canonical`` passes over it.
+    """
+    found: set[Path] = set()
+    pending = [absolute_unresolved(path)]
+    while pending:
+        written = without_prefix(pending.pop())
+        for entry in (written, *written.parents):
+            place = canonical(entry.parent) / entry.name
+            if place in found:
+                continue
+            try:
+                target = os.readlink(place)
+            except OSError:
+                continue
+            found.add(place)
+            pending.append(place.parent / target)
+    return frozenset(found)
+
+
+def is_missing(path: Path) -> bool:
+    """Whether nothing is at ``path``. A place that can't be looked at isn't known to be missing."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def absolute_unresolved(path: Path) -> Path:
@@ -25,12 +75,13 @@ def resolution_touches(root: Path, path: Path, *, loop_touches: bool = True) -> 
 
     An unresolved symlink loop counts as touching unless ``loop_touches`` is false.
     """
-    pending_path = absolute_unresolved(path)
-    current = Path(pending_path.anchor)
-    pending = list(pending_path.parts[1:])
+    current = Path("/")  # two leading slashes name the same place
+    pending = list(absolute_unresolved(path).parts[1:])
     symlink_hops = 0
 
     while pending:
+        if current == Path("/"):
+            pending = [*without_prefix(current.joinpath(*pending)).parts[1:], "."]
         part = pending.pop(0)
         if part in {"", "."}:
             continue
@@ -38,7 +89,7 @@ def resolution_touches(root: Path, path: Path, *, loop_touches: bool = True) -> 
             current = current.parent
             continue
 
-        candidate = current / part
+        candidate = system_name(current / part)
         if contains(root, candidate):
             return True
         try:
@@ -48,14 +99,13 @@ def resolution_touches(root: Path, path: Path, *, loop_touches: bool = True) -> 
             continue
 
         symlink_hops += 1
-        if symlink_hops > 40:
+        if symlink_hops > _MAX_LINKS:
             # An unresolved loop is not an ordinary protected path.
             return loop_touches
         if not target.is_absolute():
             target = candidate.parent / target
-        pending_path = target.joinpath(*pending)
-        current = Path(pending_path.anchor)
-        pending = list(pending_path.parts[1:])
+        current = Path("/")
+        pending = list(target.joinpath(*pending).parts[1:])
 
     return contains(root, current)
 
@@ -114,6 +164,7 @@ def denied_paths_in(text: str) -> tuple[Path, ...]:
 # ``cat: ../B/file: ...``, ``ls: cannot open directory '../B': ...``, ``mkdir: ... ‘../B/x’: ...``
 # or ``PermissionError: [Errno 13] Permission denied: '../B/file'`` (Ubuntu 24.04, bubblewrap 0.9.0).
 _LINUX_DENIAL = "Permission denied"
+_LINUX_READ_ONLY = "Read-only file system"  # a read-only bind, as for an instruction file
 # A quote opens only after a non-word character, so the apostrophe in ``can't`` never opens one.
 _LINUX_QUOTED = re.compile(r"(?<!\w)['‘]([^'’\r\n]+)['’]")
 
@@ -126,11 +177,12 @@ def linux_denied_paths_in(text: str, cwd: Path) -> tuple[Path, ...]:
     found: list[Path] = []
     for raw_line in text.splitlines():
         line = raw_line.strip()
-        if _LINUX_DENIAL not in line:
+        refusal = next((marker for marker in (_LINUX_DENIAL, _LINUX_READ_ONLY) if marker in line), None)
+        if refusal is None:
             continue
         candidates = _LINUX_QUOTED.findall(line)
-        if not candidates and line.endswith(f": {_LINUX_DENIAL}"):
-            field = line[: -len(f": {_LINUX_DENIAL}")].rpartition(": ")[2]
+        if not candidates and line.endswith(f": {refusal}"):
+            field = line[: -len(f": {refusal}")].rpartition(": ")[2]
             candidates = [field.rpartition(" ")[2]]  # sed: can't read ../B/file
         found.extend(canonical(cwd / candidate) for candidate in candidates if candidate.strip("/"))
     return tuple(dict.fromkeys(found))
