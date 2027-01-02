@@ -165,46 +165,40 @@ async def _render_warm_replay(
     from core.destination_preflight import attach_native_provider_fit_ledger
     from core.native_context_prefix import build_real_send_prefix
 
-    checkpoint_tail = candidates.checkpoint_tail
-    selections = (
-        (checkpoint_tail,)
-        if checkpoint_tail is not None
-        else (candidates.exact,)
+    selection = candidates.checkpoint_tail
+    if selection is None:
+        selection = candidates.exact
+    if selection is None:
+        raise ValueError("Native cache warm has no complete replay selection")
+    messages, prefix_info = await build_real_send_prefix(
+        agent=agent,
+        thread_id=thread_id,
+        turn_model=target.transport_model,
+        fresh_context=False,
+        project_id=project_id,
+        model_context_window=target.context_window,
+        replay_selection=selection,
+        tool_definitions=tool_defs,
+        selected_model=target.catalog_id,
     )
-    block_reason = None
-    for selection in selections:
-        if selection is None:
-            continue
-        messages, prefix_info = await build_real_send_prefix(
-            agent=agent,
-            thread_id=thread_id,
-            turn_model=target.transport_model,
-            fresh_context=False,
-            project_id=project_id,
-            model_context_window=target.context_window,
-            replay_selection=selection,
-            tool_definitions=tool_defs,
-            selected_model=target.catalog_id,
-        )
-        ledger = attach_native_provider_fit_ledger(
-            model=target.transport_model,
-            target_catalog_id=target.catalog_id,
-            proven_target_window_tokens=target.context_window,
-            messages=messages,
-            tools=list(tool_defs),
-            input_identity=f"warm:{thread_id}",
-            current_input=None,
-        ).fit_ledger
-        if ledger.fits:
-            from core.installed_context import persist_installed_delivery
+    ledger = attach_native_provider_fit_ledger(
+        model=target.transport_model,
+        target_catalog_id=target.catalog_id,
+        proven_target_window_tokens=target.context_window,
+        messages=messages,
+        tools=list(tool_defs),
+        input_identity=f"warm:{thread_id}",
+        current_input=None,
+    ).fit_ledger
+    if ledger.fits:
+        from core.installed_context import persist_installed_delivery
 
-            await run_in_db(
-                persist_installed_delivery, prefix_info.get("installed_context"),
-            )
-            return messages, prefix_info
-        block_reason = ledger.block_reason
-    if block_reason is not None:
-        raise ValueError(block_reason)
+        await run_in_db(
+            persist_installed_delivery, prefix_info.get("installed_context"),
+        )
+        return messages, prefix_info
+    if ledger.block_reason is not None:
+        raise ValueError(ledger.block_reason)
     raise ValueError("Native cache warm has no complete replay selection")
 
 
