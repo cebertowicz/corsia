@@ -13,14 +13,15 @@ import json
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import lru_cache
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from host_access import browser_cdp, browser_cdp_frames, browser_cli
-from host_access.browser_session_state import BrowserSessionError
+from host_access import browser_cdp, browser_cdp_frames, browser_cli, browser_saved_fills
+from host_access.browser_session_state import BrowserSessionError, BrowserSessionRecord
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
@@ -96,6 +97,21 @@ def application(script: str) -> dict[str, Any]:
     }
 
 
+async def admit(args: Sequence[str], record: BrowserSessionRecord, *, allowed: bool) -> bool:
+    """Whether ``args`` is an agent's eval of one script text, the one script form a saved sign-in admits, reviewed here.
+
+    ``allowed`` is False for the pane, CORSIA's own navigation and launch-time script configuration. Those, other eval
+    forms (a base64 or stdin script, extra arguments) and a session with a saved fill get no review and no admission.
+    The caller asks before it takes the action lock: a review can take tens of seconds, and the person's pane shares it.
+    """
+    if not (allowed and record.saved_sign_in and len(args) == 2 and args[0] == "eval" and not args[1].startswith("-")):
+        return False
+    if browser_saved_fills.saved_fill_session(record.thread_id, record.session):
+        return False
+    await check(record.thread_id, args[1])
+    return True
+
+
 async def resolve_target(thread_id: str) -> Any:
     """The one place the reviewer of a browser script is chosen."""
     from host_access import reviewer_target
@@ -150,6 +166,12 @@ async def _record(verdict: str, *, cached: bool, started: float) -> None:
     properties = {"verdict": verdict, "cached": cached, "policy_version": POLICY_VERSION,
                   "latency_ms": round((time.monotonic() - started) * 1000)}
     await asyncio.to_thread(emit_product_event, "browser_pane", "script_review", properties=properties)
+
+
+async def rendered(endpoint: str, result: browser_cli.CommandResult, render: Callable[[browser_cli.CommandResult], str]) -> str:
+    """A reviewed script's output as the agent gets it, never showing the page's sign-in cookies or passwords."""
+    checked = await blank_result(endpoint, result)
+    return WITHHELD if checked is None else render(checked)
 
 
 async def blank_result(endpoint: str, result: browser_cli.CommandResult) -> browser_cli.CommandResult | None:

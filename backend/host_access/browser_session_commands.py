@@ -73,8 +73,6 @@ def restart_notice(notices: dict[str, str], thread_id: str, notice: str | None) 
     return f"{restart} {notice}" if notice else restart
 
 
-
-
 def _script_config(config: dict) -> bool:
     """Refuse launch hooks and extensions from native config or the backend environment."""
     names = {"initscripts", "initscript", "extensions", "extension", "plugins", "enable", "restorecheckfn", "args"}
@@ -84,15 +82,6 @@ def _script_config(config: dict) -> bool:
            "AGENT_BROWSER_ENABLE", "AGENT_BROWSER_RESTORE_CHECK_FN")
     launch_args = os.environ.get("AGENT_BROWSER_ARGS", "").lower()
     return configured or any(os.environ.get(key) for key in env) or "--load-extension" in launch_args
-
-
-def _reviewed_script(args: Sequence[str], *, pane: bool, trusted_navigation: bool, config: dict) -> bool:
-    """An agent's eval of one script text, the one script form a saved sign-in admits after its review.
-
-    Other eval forms (a base64 or stdin script, extra arguments) and launch-time script configuration stay refused.
-    """
-    return (len(args) == 2 and args[0] == "eval" and not args[1].startswith("-") and not pane and
-            not trusted_navigation and not _script_config(config))
 
 
 def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = False, upload_dir: os.PathLike[str] | None = None) -> bool:
@@ -157,11 +146,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
             args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
         await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
         browser_grant_cleanup.require_unfenced(runtime, pane=pane)
-        reviewed = (runtime.record.saved_sign_in and _reviewed_script(args, pane=pane, trusted_navigation=trusted_navigation, config=config) and
-                    not browser_saved_fills.saved_fill_session(thread_id, runtime.record.session))
-        if reviewed:
-            # Before the action lock: a review can take tens of seconds, and the person's pane shares the lock.
-            await browser_script_review.check(thread_id, args[1])
+        reviewed = await browser_script_review.admit(args, runtime.record, allowed=not (pane or trusted_navigation or _script_config(config)))
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()
@@ -275,13 +260,8 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if access.saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, access.note)
         result = hidden
-    if blank:
-        # Behind the review, a reviewed script's output never shows the page's sign-in cookies or passwords.
-        checked = await browser_script_review.blank_result(endpoint, result)
-        if checked is None:
-            return _noted(browser_script_review.WITHHELD, access.note)
-        result = checked
-    rendered = owner._model_result(result, runtime.record)
+    rendered = (await browser_script_review.rendered(endpoint, result, lambda shown: owner._model_result(shown, runtime.record))
+                if blank else owner._model_result(result, runtime.record))
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
     if args[0] == "upload":
