@@ -26,6 +26,7 @@
 	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import { Button, ListRow, Spinner, StatePill, Toggle } from '$lib/components/ui';
 	import { LOCAL_ONLY_MODEL_GUIDANCE } from '$lib/setupLocalPresentation';
+	import { createRowActionFailure } from '$lib/rowActionFailure.svelte';
 
 	const { rows, disableRetry = false }: { rows: AiRow[]; disableRetry?: boolean } = $props();
 
@@ -45,13 +46,7 @@
 	const told = (row: AiRow) => (row.detail || row.reference || row.localOnly ? [row.error ? 'error' : 'detail'] : []);
 	const offered = (row: AiRow) => (row.confirm ? ['confirm'] : row.more ? ['more'] : []);
 
-	// What an extra action said when it failed, for the failure (its reference) it was pressed on.
-	// It stays until the next press is answered; each answer is a new object, so the same words are announced again.
-	let moreFailed = $state.raw<{ key: string; reference?: string; text: string } | null>(null);
-	async function runMore(row: AiRow, run: () => void | Promise<string>) {
-		const text = await run();
-		moreFailed = text ? { key: row.key, reference: row.reference, text } : null;
-	}
+	const moreFailure = createRowActionFailure();
 
 	// A press can remove the control that was pressed; focus then goes to its row's own control, if that has one to take it.
 	let list: HTMLElement;
@@ -84,10 +79,10 @@
 			</ListRow>
 			{#each told(row) as kind (kind)}<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner">{#if row.localOnly}<p class="detail">{LOCAL_ONLY_MODEL_GUIDANCE}</p>{/if}{#if row.detail}<p class="detail" class:err={row.error} role={row.error ? 'alert' : undefined} id="setup-row-detail-{row.key}">{row.detail}</p>{/if}{#if row.reference}<ErrorReference reference={row.reference} />{/if}</div></div>{/each}
 			{#each offered(row) as kind (kind)}
-				<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner"><div class="inrow">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={() => void runMore(row, item.run)}>{item.label}</Button>{/each}</div></div></div>
+				<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner"><div class="inrow">{#each row.confirm ?? row.more ?? [] as item (item.label)}<Button variant="chip" size="sm" onclick={() => void moreFailure.run(row, item.run)}>{item.label}</Button>{/each}</div></div></div>
 			{/each}
-			{#if moreFailed?.key === row.key && moreFailed.reference === row.reference}
-				<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner">{#key moreFailed}<p class="detail err" role="alert" in:fade={{ duration: ms('--dur-tight') }}>{moreFailed.text}</p>{/key}</div></div>
+			{#if moreFailure.of(row)}
+				<div class="disclosure" transition:disclosureMotion><div class="disclosure-inner">{#key moreFailure.of(row)}<p class="detail err" role="alert" in:fade={{ duration: ms('--dur-tight') }}>{moreFailure.of(row)?.text}</p>{/key}</div></div>
 			{/if}
 		</section>
 	{/each}

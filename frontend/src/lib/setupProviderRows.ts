@@ -65,8 +65,9 @@ export function setupLocalRow(input: LocalRowInput): LocalRow {
 		}
 		return { ...at('downloading'), meta, toggle, detail: stopFailed ? localStopFailed(stopFailed.reference) : undefined, error: Boolean(stopFailed), metaIsStatus: true, reference: stopFailed?.reference, reportable: Boolean(stopFailed) };
 	}
-	// Downloaded, and its server was turned off: the switch turns it back on.
-	if (source?.reason_code === 'not_running' && source.local_state === 'stopped') {
+	// Downloaded, and its server was turned off: the switch turns it back on. While CORSIA is still getting it
+	// ready, a server that isn't answering yet reads the same way, and that is not off.
+	if (!preparing && source?.reason_code === 'not_running' && source.local_state === 'stopped') {
 		return { ...at('off'), meta: `${model} · Off`, toggle: { on: false, run: (next) => { if (next) start(); } } };
 	}
 	// The download finished: the model is being listed and loaded, never offered for download again;

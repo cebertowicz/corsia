@@ -158,27 +158,27 @@
 	{:else if mode === 'endpoint'}
 		<p class="hint">Add a provider using the full web address it gives you.</p>
 
-		<Field label="Web address" hint="Use the address exactly as your provider gives it.">
-			<input placeholder="https://host.example.com/compatible-mode/v1" bind:value={endpointUrl} />
+		<Field label="Web address" labelFor="endpoint-url" hint="Use the address exactly as your provider gives it.">
+			<input id="endpoint-url" aria-describedby="endpoint-url-hint" placeholder="https://host.example.com/compatible-mode/v1" bind:value={endpointUrl} />
 		</Field>
-		<Field label="API key" hint="Stored on this computer only. Never shown again.">
-			<input type="password" placeholder="(leave empty when the web address needs no key)" bind:value={endpointKey} />
+		<Field label="API key" labelFor="endpoint-key" hint="Stored on this computer only. Never shown again.">
+			<input id="endpoint-key" aria-describedby="endpoint-key-hint" type="password" placeholder="(leave empty when the web address needs no key)" bind:value={endpointKey} />
 		</Field>
 		<button type="button" class="more-options" aria-expanded={showEndpointOptions} onclick={() => showEndpointOptions = !showEndpointOptions}>
 			{showEndpointOptions ? 'Fewer options' : 'More options'}
 		</button>
 		{#if showEndpointOptions}
-			<Field label="Connection type">
-				<select bind:value={endpointDialect}>
+			<Field label="Connection type" labelFor="endpoint-dialect">
+				<select id="endpoint-dialect" bind:value={endpointDialect}>
 					<option value="openai">OpenAI-compatible</option>
 					<option value="anthropic">Anthropic</option>
 				</select>
 			</Field>
-			<Field label="Model names" hint="Only needed when the provider does not list its models. One per line or comma-separated.">
-				<textarea rows="2" placeholder="model-one, model-two" bind:value={endpointModels}></textarea>
+			<Field label="Model names" labelFor="endpoint-models" hint="Only needed when the provider does not list its models. One per line or comma-separated.">
+				<textarea id="endpoint-models" aria-describedby="endpoint-models-hint" rows="2" placeholder="model-one, model-two" bind:value={endpointModels}></textarea>
 			</Field>
-			<Field label="Name">
-				<input placeholder="(optional — uses the address)" bind:value={endpointName} />
+			<Field label="Name" labelFor="endpoint-name">
+				<input id="endpoint-name" placeholder="(optional — uses the address)" bind:value={endpointName} />
 			</Field>
 		{/if}
 		{#if actionError}<p class="error-text" role="alert">{actionError}</p>{/if}
@@ -197,17 +197,17 @@
 	{:else}
 		<p class="hint">Add the local models oMLX already runs on {otherMac}.</p>
 
-		<Field label="Computer address">
-			<input placeholder="100.64.1.5  ·  macbook-m4.local" bind:value={remoteHost} />
+		<Field label="Computer address" labelFor="omlx-remote-host">
+			<input id="omlx-remote-host" placeholder="100.64.1.5  ·  macbook-m4.local" bind:value={remoteHost} />
 		</Field>
-		<Field label="Port" hint="leave empty for default ({defaultPort})">
-			<input placeholder={`${defaultPort}`} bind:value={remotePort} />
+		<Field label="Port" labelFor="omlx-remote-port" hint="leave empty for default ({defaultPort})">
+			<input id="omlx-remote-port" aria-describedby="omlx-remote-port-hint" placeholder={`${defaultPort}`} bind:value={remotePort} />
 		</Field>
 		<Field label={OMLX_KEY_LABEL} labelFor="omlx-remote-key" hint={OMLX_KEY_HINT}>
 			<input id="omlx-remote-key" aria-describedby="omlx-remote-key-hint" type="password" placeholder={OMLX_KEY_PLACEHOLDER} bind:value={remoteKey} />
 		</Field>
-		<Field label="Name">
-			<input placeholder="(optional — uses the address)" bind:value={remoteName} />
+		<Field label="Name" labelFor="omlx-remote-name">
+			<input id="omlx-remote-name" placeholder="(optional — uses the address)" bind:value={remoteName} />
 		</Field>
 		{#if actionError}<p class="error-text" role="alert">{actionError}</p>{/if}
 

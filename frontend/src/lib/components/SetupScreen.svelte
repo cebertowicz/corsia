@@ -20,7 +20,7 @@
 	import { cancelLocalDownload, sourceIsReady, type ModelSource } from '$lib/conductorSources';
 	import { stopLocalServer } from '$lib/conductorSourcesApi';
 	import { createSetupConnect, POLL_MS } from '$lib/setupConnect.svelte';
-	import { loadProviders, testedProviders, type ProviderEntry } from '$lib/stores/providers';
+	import { loadProviders, providers, testedProviders, type ProviderEntry } from '$lib/stores/providers';
 	import { on } from '$lib/ws/events';
 	import { connect } from '$lib/ws';
 	import { checkSetupModels, hasReadySetupModel, setupModelWorks, readySetupEndpoint, type SetupModel } from '$lib/setupModels';
@@ -117,7 +117,7 @@
 		if (!neverLocal) rows.push(withReportAction({ ...localRow, localOnly }, reportRows));
 		const provider = tested.find((test) => hasReadySetupModel(catalog.filter((row) => row.connection !== 'omlx' && row.connection !== 'claude-code' && row.connection !== 'codex'), [test]));
 		const ready = provider || endpoint;
-		rows.push({ key: 'api', name: 'API provider', meta: provider ? `${provider.source} · passed a test call` : endpoint ? `${endpoint.name} · added` : 'Pay as you go, with a key from Anthropic, OpenAI or another provider.', pill: ready ? { state: 'success', label: 'Ready' } : undefined, action: ready ? undefined : { label: 'Add provider', run: () => { showAdd = true; } } });
+		rows.push({ key: 'api', name: 'API provider', meta: provider ? `${$providers.find((entry) => entry.name === provider.source)?.label ?? provider.source} · passed a test call` : endpoint ? `${endpoint.name} · added` : 'Pay as you go, with a key from Anthropic, OpenAI or another provider.', pill: ready ? { state: 'success', label: 'Ready' } : undefined, action: ready ? undefined : { label: 'Add provider', run: () => { showAdd = true; } } });
 		return rows;
 	});
 	const finishNote = $derived(setupStartNote(canFinish, eligible && !neverLocal, localRow.phase, local?.download_eta_seconds));
