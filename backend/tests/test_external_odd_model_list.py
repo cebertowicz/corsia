@@ -242,14 +242,20 @@ def test_turning_on_an_odd_endpoint_rediscovers_and_keeps_its_rows(
 
 # ── test connection ──────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("shape, message", [
+    ("error-object", f"Reached, but model discovery failed: {_STORED_ERROR}"),
+    ("not-json", f"http://{_ODD_HOST}:8000/v1/models answered HTTP 200, but not with a model list"),
+])
 def test_test_connection_says_the_endpoint_answered_and_keeps_its_rows(
-    isolated_db, monkeypatch,
+    isolated_db, monkeypatch, shape: str, message: str,
 ) -> None:
     sid, router = _discovered(monkeypatch)
-    router.routes[("GET", _ODD_HOST)] = _reply(_NOT_A_LIST["error-object"])
-    answer = asyncio.run(check_external_server(sid, nd.get_server(sid)))
-    assert answer == {
-        "ok": False,
-        "message": f"http://{_ODD_HOST}:8000/v1/models answered HTTP 200, but not with a model list",
-    }
+    router.routes[("GET", _ODD_HOST)] = _reply(_NOT_A_LIST[shape])
+
+    async def run():
+        answer = await check_external_server(sid, nd.get_server(sid))
+        await asyncio.gather(*server_observation._PENDING)
+        return answer
+
+    assert asyncio.run(run()) == {"ok": False, "message": message}
     assert _rows(sid) == {"a": 1, "b": 1}

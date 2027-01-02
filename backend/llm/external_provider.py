@@ -26,6 +26,7 @@ import httpx
 
 from infra.database import write_transaction
 from infra.key_store_servers import resolve_server
+from llm.external_model_list import NotAModelList, read_model_list
 
 # Two endpoints serving one model (a vendor's pay-as-you-go key and its plan key)
 # each keep their own row, qualified by the endpoint.
@@ -126,41 +127,6 @@ def _capability_overrides(server: dict) -> dict:
         "supports_reasoning": 1 if meta.get("supports_reasoning") else 0,
         "declared_models": declared_model_ids(meta),
     }
-
-
-class NotAModelList(ValueError):
-    """An endpoint answered its model list call with something else."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "The endpoint answered, but not with a model list. Its saved models are kept. "
-            "Check its URL under Advanced, then use Test connection."
-        )
-
-
-def read_model_list(resp: httpx.Response) -> list[dict]:
-    """The entries with a model id in a 200 answer to the model list call.
-
-    The one reading shared by discovery, the health sweep and the endpoint
-    check. A list is an object whose ``data`` is a list; ``data: null``, or
-    ``"object": "list"`` with no ``data``, is an empty one. Anything else raises,
-    so it is never taken for an endpoint that dropped every model.
-    """
-    try:
-        body = resp.json()
-    except ValueError as exc:
-        raise NotAModelList from exc
-    if not isinstance(body, dict) or ("data" not in body and body.get("object") != "list"):
-        raise NotAModelList
-    entries = body.get("data")
-    if entries is None:
-        return []
-    if not isinstance(entries, list):
-        raise NotAModelList
-    return [
-        m for m in entries
-        if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]
-    ]
 
 
 async def fetch_external_models(

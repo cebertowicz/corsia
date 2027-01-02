@@ -14,6 +14,7 @@ import httpx
 from infra.db_async import run_in_db
 from infra.key_store_servers import resolve_server
 from llm.external_declared_models import LIST_UNSUPPORTED, declared_model_ids
+from llm.external_model_list import NotAModelList, read_model_list
 from llm.network_endpoints import external_probe_url
 from llm.server_observation import record_reachable, record_unreachable
 
@@ -22,8 +23,6 @@ log = logging.getLogger(__name__)
 
 def _listed_ids(server_id: str, resp: httpx.Response) -> set[str]:
     """The ids in a 200 answer; none, with a warning, when it is not a model list."""
-    from llm.external_provider import NotAModelList, read_model_list
-
     try:
         return {m["id"] for m in read_model_list(resp)}
     except NotAModelList:
