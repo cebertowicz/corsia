@@ -53,7 +53,7 @@
 /* An email draft's notes: the loud ones are EmailNotes.svelte, the quiet ones cm/email-header.ts. */
 .ed-wrap .cm-scroller { overscroll-behavior: contain; }
 .readonly-note { padding: 6px 10px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text-primary) 5%, transparent); color: var(--text-tertiary); font-size: var(--text-footnote); }
-.load-error { display: flex; flex-direction: column; gap: 8px; padding: 24px 4px; color: var(--text-secondary); }
+.load-error { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 24px 4px; color: var(--text-secondary); }
 .load-error p { margin: 0; font-size: var(--text-subhead); color: var(--red-text); font-weight: var(--fw-medium); }
 .load-error code { font-size: var(--text-caption); color: var(--text-tertiary); word-break: break-all; }
 /* The selection pill is shared in commentAnchors.css. */
