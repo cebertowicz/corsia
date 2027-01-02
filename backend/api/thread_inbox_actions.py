@@ -185,6 +185,8 @@ async def retry_thread_delivery_now(
             user={"id": user_id},
             role=str(message["role"]),
             metadata=metadata,
+            # The metadata only draws the files in chat; the model gets the ones passed here.
+            attachments=metadata.get("attachments"),
             # A concurrent second press lands on admission's duplicate path.
             input_id=retry_id,
             native_mode="event",

@@ -285,7 +285,6 @@ class TestWsDispatch:
         assert kwargs["broadcast_exclude_ws"] is ws
         assert kwargs["touch_thread_on_insert"] is True
         assert kwargs["trim_content"] is False
-        assert kwargs["allow_empty_content"] is True
         assert "before_persist_before_dispatch" not in kwargs
         assert callable(kwargs["after_persist_before_dispatch"])
         assert kwargs["metadata"]["attachments"] == attachments

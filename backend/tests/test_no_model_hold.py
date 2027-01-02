@@ -161,7 +161,6 @@ async def _send_held(thread_row, attachment, content="see attached"):
     return await service.send_thread_input(
         "t", thread_row, content, user={"id": "user-1"}, input_id="m1",
         native_mode="ws", ws=object(), attachments=[attachment],
-        allow_empty_content=not content,
     )
 
 
