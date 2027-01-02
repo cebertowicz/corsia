@@ -3,6 +3,7 @@
 A test on the connector's repository fact compares without case, the same as
 ``create`` validates it against the project's repositories: a webhook keeps
 the owner's and repository's casing, and the project's remotes are lowercase.
+A connector that declares the fact and not those repositories compares it exactly.
 A connector may declare other facts' comparison (``fact_comparison``): without
 case, or as a domain that also matches its subdomains. Names no connector.
 """
@@ -71,7 +72,7 @@ def comparisons(connector: str) -> dict[str, str]:
     if manifest is None:
         return {}
     declared = dict(manifest.fact_comparison)
-    if manifest.repository_fact:
+    if manifest.repository_fact and manifest.project_repositories:
         declared[manifest.repository_fact] = CASELESS
     return declared
 
