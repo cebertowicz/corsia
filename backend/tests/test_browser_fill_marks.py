@@ -77,9 +77,7 @@ def on_page(monkeypatch):
     (("network", "route", "https://example.com/*"), True, True),
     (("addinitscript", "x"), True, True),
     (("set", "headers", "{}"), True, True),
-    (("batch", "click @e1", "eval 1"), True, False),
-    (("batch", "click @e1", "network route *"), True, True),
-    (("batch", "click 'unclosed"), True, True),
+    (("batch", "click @e1", "eval 1"), True, True),
 ])
 def test_scripts_mark_their_document_and_lasting_changes_mark_the_session(args, document, session):
     assert marks.runs_script(args) is document
@@ -102,26 +100,6 @@ async def test_a_new_document_on_a_scripted_site_is_still_marked_by_its_site(on_
     on_page["page"] = ("L2", "example.com")
     assert not marks.scripted(THREAD, "L2")
     assert marks.site_marked(THREAD, "s1", "example.com")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("args", [
-    ("batch", "open https://example.com/b", "eval 1"),
-    ("batch", "tab 2", "eval 1"),
-    ("batch", "click @e1", "wait --fn window.ready"),
-    ("batch", "--bail", "back", "eval 1"),
-])
-async def test_a_batch_that_can_run_script_marks_the_whole_session(on_page, args):
-    # An earlier step can navigate or switch tabs, so the document a later script runs in isn't known in advance.
-    await marks.before_agent_command(THREAD, "s1", "ws://page", args)
-    assert marks.session_marked(THREAD, "s1") and not marks.session_marked(THREAD, "s2")
-
-
-@pytest.mark.asyncio
-async def test_a_batch_without_a_script_step_marks_nothing(on_page):
-    await marks.before_agent_command(THREAD, "s1", "ws://page", ("batch", "click @e1", "snapshot -i"))
-    assert not marks.session_marked(THREAD, "s1") and not marks.scripted(THREAD, "L1")
-    assert not marks.site_marked(THREAD, "s1", "example.com")
 
 
 @pytest.mark.asyncio

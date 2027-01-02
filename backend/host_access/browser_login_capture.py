@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 from host_access import browser_cdp, browser_fill_marks, browser_login_capture_queue as _queue_state, browser_page_watch
 from host_access.browser_cdp import CdpClient, PasswordProbe, RunCommand
 from host_access.browser_login_capture_cdp import frame_tree as _frame_tree, read_account, read_login
-from host_access.browser_login_capture_policy import is_submit, switches_tab, writes_value
+from host_access.browser_login_capture_policy import is_submit, writes_value
 from host_access.browser_login_capture_queue import QueueItem as _QueueItem, enqueue as _queue, tasks as _tasks
 from host_access.browser_page_watch import ANY_DOCUMENT as _ANY_DOCUMENT, NoWatch, PageWatch
 from host_access.browser_domain import registrable_domain
@@ -98,10 +98,6 @@ def _prune(thread_id: str) -> None:
         _threads.pop(thread_id, None)
 
 
-def _mark(thread_id: str, loader: str) -> None:
-    _state(thread_id).marks[loader] = None
-
-
 async def pages_before(runtime: Any, run: RunCommand, args: Sequence[str]) -> frozenset[str] | None:
     """The pages open before an agent command picks its own, for the watch here or the fill marks'; None if neither follows it."""
     if writes_value(args) or browser_fill_marks.runs_script(args):
@@ -122,13 +118,9 @@ async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str], profi
                        before: frozenset[str] | None = None) -> PageWatch:
     """Start rule 7's watch before an agent command runs; settle it before the pane gets the page back.
 
-    A command that can't type marks nothing. A batch that types and switches tabs marks every document. ``before``
-    is browser_page_watch.pages_open's list.
+    A command that can't type marks nothing. ``before`` is browser_page_watch.pages_open's list.
     """
     if not writes_value(args):
-        return NoWatch()
-    if switches_tab(args):
-        _mark(thread_id, _ANY_DOCUMENT)
         return NoWatch()
     state = _state(thread_id)
     marks, state.watches = state.marks, state.watches + 1  # a late settle can't mark the next session

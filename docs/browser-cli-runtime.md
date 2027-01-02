@@ -112,9 +112,10 @@ only to a session's first command.
 Every managed navigation URL uses the pane's shared normalizer before native setup
 or daemon admission: HTTP, HTTPS and `about:blank` only. The pinned 0.31.2 navigation
 forms are `open`/`goto`/`navigate`, `read`, `tab new`, `diff url` (both operands),
-`record start|restart`, `vitals`/`web-vitals` and `pushstate`, including commands
-nested in `batch`. Tool-scheduled navigation passes the same gate. Local files,
-including workspace documents and reviewed host files, are refused. Chrome also
+`record start|restart`, `vitals`/`web-vitals` and `pushstate`. `batch` is refused;
+the browser runs one command at a time. Tool-scheduled navigation passes the same
+gate. Local files, including workspace documents and reviewed host files, are
+refused. Chrome also
 blocks tested renderer links and location assignments from HTTP and `about:blank`
 to file URLs, and rejects HTTP-to-file redirects.
 

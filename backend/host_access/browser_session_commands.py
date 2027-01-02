@@ -146,8 +146,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
             args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
         await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
         browser_grant_cleanup.require_unfenced(runtime, pane=pane)
-        reviewed = runtime.record.saved_sign_in and await browser_script_review.admit(
-            args, runtime.record, allowed=not (pane or trusted_navigation or _script_config(config)))
+        reviewed = runtime.record.saved_sign_in and await browser_script_review.admit(args, runtime.record, allowed=not (pane or trusted_navigation or _script_config(config)))
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()
@@ -261,8 +260,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if access.saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, access.note)
         result = hidden
-    rendered = (await browser_script_review.rendered(endpoint, result, lambda shown: owner._model_result(shown, runtime.record))
-                if blank else owner._model_result(result, runtime.record))
+    rendered = (await browser_script_review.rendered(endpoint, result, lambda shown: owner._model_result(shown, runtime.record)) if blank else owner._model_result(result, runtime.record))
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
     if args[0] == "upload":
@@ -393,6 +391,8 @@ def _validate(thread_id: str, args: Sequence[str], timeout: float, show_window: 
         raise BrowserSessionError("browser command is invalid")
     if args[0] in {"close", "quit", "exit"}:
         raise BrowserSessionError("browser close requires owned session teardown")
+    if args[0] == "batch":
+        raise BrowserSessionError("run browser commands one at a time, not as a batch")
     if (args[0] in _COOKIE_COMMANDS or tuple(args[:2]) in _COOKIE_COMMANDS or
             any(arg.split("=", 1)[0] in {"--state", "--profile", "--restore", "--restore-save"} for arg in args)):
         raise BrowserSessionError(_SECRET_REFUSAL)

@@ -36,7 +36,7 @@ def _request_context(thread_id: str, actor_id: str | None) -> tuple[str, str | N
 
 async def _commit_fitting_switch(request: SwitchRequest):
     from infra.db_async import run_in_db
-    from thread.model import prepare_and_commit_model_switch
+    from thread.model import commit_prepared_model_switch
 
     user_id, actor_title = await run_in_db(
         _request_context, request.thread_id, request.actor_id,
@@ -48,14 +48,13 @@ async def _commit_fitting_switch(request: SwitchRequest):
     )
     if preparation is None:
         raise ModelSwitchConflict("pending model switch became current outside its owner")
-    return await prepare_and_commit_model_switch(
-        request.thread_id,
+    return await commit_prepared_model_switch(
+        preparation,
         request.destination_model,
         user_id=user_id,
         reason=request.reason,
         actor_thread_id=request.actor_id if request.actor_kind == "agent" else None,
         actor_title=actor_title,
-        _prepared=preparation,
     )
 
 
