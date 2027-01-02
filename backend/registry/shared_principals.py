@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Collection
+from typing import Callable, Collection, Iterator
 
 from loguru import logger
 
@@ -180,6 +180,40 @@ def unresolved_reason(unresolved: dict[str, str]) -> str:
     return "A project's folder can't be resolved, so this may be its file: " + "; ".join(dict.fromkeys(unresolved.values()))
 
 
+def _project_places(workspace: Path) -> Iterator[Path]:
+    """``projects/``, then where each link in it leads: a file there may be a project's.
+
+    The folder is listed only for a caller that ``projects/`` itself didn't answer.
+    """
+    projects = workspace.expanduser().resolve(strict=False) / "projects"
+    yield projects
+    yield from (Path(os.path.realpath(entry)) for entry in projects.glob("*") if entry.is_symlink())
+
+
+def scope_reader(*, workspace: Path, db) -> Callable[[Path | str], str | None]:
+    """Read the projects and their folders once, and return what places each recorded path.
+
+    It gives the scope a path is known to be in, or ``None`` when that can't be told.
+    ``document_project`` gives the workspace every path no project holds. Here one
+    that may be a project's is in no known scope, and neither is a path that now
+    resolves to another place than the one recorded.
+    """
+    root = workspace.expanduser().resolve(strict=False)
+    roots, places = project_roots(workspace=workspace, db=db), list(_project_places(workspace))
+
+    def known_scope(path: Path | str) -> str | None:
+        resolved = Path(os.path.realpath(path))
+        if resolved != Path(path):
+            return None
+        holding = project_holding(resolved, roots)
+        if holding is not None:
+            return holding[1]
+        may_be_a_projects = any(resolved.is_relative_to(place) for place in places)
+        return WORKSPACE_SCOPE if resolved.is_relative_to(root) and not may_be_a_projects else None
+
+    return known_scope
+
+
 def require_placed(path: Path, *, workspace: Path, db) -> None:
     """Refuse a new record for a file that may be an unresolved project's.
 
@@ -188,10 +222,7 @@ def require_placed(path: Path, *, workspace: Path, db) -> None:
     or place after the folder is put right.
     """
     resolved = Path(os.path.realpath(path))
-    projects = workspace.expanduser().resolve(strict=False) / "projects"
-    if not resolved.is_relative_to(projects) and not any(
-        resolved.is_relative_to(os.path.realpath(entry)) for entry in projects.glob("*") if entry.is_symlink()
-    ):
+    if not any(resolved.is_relative_to(place) for place in _project_places(workspace)):
         return
     roots, unresolved = project_folders(workspace=workspace, db=db)
     if unresolved and project_holding(resolved, roots) is None:

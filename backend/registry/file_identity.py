@@ -34,10 +34,16 @@ def external_identity_for_path(
 
 @dataclass(frozen=True, slots=True)
 class MovedFileRecovery:
-    """One missing identity a moved file may adopt, validated on disk beforehand."""
+    """One missing identity a moved file may adopt, validated on disk beforehand.
+
+    ``scope`` is the one both files were found in, and ``scope_row`` the name and path
+    its project's row had then, or ``None`` for the workspace.
+    """
 
     identity: dict[str, Any]
     move: dict[str, str | None]
+    scope: str
+    scope_row: tuple[str | None, str | None] | None
     by_promote: bool = False
 
 

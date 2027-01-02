@@ -39,9 +39,11 @@ from api.project_scaffolding import (  # noqa: F401
 from core.project_context import (
     project_context_filenames,
     project_row_folder,
+    project_row_place,
     resolve_project_paths,
 )
 from infra.workspace_paths import WorkspaceReference, looks_like_workspace_reference
+from registry.moved_files import note_folder_left
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -241,6 +243,19 @@ def _notify_project_update(user_id, renamed, updated_at):
         })
 
 
+def _checked_project_folder(raw: str) -> Path:
+    """The folder a project is pointed at; a 400 unless it is a real folder directly inside the projects folder."""
+    candidate = Path(raw).expanduser()
+    folder = candidate.resolve()
+    projects_root = (config.WORKSPACE / "projects").resolve(strict=False)
+    if candidate.is_symlink() or not folder.is_dir() or folder.parent != projects_root:
+        raise HTTPException(
+            400,
+            "Project path must be an existing folder directly inside the projects folder",
+        )
+    return folder
+
+
 @router.patch("/{project_id}")
 async def update_project(token: str, project_id: str, body: ProjectUpdate):
     """Update project fields."""
@@ -258,18 +273,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
         updates["accent_color"] = body.accent_color
     new_project_path = None
     if body.path is not None:
-        candidate_path = Path(body.path).expanduser()
-        projects_root = (config.WORKSPACE / "projects").resolve(strict=False)
-        new_project_path = candidate_path.resolve()
-        if (
-            candidate_path.is_symlink()
-            or not new_project_path.is_dir()
-            or new_project_path.parent != projects_root
-        ):
-            raise HTTPException(
-                400,
-                "Project path must be an existing folder directly inside the projects folder",
-            )
+        new_project_path = _checked_project_folder(body.path)
         updates["path"] = WorkspaceReference.from_path(
             new_project_path,
             config.WORKSPACE_SELECTION,
@@ -291,6 +295,7 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
         raise HTTPException(400, "No fields to update")
 
     def _update():
+        workspace_root = config.WORKSPACE.resolve(strict=False)
         with write_transaction(None, scope="project_update") as db:
             project = _get_project(project_id, db=db)
             if not project:
@@ -303,6 +308,10 @@ async def update_project(token: str, project_id: str, body: ProjectUpdate):
                 ).fetchone()
                 if clash:
                     return "duplicate"
+
+            left = project_row_place(workspace_root, project) if new_project_path else None
+            if left and left != new_project_path:
+                note_folder_left(db, project_id=project_id, folder=left)
 
             updates["updated_at"] = utc_now_iso()
             set_clause = ", ".join(f"{k} = ?" for k in updates)
