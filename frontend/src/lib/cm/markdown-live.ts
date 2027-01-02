@@ -1,10 +1,12 @@
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
-import { Facet, type EditorState, type Extension, type Range } from '@codemirror/state';
+import { type EditorState, type Extension, type Range } from '@codemirror/state';
 import type { SyntaxNodeRef } from '@lezer/common';
 import { mountMermaid, type MermaidMount } from '$lib/mermaid';
+import { hiddenSyntax } from './markdown-hidden';
 import { markdownImages, openSelectedImageOnEnter, renderableImage, selectImageOnClick } from './markdown-image';
-import { linkDecoration, openLinkOnAltEnter, openLinkOnClick } from './markdown-link';
+import { linkDecoration, openLinkOnAltEnter, openLinkOnClick, showAutolinkMarks } from './markdown-link';
+import { caretBesideAddress } from './markdown-link-caret';
 import { blockSource, isMermaidFence, mermaidSource } from './widget-blocks';
 import { BlockWidget, priorWidget, syntaxDecorationField } from './block-widget';
 import { markdownTableDecorations } from './widget-table';
@@ -69,9 +71,6 @@ function mermaidFence(node: SyntaxNodeRef, doc: EditorState['doc']): string | nu
 
 const HEADING = /^ATXHeading(\d)$/;
 
-/** On for an email draft, where `Name <address>` is the address itself: its brackets stay in view so typing lands outside them. */
-export const showAutolinkMarks = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
-
 /**
  * Hides markdown syntax marks so the doc reads as rendered prose. Marks stay
  * hidden regardless of cursor position — the rendered doc never reveals raw
@@ -98,6 +97,8 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
 					decos.push(Decoration.line({ class: `cm-md-h${hm[1]}` }).range(line.from));
 					return;
 				}
+				const syntax = hiddenSyntax(view.state, node);
+				if (syntax) return hide(syntax.from, syntax.to);
 				switch (name) {
 					case 'HeaderMark': {
 						const next = doc.sliceString(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to;
@@ -111,16 +112,6 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
 						hide(node.from, next);
 						break;
 					}
-					case 'EmphasisMark':
-					case 'StrikethroughMark':
-					case 'CodeMark':
-					case 'CodeInfo': // a fence's language name ("ts") is syntax too
-						hide(node.from, node.to);
-						break;
-					case 'Escape':
-						// A backslash escape shows the character it escapes, not the backslash, like every other mark here.
-						hide(node.from, node.from + 1);
-						break;
 					case 'InlineCode':
 						decos.push(Decoration.mark({ class: 'cm-md-inline-code' }).range(node.from, node.to));
 						break;
@@ -139,16 +130,6 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
 						if (renderableImage(view.state, node.node)) return false; // hidden and drawn by `markdown-image.ts`
 						decos.push(Decoration.mark({ class: 'cm-md-link' }).range(node.from, node.to)); // a web URL shows as a link, never fetched
 						break;
-					case 'LinkMark':
-						if (node.node.parent?.name === 'Autolink' && view.state.facet(showAutolinkMarks)) break;
-						hide(node.from, node.to);
-						break;
-					case 'URL': {
-						// Only a link's or image's target is syntax; a bare address or `<...>` autolink is the text itself.
-						const parent = node.node.parent?.name;
-						if (parent === 'Link' || parent === 'Image') hide(node.from, node.to);
-						break;
-					}
 					case 'FencedCode': {
 						if (mermaidFence(node, doc) !== null) return false; // rendered as a block widget instead
 						const a = doc.lineAt(node.from).number;
@@ -214,8 +195,9 @@ export const markdownLivePreview: Extension = [
 	openSelectedImageOnEnter,
 	openLinkOnClick,
 	openLinkOnAltEnter,
+	caretBesideAddress,
 	markdownCellEditing,
 	// A cell's own editor drops the same markdown syntax marks the document does, over the cell's own source, and draws its
 	// images as the document does: shown, with their markdown one unit the caret steps over and a delete removes whole.
-	cellEditorExtensions.of([markdownInlinePreview, markdownImages])
+	cellEditorExtensions.of([markdownInlinePreview, markdownImages, caretBesideAddress])
 ];

@@ -149,7 +149,7 @@ class CellEditors {
 		if (!clicked || !editor) return;
 		// The nearest place in the cell's text, so a press on padding or a border still leaves the caret where typing lands.
 		const at = editor.posAtCoords(clicked, false);
-		editor.dispatch({ selection: { anchor: at, head: at } });
+		editor.dispatch({ selection: { anchor: at, head: at }, userEvent: 'select.pointer' });
 	}
 
 	/**

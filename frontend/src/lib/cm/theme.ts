@@ -95,7 +95,7 @@ export const docTheme = EditorView.theme({
 	'.cm-md-table td': { whiteSpace: 'pre-wrap' },
 	// The open cell's editor sits in the cell, in place of its drawn content, and takes the cell's type and wrapping from it.
 	// It is an editing island inside the table, which the rule above makes read-only, so its content asks for editing back.
-	'.cm-md-cell-editor .cm-content, .cm-md-cell-editor .cm-content *': { WebkitUserModify: 'read-write' },
+	'.cm-md-cell-editor .cm-content, .cm-md-cell-editor .cm-content :not([contenteditable="false"])': { WebkitUserModify: 'read-write' },
 	'.cm-md-cell-editor .cm-editor': { height: 'auto', backgroundColor: 'transparent' },
 	'.cm-md-cell-editor .cm-scroller': { height: 'auto', overflow: 'hidden', lineHeight: 'inherit', fontFamily: 'inherit' },
 	'.cm-md-cell-editor .cm-content': { padding: '0', minHeight: '0', lineHeight: 'inherit', whiteSpace: 'inherit', overflowWrap: 'inherit', wordBreak: 'inherit' },
