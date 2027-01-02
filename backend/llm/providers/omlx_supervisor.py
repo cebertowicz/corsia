@@ -19,8 +19,7 @@ from llm.omlx_release import OMLX_VERSION
 from llm.providers import omlx_process as process
 from llm.providers import omlx_restart as restart
 from llm.providers import omlx_upgrade as upgrade
-from llm.providers.omlx_endpoints import _resolve_endpoint as _resolve_endpoint_via_freshness
-from llm.providers.omlx_endpoints import health_url
+from llm.providers.omlx_endpoints import _resolve_endpoint as _resolve_endpoint_via_freshness, health_url
 from llm.providers.omlx_settings import require_key
 from llm.providers.omlx_supervisor_endpoints import mark_endpoint_alive as _mark_endpoint_alive
 from llm.providers.omlx_supervisor_config import (
@@ -60,8 +59,8 @@ def _read_pid(server_id: str, *, host: str | None = None, port: int | None = Non
     return process.read_pid(RUNTIME_DIR, server_id, legacy_port_owner_pid=owner)
 
 
-def _write_pid(server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
-    process.write_pid(RUNTIME_DIR, server_id, pid, omlx_version=omlx_version)
+def _write_pid(sid: str, pid: int, *, omlx_version: str | None = None, started_with: dict | None = None) -> None:
+    process.write_pid(RUNTIME_DIR, sid, pid, omlx_version=omlx_version, started_with=started_with)
 
 
 def schedule_startup_upgrade(server_id: str, recorded: str | None = None) -> asyncio.Task | None:
@@ -287,7 +286,8 @@ async def _start_server(cfg: dict, sid: str, *, require_preload: bool) -> dict[s
     if isinstance(proc, dict):
         return proc
 
-    _write_pid(sid, proc.pid, omlx_version=OMLX_VERSION if managed else None)
+    _write_pid(sid, proc.pid, omlx_version=OMLX_VERSION if managed else None,
+               started_with={**settings, "port": int(port)} if managed else None)
     log.info("start_server: spawned omlx pid=%s for server_id=%s on %s:%s", proc.pid, sid, host, port)
 
     timeout_s = MANAGED_HEALTH_STARTUP_CAP_S if managed else DEFAULT_HEALTH_TIMEOUT_S

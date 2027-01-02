@@ -1,0 +1,1 @@
+- The CORSIA agent and project conductors can now look up a local model server's disk cache, memory, model loading, failed requests and answer speed, for a server CORSIA runs.

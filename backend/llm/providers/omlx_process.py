@@ -21,6 +21,7 @@ import psutil
 from infra.fs_durability import write_atomic
 from infra.process_start import start_time
 from llm.managed_omlx_binary import managed_omlx_executable, managed_omlx_install_error, omlx_command
+from llm.providers.omlx_spawn_settings import kept_settings
 
 
 log = logging.getLogger("llm.providers.omlx.process")
@@ -117,8 +118,9 @@ def is_recorded_process(runtime_dir: Path, pid: int) -> bool:
                for path in runtime_dir.glob("omlx-*.pid"))
 
 
-def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None) -> None:
-    """Bind the supervisor's spawn record to this process's start time and, for a managed server, its build."""
+def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str | None = None,
+              started_with: dict[str, Any] | None = None) -> None:
+    """Bind the spawn record to this process's start time and, for a managed server, its build and settings."""
     did_not_end(pid)
     try:
         proc = psutil.Process(pid)
@@ -127,9 +129,11 @@ def write_pid(runtime_dir: Path, server_id: str, pid: int, *, omlx_version: str 
         clear_pid(runtime_dir, server_id)
         return
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    record: dict[str, int | float | str] = {"pid": pid, "create_time": created, "started": started}
+    record: dict[str, Any] = {"pid": pid, "create_time": created, "started": started}
     if omlx_version is not None:
         record["omlx"] = omlx_version
+    if started_with is not None:
+        record["started_with"] = kept_settings(started_with)
     pid_path(runtime_dir, server_id).write_text(json.dumps(record))
 
 
