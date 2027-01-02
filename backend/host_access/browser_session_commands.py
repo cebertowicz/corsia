@@ -129,8 +129,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
     """Guard agent commands; a connected pane's own commands pass, so the person can leave a password page."""
     _validate(thread_id, args, timeout, show_window, pane)
     from host_access import browser_navigation
-    # Address checks can scan every process on the machine (browser_own_address), so they run off the loop.
-    args = await asyncio.to_thread(browser_navigation.normalize_command, args)
+    args = await asyncio.to_thread(browser_navigation.normalize_command, args)  # off the loop: an address check can scan every process
     if navigation_url is not None:
         normalized_url = await asyncio.to_thread(browser_navigation.normalize_url, navigation_url)
         if tuple(args) == ("eval", f"location.href = {json.dumps(navigation_url)}; 'navigating'"):
