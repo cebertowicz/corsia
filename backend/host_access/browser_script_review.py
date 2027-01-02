@@ -2,14 +2,13 @@
 
 A saved sign-in puts the person's cookies, and possibly a saved password, in the page, so an agent's
 `eval` there runs only once a reviewer has judged that the exact script text can't reach a password, card
-or sign-in token. Each verdict on a script text is kept for this backend process. After an allowed script
-runs, its output is checked for the page's cookie and password values as a second layer.
+or sign-in token. Each verdict on a script text is kept for this backend process. As a second layer, the
+page's cookie and password values, read before an allowed script runs and again after, are hidden in its output.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import time
 from collections import OrderedDict
@@ -20,7 +19,7 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from host_access import browser_cdp, browser_cdp_frames, browser_cli, browser_saved_fills
+from host_access import browser_cdp, browser_cdp_frames, browser_cli, browser_output_blanking, browser_saved_fills
 from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError, BrowserSessionRecord
 from infra.product_events import emit_product_event
 
@@ -44,7 +43,6 @@ REJECTED = ("This script was refused because it could reach a password, card or 
 UNCHECKED = "This script couldn't be checked, so it didn't run. Try again, or use the browser tools."
 WITHHELD = ("Error: The script ran, but its result was withheld because it couldn't be checked for "
             "saved passwords or sign-in cookies.")
-HIDDEN = "[hidden]"
 # Shorter cookie values (flags, counters, consent states) are not sign-in tokens and would blank common text.
 _MIN_COOKIE_CHARS = 8
 # Verdicts kept in memory, each reason at most 2,000 characters; a script whose verdict was dropped is reviewed again.
@@ -167,30 +165,51 @@ async def _record(verdict: str, *, cached: bool, started: float) -> None:
     await asyncio.to_thread(emit_product_event, "browser_pane", "script_review", properties=properties)
 
 
-async def rendered(endpoint: str, result: browser_cli.CommandResult, render: Callable[[browser_cli.CommandResult], str]) -> str:
-    """A reviewed script's output as the agent gets it, never showing the page's sign-in cookies or passwords."""
-    checked = await blank_result(endpoint, result)
-    return WITHHELD if checked is None else render(checked)
+async def secrets_before(endpoint: str, *, reviewed: bool) -> set[str] | None:
+    """What a reviewed script could read as it starts, since it can change the page or leave it; None when not reviewed.
+
+    A page whose values can't be read is refused here, before the script has done anything.
+    """
+    if not reviewed:
+        return None
+    secrets = await _read_secrets(endpoint)
+    if secrets is None:
+        raise BrowserSessionError(UNCHECKED)
+    return secrets
 
 
-async def blank_result(endpoint: str, result: browser_cli.CommandResult) -> browser_cli.CommandResult | None:
-    """The script's raw output with the page's secrets hidden; None when they couldn't be read.
+async def rendered(endpoint: str, result: browser_cli.CommandResult, before: set[str],
+                   render: Callable[[browser_cli.CommandResult], str]) -> str:
+    """A reviewed script's output as the agent gets it, never showing the page's sign-in cookies or passwords.
 
-    The raw output is blanked before it is rendered, so a value cut by the rendered output's length limit
-    can't leave part of itself behind. The read holds the session's action lock, so a page that stops answering
-    gets the time any browser command gets.
+    Hides what the page held before the script and what it holds now. The raw output is blanked before it is
+    rendered, so a value cut by the rendered output's length limit can't leave part of itself behind.
+    """
+    if not (result.stdout or result.stderr):
+        return render(result)  # nothing to hide, as after a timeout, so the page isn't waited on again
+    after = await _read_secrets(endpoint)
+    if after is None:
+        return WITHHELD
+    stdout, stderr = await asyncio.to_thread(
+        lambda: [browser_output_blanking.blank(text, before | after) for text in (result.stdout, result.stderr)])
+    return render(replace(result, stdout=stdout, stderr=stderr))
+
+
+async def _read_secrets(endpoint: str) -> set[str] | None:
+    """The page's secrets, or None when they couldn't be read.
+
+    The read holds the session's action lock, so a page that stops answering gets the time any browser command gets.
     """
     try:
-        secrets = await asyncio.wait_for(page_secrets(endpoint), COMMAND_TIMEOUT)
+        return await asyncio.wait_for(page_secrets(endpoint), COMMAND_TIMEOUT)
     except Exception as exc:
         log.warning("browser script output check failed (%s)", type(exc).__name__)
         return None
-    return replace(result, stdout=blank(result.stdout, secrets), stderr=blank(result.stderr, secrets))
 
 
 async def page_secrets(endpoint: str) -> set[str]:
     """The page's sign-in cookie values and current password values, in every frame; kept in memory only."""
-    async with browser_cdp.CdpClient(endpoint) as cdp:
+    async with browser_cdp.CdpClient(endpoint, max_size=browser_cdp.PAGE_PROBE_MAX_MESSAGE) as cdp:
         _found, documents = await browser_cdp_frames.search_page(cdp, _no_nodes, _every_frame)
         urls: set[str] = set()
         values: set[str] = set()
@@ -250,13 +269,3 @@ async def _password_values(session: browser_cdp_frames.Session) -> set[str]:
     finally:
         await session.call("Runtime.releaseObjectGroup", objectGroup=_OBJECT_GROUP)
     return values
-
-
-def blank(text: str, secrets: set[str]) -> str:
-    """Replace each secret, as written and as escaped inside a JSON string, with `[hidden]`."""
-    forms = set()
-    for secret in secrets:
-        forms |= {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
-    for form in sorted((form for form in forms if form), key=len, reverse=True):
-        text = text.replace(form, HIDDEN)
-    return text

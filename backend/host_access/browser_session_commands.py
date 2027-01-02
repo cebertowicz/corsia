@@ -156,10 +156,9 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         with nothing_sent():
             browser_grant_cleanup.require_unfenced(runtime, pane=pane)
             # Decided here because a saved fill may have held the lock, and set the limit, while this command waited.
-            filled = browser_saved_fills.saved_fill_session(thread_id, runtime.record.session)
-            if (saved_sign_in := runtime.record.saved_sign_in) or filled:
+            if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
                 upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
-                if (scripted := _script_config(config)) or not (trusted_navigation or reviewed and not filled or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
+                if (scripted := _script_config(config)) or not (trusted_navigation or reviewed and not browser_saved_fills.saved_fill_session(thread_id, runtime.record.session) or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
                     raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
         rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url, blank=reviewed)
         if (show_window or pane) and not rendered.startswith("Error:"):
@@ -218,6 +217,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if access.filled_field_visit else timeout
             # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
             await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
+        secrets = await browser_script_review.secrets_before(endpoint, reviewed=blank)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
     async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, agents, run=command, before=before, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
                 await browser_login_capture.agent_writes(thread_id, endpoint, agents, runtime.record.site_profile, before) as writes):
@@ -260,7 +260,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if access.saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, access.note)
         result = hidden
-    rendered = (await browser_script_review.rendered(endpoint, result, lambda shown: owner._model_result(shown, runtime.record)) if blank else owner._model_result(result, runtime.record))
+    rendered = (await browser_script_review.rendered(endpoint, result, secrets, lambda shown: owner._model_result(shown, runtime.record)) if secrets is not None else owner._model_result(result, runtime.record))
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
     if args[0] == "upload":

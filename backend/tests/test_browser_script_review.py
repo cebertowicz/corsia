@@ -1,10 +1,12 @@
 """An agent's script in a saved-sign-in session runs only after a credential-only review; its output is blanked."""
 import asyncio
+import html
 import json
+from urllib.parse import quote
 
 import pytest
 
-from host_access import browser_agent_verbs, browser_cdp, browser_launch, browser_saved_fills, browser_script_review as review
+from host_access import browser_agent_verbs, browser_cdp, browser_cli, browser_launch, browser_output_blanking, browser_saved_fills, browser_script_review as review
 from host_access import browser_sessions as sessions
 from host_access.browser_session_state import BrowserSessionError
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
@@ -133,13 +135,17 @@ async def test_a_reviewed_script_is_not_reviewed_again(synthetic_browser, monkey
     await synthetic_browser.owner.shutdown()
 
 
-def test_cache_is_bounded_and_keyed_by_policy_and_exact_text():
-    review._CACHE.clear()
-    for index in range(review._CACHE_SIZE + 5):
-        review._CACHE[review._cache_key(f"script {index}")] = ("allow", "ok")
-        if len(review._CACHE) > review._CACHE_SIZE:
-            review._CACHE.popitem(last=False)
-    assert len(review._CACHE) == review._CACHE_SIZE
+async def test_check_keeps_the_latest_verdicts_up_to_its_bound(monkeypatch, reviewer):
+    monkeypatch.setattr(review, "_CACHE_SIZE", 3)
+    reviewer["verdicts"] = [("allow", "ok")] * 6
+    for script in ("s0", "s1", "s2", "s0", "s3"):  # s0 is used again, so s1 is the oldest when s3 arrives
+        await review.check("t", script)
+    assert list(review._CACHE) == [review._cache_key(script) for script in ("s2", "s0", "s3")]
+    await review.check("t", "s1")
+    assert reviewer["scripts"] == ["s0", "s1", "s2", "s3", "s1"]
+
+
+def test_a_verdict_is_keyed_by_policy_and_exact_text():
     import hashlib
     expected = hashlib.sha256(("policy-v1" + "\0" + "a = 1").encode()).hexdigest()
     assert review._cache_key("a = 1") == expected != review._cache_key("a = 1 ")
@@ -330,8 +336,16 @@ class FakePage:
 
 async def test_page_secrets_reads_cookies_and_password_values_in_every_frame(monkeypatch):
     pages = []
-    monkeypatch.setattr(browser_cdp, "CdpClient", lambda endpoint, **kw: pages.append(FakePage(endpoint)) or pages[-1])
+    limits = []
+
+    def connect(endpoint, *, max_size):
+        limits.append(max_size)
+        pages.append(FakePage(endpoint))
+        return pages[-1]
+
+    monkeypatch.setattr(browser_cdp, "CdpClient", connect)
     secrets = await PAGE_SECRETS("ws://page")
+    assert limits == [browser_cdp.PAGE_PROBE_MAX_MESSAGE]  # a page the page check accepts is one this can read
     assert secrets == {COOKIE, FRAME_COOKIE, PASSWORD, FRAME_PASSWORD}
     cookie_calls = [params for _, method, params in pages[0].calls if method == "Network.getCookies"]
     assert cookie_calls == [{"urls": ["https://bank.test/account", "https://bank.test/inner",
@@ -340,22 +354,55 @@ async def test_page_secrets_reads_cookies_and_password_values_in_every_frame(mon
     assert released == {None, "frame-1"}
 
 
-def test_blank_replaces_values_in_plain_and_json_escaped_text_and_leaves_the_rest():
+def page_reads(monkeypatch, *reads):
+    """Each read of the page's values in turn; an exception is raised, and the last read repeats."""
+    left = list(reads)
+
+    async def page_values(_endpoint):
+        read = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(read, Exception):
+            raise read
+        return set(read)
+
+    monkeypatch.setattr(review, "page_secrets", page_values)
+
+
+async def shown(monkeypatch, text, values):
+    page_reads(monkeypatch, values)
+    return await review.rendered("ws://page", sessions.CommandResult(0, text, ""), set(), lambda result: result.stdout)
+
+
+async def test_values_are_hidden_in_plain_and_json_escaped_text_and_the_rest_stays(monkeypatch):
     text = f'Error: agent-browser command failed: {PASSWORD} and {json.dumps(FRAME_PASSWORD)} and {COOKIE}; title ok'
-    blanked = review.blank(text, {PASSWORD, FRAME_PASSWORD, COOKIE})
+    blanked = await shown(monkeypatch, text, {PASSWORD, FRAME_PASSWORD, COOKIE})
     assert blanked == 'Error: agent-browser command failed: [hidden] and "[hidden]" and [hidden]; title ok'
-    assert review.blank("nothing secret here", {PASSWORD}) == "nothing secret here"
+    assert await shown(monkeypatch, "nothing secret here", {PASSWORD}) == "nothing secret here"
+
+
+@pytest.mark.parametrize("written", [
+    lambda value: quote(value, safe=""),
+    lambda value: html.escape(value),
+    lambda value: json.dumps({"v": value}),
+    lambda value: json.dumps({"v": value}, ensure_ascii=False, separators=(",", ":")),
+], ids=["url", "html", "json", "json_stringify"])
+@pytest.mark.parametrize("value", ['ab"cd-9911', "ab\\cd-9911", "ab&c/d=9911", "caf\u00e9-pass-9"])
+async def test_a_value_is_hidden_however_the_script_returns_it(monkeypatch, value, written):
+    # agent-browser puts what the script returned inside its own JSON.
+    text = json.dumps({"success": True, "data": {"result": written(value)}})
+    blanked = json.loads(await shown(monkeypatch, text, {value}))["data"]["result"]
+    assert blanked == written("VALUE").replace("VALUE", browser_output_blanking.BLANK)
+
+
+async def test_a_very_short_password_leaves_the_result_readable(monkeypatch):
+    text = json.dumps({"success": True, "data": {"result": "data"}})
+    assert await shown(monkeypatch, text, {"a", "data"}) == text
 
 
 def _saved_eval_result(monkeypatch, synthetic_browser, reviewer, result, secrets):
     saved(monkeypatch)
     reviewer["verdicts"] = [("allow", "Reads the title.")]
     synthetic_browser.result = result
-
-    async def page_values(_endpoint):
-        return set(secrets)
-
-    monkeypatch.setattr(review, "page_secrets", page_values)
+    page_reads(monkeypatch, secrets)
 
 
 async def test_saved_session_eval_output_is_blanked(synthetic_browser, monkeypatch, reviewer):
@@ -387,14 +434,29 @@ async def test_long_output_is_blanked_before_it_is_cut(synthetic_browser, monkey
     await synthetic_browser.owner.shutdown()
 
 
-async def test_unreadable_page_values_withhold_the_output(synthetic_browser, monkeypatch, reviewer):
+@pytest.mark.parametrize("reads", [({COOKIE}, set()), (set(), {COOKIE})], ids=["gone_after", "new_after"])
+async def test_values_are_hidden_when_the_page_changes_while_the_script_runs(synthetic_browser, monkeypatch, reviewer, reads):
     stdout = json.dumps({"success": True, "data": {"result": COOKIE}})
     _saved_eval_result(monkeypatch, synthetic_browser, reviewer, sessions.CommandResult(0, stdout, ""), set())
+    page_reads(monkeypatch, *reads)
+    assert await synthetic_browser.owner.run("a", ["eval", "document.title"]) == "[hidden]"
+    await synthetic_browser.owner.shutdown()
 
-    async def unreadable(_endpoint):
-        raise BrowserSessionError("This page couldn't be checked")
 
-    monkeypatch.setattr(review, "page_secrets", unreadable)
+async def test_a_page_that_cannot_be_read_first_refuses_the_script_before_it_runs(synthetic_browser, monkeypatch, reviewer):
+    _saved_eval_result(monkeypatch, synthetic_browser, reviewer, sessions.CommandResult(0, "{}", ""), set())
+    page_reads(monkeypatch, BrowserSessionError("This page couldn't be checked"))
+    with pytest.raises(BrowserSessionError) as refused:
+        await synthetic_browser.owner.run("a", ["eval", "document.title"])
+    assert str(refused.value) == review.UNCHECKED and refused.value.may_have_run is False
+    assert not any(call[-2:] == ("eval", "document.title") for call in synthetic_browser.calls)
+    await synthetic_browser.owner.shutdown()
+
+
+async def test_a_page_that_cannot_be_read_afterwards_withholds_the_output(synthetic_browser, monkeypatch, reviewer):
+    stdout = json.dumps({"success": True, "data": {"result": COOKIE}})
+    _saved_eval_result(monkeypatch, synthetic_browser, reviewer, sessions.CommandResult(0, stdout, ""), set())
+    page_reads(monkeypatch, set(), BrowserSessionError("This page couldn't be checked"))
     assert await synthetic_browser.owner.run("a", ["eval", "document.title"]) == review.WITHHELD
     await synthetic_browser.owner.shutdown()
 
@@ -403,9 +465,12 @@ async def test_a_page_that_stops_answering_withholds_the_output(synthetic_browse
     stdout = json.dumps({"success": True, "data": {"result": COOKIE}})
     _saved_eval_result(monkeypatch, synthetic_browser, reviewer, sessions.CommandResult(0, stdout, ""), set())
 
-    stopped = []
+    reads, stopped = [], []
 
     async def silent(_endpoint):
+        reads.append(True)
+        if len(reads) == 1:
+            return set()
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -416,6 +481,23 @@ async def test_a_page_that_stops_answering_withholds_the_output(synthetic_browse
     monkeypatch.setattr(review, "COMMAND_TIMEOUT", 0.01)
     assert await synthetic_browser.owner.run("a", ["eval", "document.title"]) == review.WITHHELD
     assert stopped == [True]
+    await synthetic_browser.owner.shutdown()
+
+
+async def test_a_script_that_timed_out_is_not_followed_by_a_second_wait(synthetic_browser, monkeypatch, reviewer):
+    _saved_eval_result(monkeypatch, synthetic_browser, reviewer,
+                       sessions.CommandResult(-1, "", "", timed_out=True), set())
+
+    reads = []
+
+    async def asked(_endpoint):
+        reads.append(True)
+        return set()
+
+    monkeypatch.setattr(review, "page_secrets", asked)
+    rendered = await synthetic_browser.owner.run("a", ["eval", "document.title"])
+    assert rendered == f"Error: {browser_cli.BROWSER_BUSY}"
+    assert reads == [True]  # only the read before it ran
     await synthetic_browser.owner.shutdown()
 
 
