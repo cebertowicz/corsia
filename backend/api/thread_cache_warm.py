@@ -118,15 +118,13 @@ async def _build_warm_prefix(
     thread_context: dict | None = None,
 ):
     from core.agent import get_agent
-    from core.native_context_prefix import _freeze_tool_definitions
+    from core.native_context_prefix import native_tool_definitions
     from llm.base import sanitize_empty_content, sanitize_messages
     from llm.providers.omlx import make_prompt_extra_body
     from llm.reasoning_config import reasoning_config_for_model
-    import tools.confined_reads as confined_reads
 
     agent = await get_agent()
-    await agent._connect_mcp()
-    tool_defs = _freeze_tool_definitions(await confined_reads.advertised(agent.tools, thread_context))
+    tool_defs = await native_tool_definitions(thread_context)
     wire_tool_defs = list(tool_defs)
     candidates, eager_checkpoint_id, pending_opening = await run_in_db(
         _warm_replay_candidates, thread_id, target.catalog_id,

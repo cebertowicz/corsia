@@ -167,15 +167,9 @@ async def next_turn_context_snapshot(
 
     tool_definitions: tuple[dict, ...] = ()
     if provider == "native":
-        from core.agent import get_agent
-        from core.native_context_prefix import _freeze_tool_definitions
-        import tools.confined_reads as confined_reads
+        from core.native_context_prefix import native_tool_definitions
 
-        agent = await get_agent()
-        await agent._connect_mcp()
-        tool_definitions = _freeze_tool_definitions(
-            await confined_reads.advertised(agent.tools, dict(selected_thread_row))
-        )
+        tool_definitions = await native_tool_definitions(dict(selected_thread_row))
     elif provider in {"cc", "codex"}:
         # Same catalog-filtered ledger Native uses, built from a throwaway
         # registry so this never starts or touches the Native singleton/MCP
