@@ -20,7 +20,13 @@ _CODE_RE = re.compile(
     rf"{_CODE_START}[0-?]*+[ -/]*+[@-~]|{_ESCAPE}[()][0-9AB]|{_ESCAPE}[=>78]"
     rf"|(?P<words>{_ESCAPE}\][^\x07\x1b\\\r\n]*+)(?:\x07|\\++(?:u0007|x07|007|a)|{_WORDS_END})"
 )
+# Every code holds one of these. Looking for them first costs far less than the pattern, and most text has none.
+_SIGNS = ("\x1b", "\x9b", "\\u001", "\\u009", "\\x1", "\\x9", "\\033", "\\e")
 _MARKER_RE = re.compile(r"\[REDACTED\]?")
+
+
+def _codes(text: str) -> list[re.Match[str]]:
+    return [*_CODE_RE.finditer(text)] if any(sign in text for sign in _SIGNS) else []
 
 
 def spans_with_codes(text: str, find: Callable[[str], Spans]) -> Spans | None:
@@ -28,7 +34,7 @@ def spans_with_codes(text: str, find: Callable[[str], Spans]) -> Spans | None:
 
     None when the text holds no terminal code.
     """
-    codes = [*_CODE_RE.finditer(text)]
+    codes = _codes(text)
     if not codes:
         return None
     spans = _as_shown(text, [code.span() for code in codes], find)
