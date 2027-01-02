@@ -94,7 +94,7 @@ describe('Local model row while setup is still getting it ready', () => {
 		expect(host.textContent).not.toContain('finishes downloading');
 	});
 
-	it('keeps a failed start on the row, never Off, through Retry, and reads Off once it is turned off', async () => {
+	it('keeps a failed start on the row, never Off, through Retry, and forgets it once the model works', async () => {
 		let answer: () => Promise<Response> = async () => { throw new TypeError('Failed to fetch'); };
 		let ready = false;
 		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -136,12 +136,12 @@ describe('Local model row while setup is still getting it ready', () => {
 		refuse(); await settle(); await settle();
 		failed();
 
-		// It came up by itself later and the person turned it off: that is Off, not the old failure.
+		// It came up by itself later, then was turned off in another window: that is Off, not the old failure.
 		ready = true;
 		window.dispatchEvent(new Event('focus'));
 		await vi.waitFor(() => expect(row().textContent).toContain('Ready'));
 		ready = false;
-		toggle()!.click();
+		window.dispatchEvent(new Event('focus'));
 		await vi.waitFor(() => expect(row().textContent).toContain('Local model · Off'));
 		expect(button('Retry')).toBeUndefined();
 	});

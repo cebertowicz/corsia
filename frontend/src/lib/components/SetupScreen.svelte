@@ -237,8 +237,8 @@
 		if (!current) return;
 		const stopped = await stopLocalServer().catch(() => ({ ok: false, ref: undefined }));
 		localOffFailed = stopped.ok ? undefined : { reference: stopped.ref };
-		// It did stop: known before the check, so a check that fails keeps it off. An earlier failed start is no longer why it isn't running.
-		if (stopped.ok) { localStartError = ''; localStartReference = ''; startFix = undefined; sources = withLocalOff(sources); catalog = catalog.filter((row) => row.connection !== 'omlx'); }
+		// It did stop: known before the check, so a check that fails keeps it off.
+		if (stopped.ok) { sources = withLocalOff(sources); catalog = catalog.filter((row) => row.connection !== 'omlx'); }
 		await refreshSources();
 	}
 	async function connectToAnotherComputer() {
@@ -346,6 +346,8 @@
 		}, POLL_MS);
 		return () => clearInterval(timer);
 	});
+	// The model works, so an earlier failed start is no longer why it isn't running if it stops later.
+	$effect(() => { if (localReady && localStartError) { localStartError = ''; localStartReference = ''; startFix = undefined; } });
 	$effect(() => (page === 'connect' ? remote.start() : undefined));
 	let localAutoStarted = false; // a failed Claude Code or Codex sign-in can leave no model when the installer skipped the free download: start it without a click
 	$effect(() => {
