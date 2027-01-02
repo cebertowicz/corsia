@@ -31,26 +31,30 @@ function heldParts(state: EditorState, link: SyntaxNode): Held[] {
 	return title ? [before, part(name, title.from + 1), part(title.to - 1, link.to)] : [before, part(name, link.to)];
 }
 
-/** Whether nothing of a link is left on screen, its name or its title, once what is drawn from `from` to `to` is gone. A space alone is nothing to see. */
-function nothingDrawn(state: EditorState, link: SyntaxNode, from = -1, to = -1): boolean {
-	const gone = [{ from, to }];
-	let picture = false;
-	link.cursor().iterate((node) => {
-		if (node.name === 'Image' && renderableImage(state, node.node)) {
-			picture ||= from > node.from || to < node.to;
-			gone.push({ from: node.from, to: node.to });
-			return false;
-		}
-		const syntax = hiddenSyntax(state, node);
-		if (syntax) gone.push(syntax);
-		gone.push(...heldParts(state, node.node));
+/** Where something is on screen from `from` to `to`: each character drawn that is not a space, and each drawn picture. */
+function drawnPlaces(state: EditorState, from: number, to: number): number[] {
+	const hidden: Array<{ from: number; to: number }> = [], places: number[] = [], text = state.sliceDoc(from, to);
+	syntaxTree(state).iterate({
+		from, to,
+		enter: (node) => {
+			// The walk also visits what only touches the stretch, such as a picture right beside a link.
+			if (node.from >= to || node.to <= from) return false;
+			if (node.name === 'Image' && renderableImage(state, node.node)) {
+				if (node.from >= from) places.push(node.from);
+				hidden.push({ from: node.from, to: node.to });
+				return false;
+			}
+			const syntax = hiddenSyntax(state, node);
+			if (syntax) hidden.push(syntax);
+			hidden.push(...heldParts(state, node.node));
+		},
 	});
-	let at = link.from, left = '';
-	for (const part of gone.sort((a, b) => a.from - b.from)) {
-		if (part.from > at) left += state.sliceDoc(at, Math.min(part.from, link.to));
+	let at = from;
+	for (const part of [...hidden.sort((a, b) => a.from - b.from), { from: to, to }]) {
+		for (; at < Math.min(part.from, to); at++) if (text[at - from].trim()) places.push(at);
 		at = Math.max(at, part.to);
 	}
-	return !picture && !(left + state.sliceDoc(Math.min(at, link.to), link.to)).trim();
+	return places;
 }
 
 /** The held stretch beside or around `at` that `test` picks. */
@@ -72,7 +76,7 @@ const closingTo = (state: EditorState, at: number) => heldAt(state, at, (part) =
 /** The nearest place before or after `at` with no held stretch between it and the text drawn on that side, or inside a link with nothing drawn, for a delete to take. */
 function drawnFrom(state: EditorState, at: number, dir: -1 | 1): number {
 	for (let part; (part = heldAt(state, at, (p) => (dir < 0 ? p.to : p.from) === at)); at = dir < 0 ? part.from : part.to) {
-		if (part.opens === dir < 0 && nothingDrawn(state, part.link)) break;
+		if (part.opens === dir < 0 && !drawnPlaces(state, part.link.from, part.link.to).length) break;
 	}
 	return at;
 }
@@ -114,31 +118,24 @@ const caretOutsideAddress = EditorState.transactionFilter.of((tr) => {
 	return selection.eq(next) ? tr : [tr, { selection: EditorSelection.create([selection]) }];
 });
 
-/**
- * The parts of a range a reader's edit takes: all of a link it leaves nothing of on screen, and nothing of its address or marks
- * otherwise. With `renames`, text takes the range's place, so a link whose name alone is covered stays, for its new name.
- */
-function withoutHeld(state: EditorState, from: number, to: number, renames: boolean): Array<{ from: number; to: number }> {
-	let kept: Held[] = [], start = from, end = to;
-	syntaxTree(state).iterate({
-		from, to,
-		enter: () => undefined,
-		// On the way out, so a picture taken from inside a link counts towards the link around it.
-		leave: ({ node }) => {
-			const parts = heldParts(state, node);
-			if (!parts.length) return;
-			// An `<address>` is its own name, so with all of it gone there is no name left to type a new one into.
-			const reached = start < node.to && end > node.from && (!renames || parts[0].bare || start <= node.from);
-			if (!reached || !nothingDrawn(state, node, start, end)) { kept.push(...parts); return; }
-			start = Math.min(start, node.from);
-			end = Math.max(end, node.to);
-			// An address inside this link, such as that of a picture with no description, goes with it.
-			kept = kept.filter((part) => part.to <= node.from || part.from >= node.to);
-		},
-	});
-	const taken: Array<{ from: number; to: number }> = [];
+/** The parts of a range a reader's edit takes: all of each link in `goes`, and nothing of any other link's address or marks. */
+function withoutHeld(state: EditorState, from: number, to: number, goes: SyntaxNode[] = []): Array<{ from: number; to: number }> {
+	const whole = new Set<number>(), held: Held[] = [], taken: Array<{ from: number; to: number }> = [];
+	let start = from, end = to;
+	for (const link of goes) {
+		if (link.from >= to || link.to <= from) continue;
+		whole.add(link.from);
+		start = Math.min(start, link.from);
+		end = Math.max(end, link.to);
+	}
+	syntaxTree(state).iterate({ from: start, to: end, enter: ({ node }) => {
+		const parts = heldParts(state, node);
+		// No two links, pictures or addresses start at one place. What is inside one that goes, goes with it.
+		if (parts.length && whole.has(node.from)) return false;
+		held.push(...parts);
+	} });
 	let at = start;
-	for (const part of kept.sort((a, b) => a.from - b.from)) {
+	for (const part of held.sort((a, b) => a.from - b.from)) {
 		if (Math.min(part.from, end) > at) taken.push({ from: at, to: Math.min(part.from, end) });
 		at = Math.max(at, Math.min(part.to, end));
 	}
@@ -147,22 +144,17 @@ function withoutHeld(state: EditorState, from: number, to: number, renames: bool
 }
 
 /**
- * The links a delete reached and left with nothing drawn, as they stand after it. Taking letters can change what the marks around
- * them mean, so this reads the text the delete leaves. Text that was no link before, such as code, is not taken for becoming one.
+ * The links a reader's edit takes whole: those it reached with nothing left that was on screen before it and still is after it.
+ * `set` is the edit with every address kept, and `after` the text it leaves, so what is hidden there is read from the links as they then are.
  */
-function leftUnseen(before: EditorState, after: EditorState, set: ChangeSet): Array<{ from: number; to: number }> {
-	const unseen: Array<{ from: number; to: number }> = [];
-	set.iterChangedRanges((from, to) => syntaxTree(before).iterate({
-		from, to,
-		enter: ({ node }) => {
-			if (node.from >= to || node.to <= from || !heldParts(before, node).length) return;
-			const at = set.mapPos(node.from, 1), link = heldAt(after, at, (part) => part.opens && part.from === at)?.link;
-			if (!link || !nothingDrawn(after, link)) return;
-			if (!unseen.some((other) => other.from === link.from)) unseen.push({ from: link.from, to: link.to });
-			return false;
-		},
-	}));
-	return unseen;
+function leftUnseen(before: EditorState, after: EditorState, set: ChangeSet, reached: SyntaxNode[]): SyntaxNode[] {
+	const start = Math.min(...reached.map((link) => link.from)), end = Math.max(...reached.map((link) => link.to)), still = new Set<number>();
+	set.iterGaps((was, now, length) => {
+		const from = Math.max(was, start), to = Math.min(was + length, end);
+		if (from < to) for (const at of drawnPlaces(after, from - was + now, to - was + now)) still.add(at - now + was);
+	});
+	const left = drawnPlaces(before, start, end).filter((at) => still.has(at));
+	return reached.filter((link) => !left.some((at) => link.from <= at && at < link.to));
 }
 
 /**
@@ -175,22 +167,30 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 	if (!tr.docChanged || !(tr.isUserEvent('delete') || tr.isUserEvent('input')) || tr.annotation(cellWrite)) return tr;
 	// An address being typed by hand can be corrected by hand.
 	if (main.empty && around(state, main.head)) return tr;
-	const changes: Array<{ from: number; to: number; insert?: typeof tr.newDoc }> = [];
-	let changed = false;
+	type Edit = { from: number; to: number; insert?: typeof tr.newDoc };
+	const reached: SyntaxNode[] = [], edits: Edit[] = [], composing = tr.isUserEvent('input.type.compose');
 	tr.changes.iterChanges((from, to, _newFrom, _newTo, insert) => {
-		const taken = from < to ? withoutHeld(state, from, to, insert.length > 0 || tr.isUserEvent('input.type.compose')) : [{ from, to }];
-		if (taken.length === 1 && taken[0].from === from && taken[0].to === to) { changes.push({ from, to, insert }); return; }
-		changed = true;
-		const at = taken[0]?.from ?? around(state, from)?.to ?? heldAt(state, from, (part) => part.from === from)?.to ?? from;
-		if (insert.length) changes.push({ from: at, to: at, insert });
-		changes.push(...taken);
+		edits.push({ from, to, insert });
+		if (from < to) syntaxTree(state).iterate({ from, to, enter: ({ node }) => {
+			if (node.from >= to || node.to <= from) return;
+			const parts = heldParts(state, node);
+			// Text put in a name's place is its new name. An `<address>` is its own name, so there is none left to type into.
+			if (parts.length && ((!insert.length && !composing) || parts[0].bare || from <= node.from)) reached.push(node);
+		} });
 	});
-	let set = changed ? state.changes(changes) : tr.changes;
-	if (changes.every(({ insert }) => !insert?.length) && !tr.isUserEvent('input.type.compose')) {
-		const after = changed ? state.update({ changes: set, filter: false }).state : tr.state, unseen = leftUnseen(state, after, set);
-		if (unseen.length) { set = set.compose(after.changes(unseen)); changed = true; }
+	// An edit no address is in the way of is kept as it came.
+	const apply = (goes: SyntaxNode[]) => edits.flatMap((edit): Edit[] => {
+		const { from, to, insert } = edit, taken = from < to ? withoutHeld(state, from, to, goes) : [{ from, to }];
+		if (taken.length === 1 && taken[0].from === from && taken[0].to === to) return [edit];
+		const at = taken[0]?.from ?? around(state, from)?.to ?? heldAt(state, from, (part) => part.from === from)?.to ?? from;
+		return insert?.length ? [{ from: at, to: at, insert }, ...taken] : taken;
+	});
+	let changes = apply([]), set = state.changes(changes);
+	if (reached.length) {
+		const goes = leftUnseen(state, state.update({ changes: set, filter: false }).state, set, reached);
+		if (goes.length) { changes = apply(goes); set = state.changes(changes); }
 	}
-	if (!changed) return tr;
+	if (changes.length === edits.length && changes.every((change, n) => change === edits[n])) return tr;
 	const first = changes[0];
 	const head = first ? set.mapPos(first.from, first.insert ? 1 : -1) : main.head;
 	const event = tr.annotation(Transaction.userEvent);

@@ -170,6 +170,31 @@ function expectNoneUnseen(name: string, open: (text: string) => EditorView) {
 
 it.each(NAMES)('leaves no link out of sight when any stretch of the name %s is deleted', (name) => expectNoneUnseen(name, mount));
 
+/** A link's name beside another link: drawn, hidden or empty. */
+const BESIDE = ['x', '*x*', '![](https://a.b)x', '', '![](https://a.b)'];
+
+it.each(BESIDE.flatMap((one) => BESIDE.map((two) => [one, two])))('saves a link exactly as it was when a delete takes any stretch of the one beside it: [%s] and [%s]', (one, two) => {
+	const first = `[${one}](a.md)`, second = `[${two}](b.md)`, text = `See ${first}${second} now`, middle = 'See '.length + first.length;
+	for (const [link, name] of [['See '.length, one], [middle, two]] as const) {
+		// From before the link to its name's end, and its own end. One place inside a picture's address stands for the rest of them.
+		const web = name.indexOf('https'), rests = [0, ...[...Array(name.length + 1).keys()].filter((at) => web < 0 || at <= web + 1 || at >= web + 'https://a.b'.length).map((at) => at + 1), name.length + '[](a.md)'.length];
+		for (const from of rests) for (const to of rests.filter((at) => at > from)) {
+			const view = mount(text);
+			view.dispatch({ changes: { from: link + from, to: link + to }, userEvent: 'delete.selection' });
+			const left = view.state.doc.toString(), label = `${text}, ${link + from} to ${link + to}`;
+			if (link === middle) expect(left.startsWith(`See ${first}`), `${label}: ${left}`).toBe(true);
+			else expect(left.endsWith(`${second} now`), `${label}: ${left}`).toBe(true);
+			view.destroy();
+		}
+	}
+});
+
+it.each([['before', `${PICTURE}[x](b.md)`], ['after', `[x](b.md)${PICTURE}`]])('takes the whole link when its name is deleted with a drawn picture right %s it', (_side, pair) => {
+	const view = mount(`See ${pair} now`), at = view.state.doc.toString().indexOf('[x]') + 1;
+	view.dispatch({ changes: { from: at, to: at + 1 }, userEvent: 'delete.selection' });
+	expect(view.state.doc.toString()).toBe(`See ${PICTURE} now`);
+});
+
 describe('in a table cell', () => {
 	it.each(NAMES)('leaves no link out of sight when any stretch of the name %s is deleted', (name) => expectNoneUnseen(name, (text) => cellEditor(openAt(text, 0))!));
 

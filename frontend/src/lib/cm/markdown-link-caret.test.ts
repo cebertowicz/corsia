@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultKeymap, history, undo } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { forceParsing } from '@codemirror/language';
-import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
+import { Annotation, EditorSelection, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { GFM } from '@lezer/markdown';
 import { linkOpener, showAutolinkMarks } from './markdown-link';
@@ -276,13 +276,35 @@ describe('a delete that leaves nothing of a link on screen', () => {
 		}
 	});
 
+	it.each([
+		['an empty link after it', 'See [x](a.md)[](b.md) now', 'x', 'See [](b.md) now'],
+		['two empty links after it', 'See [x](a.md)[](b.md)[](c.md) now', 'x', 'See [](b.md)[](c.md) now'],
+		['an empty link before it', 'See [](b.md)[x](a.md) now', 'x', 'See [](b.md) now'],
+		['a picture with no description after it', 'See [x](a.md)![](https://a.b) now', 'x', 'See ![](https://a.b) now'],
+		['marks that hide once the letter goes, then an empty link', 'See [*![](https://a.b)*x](a.md)[](b.md) now', 'x', 'See [](b.md) now'],
+		['a drawn link after it', 'See [x](a.md)[y](b.md) now', 'x', 'See [y](b.md) now'],
+		['plain text before an empty link', 'See x[](b.md) now', 'x', 'See [](b.md) now'],
+		['part of each of two names', 'See [x](a.md)[yz](b.md) now', 'x](a.md)[y', 'See [z](b.md) now'],
+		['both names', 'See [x](a.md)[y](b.md) now', 'x](a.md)[y', 'See  now'],
+	])('leaves a link the delete never reached: %s', (_name, text, part, left) => {
+		const view = mount(text), from = text.indexOf(part);
+		view.dispatch({ changes: { from, to: from + part.length }, userEvent: 'delete.selection' });
+		expect(view.state.doc.toString()).toBe(left);
+	});
+
+	it('keeps a link when deleting a code tick turns its words into a picture with nothing to draw', () => {
+		const view = mount('See [x`![](https://a.b)`](b.md) now');
+		selected('`')(view);
+		expect(view.state.doc.toString()).toBe('See [x![](https://a.b)`](b.md) now');
+	});
+
 	it('keeps what was read as code when its mark is deleted, though it is then a picture with nothing to draw', () => {
 		const view = mount('See x`![](https://a.b)` now');
 		selected('`')(view);
 		expect(view.state.doc.toString()).toBe('See x![](https://a.b)` now');
 	});
 
-	it.each([[LINK, 'shop'], ['[*![](https://a.b)*x](b.md)', 'x']])('comes back whole on one undo: %s', (link, name) => {
+	it.each([[LINK, 'shop'], ['[*![](https://a.b)*x](b.md)', 'x'], ['[![](https://a.b)![](https://a.b)~~x~~](b.md)', 'x']])('comes back whole on one undo: %s', (link, name) => {
 		const view = mount(`See ${link} now`, history());
 		selected(name)(view);
 		expect(view.state.doc.toString()).toBe('See  now');
@@ -366,6 +388,15 @@ describe('beside an address in <brackets>, which hides only its closing bracket'
 });
 
 describe('an edit', () => {
+	it('that replaces text away from any address is passed on as it came, with its own caret and notes', () => {
+		const note = Annotation.define<string>(), seen: Array<string | undefined> = [];
+		const view = mount(`See ${LINK} now and then`, EditorView.updateListener.of((update) => { for (const tr of update.transactions) seen.push(tr.annotation(note)); }));
+		const from = view.state.doc.toString().indexOf('now');
+		view.dispatch({ changes: { from, to: from + 3, insert: 'later' }, selection: { anchor: from + 2 }, annotations: note.of('mine'), userEvent: 'input.type' });
+		expect(drawn(view)).toBe(`See ${LINK} la|ter and then`);
+		expect(seen.at(-1)).toBe('mine');
+	});
+
 	it('keeps the caret it sets, so an address typed by hand goes on being typed', () => {
 		const view = mount('See [shop](|) now');
 		for (const letter of 'https://a.example/b') {
