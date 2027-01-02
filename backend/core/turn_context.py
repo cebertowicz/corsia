@@ -209,13 +209,9 @@ async def prepare_native_context_payload(
     """Render and freeze the exact Native payload used after admission."""
     from core.agent import get_agent
     from infra.context_receipts import ContextReceiptIdentity
-    import tools.confined_reads as confined_reads
 
     agent = await get_agent()
-    await agent._connect_mcp()
-    frozen_tools = native_prefix._freeze_tool_definitions(
-        await confined_reads.advertised(agent.tools, thread_context)
-    )
+    frozen_tools = await native_prefix.native_tool_definitions(thread_context)
     installed: list[Any] = []
     snapshot: list[Any] = []
     messages, usage = await prepare_turn_context(

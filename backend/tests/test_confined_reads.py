@@ -10,6 +10,7 @@ import json
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -226,3 +227,70 @@ async def test_a_confined_thread_is_offered_only_the_read_tools(isolated_db, tre
     assert {"read_file", "write_file", "bash"} <= names(await confined_reads.advertised(registry, rows['ordinary']))
     rows['worker']['confined_read_dirs'] = 'broken'
     assert await confined_reads.advertised(registry, rows['worker']) == ()
+
+
+@pytest.mark.asyncio
+async def test_every_native_place_builds_the_same_list_for_one_thread(isolated_db, tree, monkeypatch) -> None:
+    from api import thread_cache_warm, thread_runtime
+    from core import turn_context, turn_iteration
+    from core.native_context_prefix import native_tool_definitions
+    from tools.filesystem_rw import ReadFileTool, WriteFileTool
+    from tools.registry import ToolRegistry
+    from tools.shell import BashTool
+
+    _seed_thread(isolated_db, "worker", tree.grant)
+    registry = ToolRegistry()
+    for tool in (ReadFileTool(workspace=tree.workspace), WriteFileTool(workspace=tree.workspace),
+                 BashTool(working_dir=str(tree.workspace))):
+        registry.register(tool)
+    with sqlite3.connect(isolated_db) as db:
+        db.row_factory = sqlite3.Row
+        row = dict(db.execute(
+            "SELECT id, confinement, confined_read_dirs FROM threads WHERE id='worker'").fetchone())
+    agent = SimpleNamespace(tools=registry, _connect_mcp=AsyncMock())
+    get_agent = AsyncMock(return_value=agent)
+    monkeypatch.setattr("core.agent.get_agent", get_agent)
+    messages = [{"role": "user", "content": "hello"}]
+    target = SimpleNamespace(
+        transport_model="test-model", context_window=1000, catalog_id="test-model",
+        preserve_thinking_default=False,
+    )
+
+    async def prepare_turn_context(*_args, **_kwargs):
+        return messages, {}
+
+    for module in (turn_context, turn_iteration):
+        monkeypatch.setattr(module, "prepare_turn_context", prepare_turn_context)
+    monkeypatch.setattr(thread_cache_warm, "_warm_replay_candidates", lambda *_args: (None, None, None))
+    monkeypatch.setattr(thread_cache_warm, "_render_warm_replay", AsyncMock(return_value=(
+        messages, {"history_messages": 0, "history_tokens": 0, "was_trimmed": False})))
+    monkeypatch.setattr(thread_cache_warm, "shape_warm_messages", lambda shaped, _target: shaped)
+    previewed = []
+    monkeypatch.setattr(thread_runtime, "authenticate_async", AsyncMock(return_value={"id": "u"}))
+    monkeypatch.setattr(thread_runtime, "_load_next_turn_context_snapshot_provider",
+                        lambda *_args: ("native", row, None))
+    monkeypatch.setattr(thread_runtime, "_load_next_turn_context_snapshot_preview",
+                        lambda *args: previewed.append(args[3]) or {})
+    monkeypatch.setattr("infra.runtime_truth.read_runtime_truth", AsyncMock(return_value={}))
+
+    _, warm, _ = await thread_cache_warm._build_warm_prefix("worker", None, target, None, row)
+    await thread_runtime.next_turn_context_snapshot("worker", "unused")
+    send = await turn_context.prepare_native_context_payload(
+        thread_id="worker", user_content="hello", target=target, project_id=None,
+        media=None, replay_selection=None, thread_context=row,
+    )
+    assert agent._connect_mcp.await_count == 3
+    step = await turn_iteration._prepare_iteration_state(
+        agent, "worker", "hello", "test-model", False, None, "web", "worker", None, 1000, None, row)
+    assert agent._connect_mcp.await_count == 3
+
+    assert [d["function"]["name"] for d in warm] == ["read_file"]
+    assert list(previewed[0]) == warm == list(send.tool_definitions) == list(step.tool_definitions)
+
+    agent._connect_mcp.reset_mock()
+    get_agent.reset_mock()
+    assert list(await native_tool_definitions(row, agent=agent)) == warm
+    agent._connect_mcp.assert_not_awaited()
+    get_agent.assert_not_awaited()
+    assert list(await native_tool_definitions(row)) == warm
+    agent._connect_mcp.assert_awaited_once()

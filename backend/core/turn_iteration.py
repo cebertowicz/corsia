@@ -16,8 +16,7 @@ from core.turn_provider_error import (
     TurnProviderError, check_provider_error, end_if_overflow_unchanged, terminal_payload as _terminal_payload,
 )
 from core.checkpoint_native_admission import IDLE_RECEIPT_KEY, freeze_idle_receipt
-from core.native_context_prefix import CONTEXT_WINDOW_UNSET, _freeze_tool_definitions
-import tools.confined_reads as confined_reads
+from core.native_context_prefix import CONTEXT_WINDOW_UNSET, native_tool_definitions
 from core.tool_result_projection import HARNESS_TOOL_RESULT_BUDGET_TOKENS
 from core.turn_context import prepare_turn_context
 from core.turn_safe_boundary import claim_safe_boundary, resolve_unconsumed_boundary_input
@@ -71,7 +70,7 @@ async def _prepare_iteration_state(
     thread_context=None,
 ) -> _IterationState:
     if prepared_context is None:
-        tool_definitions = _freeze_tool_definitions(await confined_reads.advertised(agent.tools, thread_context))
+        tool_definitions = await native_tool_definitions(thread_context, agent=agent)
         messages, context_usage = await prepare_turn_context(
             agent, thread_id, user_content, turn_model, fresh_context, project_id,
             channel, chat_id, media, model_context_window=model_context_window,

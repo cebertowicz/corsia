@@ -25,6 +25,21 @@ def _freeze_tool_definitions(
     return tuple(deepcopy(dict(definition)) for definition in definitions)
 
 
+async def native_tool_definitions(thread_context, *, agent=None) -> tuple[dict[str, Any], ...]:
+    """Build the frozen tool list Native advertises for one thread.
+
+    With no ``agent``, this gets the shared agent and connects its MCP tools;
+    a given ``agent`` was already connected by the caller and is not connected again.
+    """
+    from core.agent import get_agent
+    import tools.confined_reads as confined_reads
+
+    if agent is None:
+        agent = await get_agent()
+        await agent._connect_mcp()
+    return _freeze_tool_definitions(await confined_reads.advertised(agent.tools, thread_context))
+
+
 def _selected_tool_definitions(
     definitions: list[dict[str, Any]] | tuple[dict[str, Any], ...],
 ) -> tuple[dict[str, Any], ...]:
