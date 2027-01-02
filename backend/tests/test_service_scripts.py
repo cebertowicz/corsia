@@ -1817,6 +1817,7 @@ ok() { :; }
 fail() { :; }
 BACKEND_PORT=9999
 FORCE=true
+source scripts/corsia.d/runtime.sh
 source scripts/corsia.d/service.sh
 service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
@@ -2158,6 +2159,7 @@ warn() { :; }
 ok() { :; }
 fail() { printf '%s\\n' "$*" >&2; }
 BACKEND_PORT=9999
+source scripts/corsia.d/runtime.sh
 source scripts/corsia.d/service.sh
 service_installed() { return 0; }
 require_owned_service_definition() { return 0; }
@@ -2185,6 +2187,7 @@ warn() { :; }
 ok() { printf '%s\\n' "$*"; }
 fail() { printf '%s\\n' "$*" >&2; }
 BACKEND_PORT=9999
+source scripts/corsia.d/runtime.sh
 source scripts/corsia.d/service.sh
 service_installed() { return 0; }
 require_owned_service_definition() { return 0; }

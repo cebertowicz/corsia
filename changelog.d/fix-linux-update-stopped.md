@@ -1,0 +1,1 @@
+- On Linux, updating from the terminal while the CORSIA service is stopped no longer ends in "command not found". With `--force` the update goes ahead and starts CORSIA. Without it, CORSIA says why it stopped and what you can do.

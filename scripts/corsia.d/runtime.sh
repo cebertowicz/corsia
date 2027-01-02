@@ -99,6 +99,14 @@ backend_listener_state() {
     fi
 }
 
+require_no_unmanaged_backend() {
+    local port="${1:-$BACKEND_PORT}"
+    if [ "$(backend_listener_state)" != down ]; then
+        fail "Installed service is not loaded, but port $port is in use or its health check timed out; refusing to race it"
+        return 1
+    fi
+}
+
 # A healthy backend must publish readiness within one minute of its last visible
 # progress. Before the port binds, progress is the service's own startup-progress
 # file (backend/infra/startup_progress.py), which a schema migration keeps

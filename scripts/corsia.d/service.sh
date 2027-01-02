@@ -664,14 +664,6 @@ service_uninstall() {
     ok "Removed $plist (instance reverts to the legacy nohup lifecycle)"
 }
 
-require_no_unmanaged_backend() {
-    local port="${1:-$BACKEND_PORT}"
-    if [ "$(backend_listener_state)" != down ]; then
-        fail "Installed service is not loaded, but port $port is in use or its health check timed out; refusing to race it"
-        return 1
-    fi
-}
-
 service_start() {
     if service_is_loaded && ! service_installed; then
         fail "$(foreign_loaded_service_guidance "$(service_label)" "$(service_definition_path)")"
