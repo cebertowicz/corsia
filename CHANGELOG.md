@@ -7,6 +7,18 @@ design, the later entry describes the current behavior.
 
 _Changes merged since the last release. Some or all of them may still be separate files in the repository's `changelog.d/` folder; they join this list when a release is made. To add one, see Pull requests in `CONTRIBUTING.md`._
 
+## v0.5.9 — A fix for an agent's browser command that could wait without finishing on some pages
+
+Released 2027-01-02.
+
+### Highlights
+
+- Fixed a wait that could keep an agent's browser command from finishing on some pages.
+
+### The shared browser
+
+- Fixed a wait that could keep an agent's browser command from finishing on some pages.
+
 ## v0.5.8 — Stop that works while a chat is starting, and Activity that keeps updating after a review closes
 
 Released 2027-01-01.
