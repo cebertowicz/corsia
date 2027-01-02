@@ -14,7 +14,7 @@
 	 * The in-view review bar (DCOL-FR12.4): when an agent has asked for a review of this artifact, the
 	 * answer is one click from the reading. `draftOpen` is the comment composer's unsaved text.
 	 */
-	let { artifactId, bar = createReviewBarState(), draftOpen = false, reading = true, suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), onAnswered, pendingSuggestions = 0, onAcceptAll }: {
+	let { artifactId, bar = createReviewBarState(), draftOpen = false, reading = true, suppressed = false, docked = false, emailReview = false, capsuleClearance = $bindable(0), onAnswered, pendingSuggestions = 0, onAcceptAll, documentText }: {
 		artifactId: string | null; bar?: ReviewBarState; draftOpen?: boolean; suppressed?: boolean; emailReview?: boolean;
 		/** The document itself is on screen. A bar that comes before it takes its room at once, so the document is drawn in its place. */
 		reading?: boolean;
@@ -22,8 +22,10 @@
 		docked?: boolean;
 		/** Open suggestions the bar's own accept applies before it approves; with `onAcceptAll`, the approve button says so. */
 		pendingSuggestions?: number;
-		/** Accepts them all and puts the accepted text on screen, resolving to how many it accepted; throws when it could not, so no verdict is sent. */
-		onAcceptAll?: () => Promise<number | void>;
+		/** Accepts them all and puts the accepted text on screen, resolving to how many it accepted; throws when it could not, so no verdict is sent. `accepted` is told the document's text after the accept. */
+		onAcceptAll?: (accepted: (text: string) => void) => Promise<number | void>;
+		/** The document's own text on screen, which an approval names; undefined, or absent, while none of it is shown (a load running or failed, or a refused open with nothing to show). */
+		documentText?: () => string | undefined;
 		/** Out: px the bar's container leaves at its bottom so the floating capsule never covers it; 0 while it does not float. */
 		capsuleClearance?: number;
 		onAnswered?: () => void;
@@ -157,11 +159,11 @@
 	async function approve() {
 		if (round > 0 && blocked()) return;
 		// The bar may show another document by the time the accept answers: the approval stays with the ask it was pressed on.
-		const pressed = bar.pressed();
+		const pressed = bar.pressed(documentText?.());
 		// The count belongs to the receipt this approve produces, so every approve starts it at zero.
 		acceptedCount = 0;
 		if (pressed && acceptFirst && onAcceptAll) {
-			const accepted = await bar.acceptBefore(pressed, onAcceptAll);
+			const accepted = await bar.acceptBefore(pressed, () => onAcceptAll((text) => { if (pressed.text !== undefined) pressed.text = text; }));
 			if (accepted === null) return;
 			if (bar.artifactId === pressed.artifactId) acceptedCount = accepted;
 		}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from doceditor.document_scope import (
 )
 from infra import config
 from infra.auth import owns_thread
-from infra.database import get_db
+from infra.database import get_db, write_transaction
 from infra.db_async import run_in_db, run_off_db, run_read
 from infra.guidance_git import save_with_history
 from infra.guidance_targets import HistoryTarget, guidance_target, history_target
@@ -225,6 +226,18 @@ def validate_live_write(path: Path, text: str, actor) -> Path:
 def _write_document(
     body: DocumentSave, resolved: Path, direct_user: bool, expected_sha256: str | None = None,
     reports: list[Callable[[], None]] | None = None, suppress_feedback: bool = False,
+    accepted: tuple[str, ...] = (),
+) -> dict:
+    """Blocking. ``_write_document_once`` inside the record of a new approved version."""
+    from doceditor.approval_save import write_with_approval
+
+    return write_with_approval(body, resolved, direct_user, expected_sha256, reports,
+                               suppress_feedback, accepted, _write_document_once)
+
+
+def _write_document_once(
+    body: DocumentSave, resolved: Path, direct_user: bool, expected_sha256: str | None,
+    reports: list[Callable[[], None]] | None, suppress_feedback: bool, approval_hook, plain_state: dict,
 ) -> dict:
     """Blocking. Write a validated document and resolve its artifact identity; with ``reports``, the
     owner report is left there for the caller to run once it holds no lock."""
@@ -247,6 +260,7 @@ def _write_document(
             notify=False,
             expected_sha256=expected_sha256,
             suppress_feedback=suppress_feedback,
+            approval_hook=approval_hook,
         )
     except DurableWritePolicyError as exc:
         raise DocumentSaveError("durable_write_policy", str(exc)) from exc
@@ -254,32 +268,40 @@ def _write_document(
     if isinstance(decision, dict):
         return _saved_payload(resolved, actor, {**decision, "_notification": decision["artifact"]})
     reaches_owner = decision is not None and decision.reaches_owner
-    before = resolved.read_bytes() if reaches_owner or (not body.thread_id and resolved.is_file()) else None
+    # A retry keeps what the file held before the first attempt wrote it.
+    if "before" not in plain_state:
+        plain_state["before"] = resolved.read_bytes() if reaches_owner or (
+            not body.thread_id and resolved.is_file()) else None
+    before = plain_state["before"]
     from doceditor.comment_snapshots import adopt_before_write
     adopt_before_write(resolved, before=before, artifact_id=decision.artifact_id if decision else None)
     # Only the thread-less save compares against the file's prior bytes; a threaded
     # save compares against its registration's last_written_sha256.
     prior_sha256 = hashlib.sha256(before).hexdigest() if before is not None and not body.thread_id else None
     write_plain(resolved, body.text, create=body.create)
+    plain_state["published"] = True
     new_sha256 = hashlib.sha256(body.text.encode("utf-8")).hexdigest()
     db = get_db()
     try:
         artifact_type = registry_service.classify(resolved)
-        if body.thread_id:
-            # The thread registers the write; the edit is the user's unless an agent made it.
-            artifact = registry_service.register_write_strict(
-                body.thread_id, str(resolved), metadata={"last_written_sha256": new_sha256},
-                actor_thread_id=UI_THREAD if direct_user else None, db=db,
-            )
-        else:
-            artifact = registry_service.resolve_file_identity(str(resolved), db=db)
-            if artifact is not None:
-                from registry.review_edit_journal import note_content_edit
-
-                note_content_edit(
-                    db, artifact, previous_sha256=prior_sha256,
-                    new_sha256=new_sha256, actor_thread_id=UI_THREAD,
+        with write_transaction(db, scope="document_save_registration") if approval_hook else nullcontext():
+            if body.thread_id:
+                # The thread registers the write; the edit is the user's unless an agent made it.
+                artifact = registry_service.register_write_strict(
+                    body.thread_id, str(resolved), metadata={"last_written_sha256": new_sha256},
+                    actor_thread_id=UI_THREAD if direct_user else None, db=db,
                 )
+            else:
+                artifact = registry_service.resolve_file_identity(str(resolved), db=db)
+                if artifact is not None:
+                    from registry.review_edit_journal import note_content_edit
+
+                    note_content_edit(
+                        db, artifact, previous_sha256=prior_sha256,
+                        new_sha256=new_sha256, actor_thread_id=UI_THREAD,
+                    )
+            if artifact is not None and approval_hook is not None:
+                approval_hook(db, artifact)
         if reports is None:
             _report(decision, resolved, before, actor, db, suppress_feedback=suppress_feedback)
         else:
@@ -352,7 +374,7 @@ async def _save_legacy_document(
         reason,
         lambda path, expected, reports=None: _write_document(
             body, path, direct_user=not by_agent, expected_sha256=expected, reports=reports,
-            suppress_feedback=suppress_feedback,
+            suppress_feedback=suppress_feedback, accepted=accepted,
         ),
         expected_sha256=expected_sha256, history_required=history_required, accepted=accepted,
     )

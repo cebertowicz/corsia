@@ -99,6 +99,10 @@ class LiveDocument:
         self.viewer_actor: Callable[[], WriteActor | None] = lambda: None
         # Who last sent typing; an accept saves typing not yet in the file as their version first.
         self.typist: WriteActor | None = None
+        # Typed changes received, and how many of them a person's own save has carried. An agent's write can take
+        # typing to the file first, so the text alone can't say whether the person still has a save to make.
+        self.typing = 0
+        self.typing_saved = 0
         # (hash, text) of the file as this session last wrote or imported it.
         self.on_disk: tuple[str, str] = ("", "")
         # A write of this session recorded a version, so its viewers offer History.
@@ -133,6 +137,8 @@ class LiveDocument:
         live.on_disk = (file_hash(data), data.decode("utf-8"))
         mirror = await asyncio.to_thread(store.mirror)
         live.bases[mirror.file_hash] = mirror.state
+        # Stored text ahead of the last saved copy is typing received before a restart.
+        live.typing = int(file_hash(live.text.encode("utf-8")) != mirror.file_hash)
         return live
 
     @property
@@ -308,7 +314,9 @@ class LiveDocument:
             candidate.apply_update(message.update)
             if len(str(candidate["text"]).encode("utf-8")) > MAX_TEXT_BYTES:
                 raise ValueError("Document is too large")
+        before = self.snapshot[0]
         self._apply(message.update, sender)
+        self.typing += self.snapshot[0] != before
         self.received[message.message_id] = message
         self.backlog_bytes += len(message.update)
         return True

@@ -37,6 +37,10 @@ class Publication:
     decision: dict
     ranges: dict[str, tuple[int, int]] | None = None
     suggestion_accept: bool = False
+    #: The person changed the text in this write, so it makes a new approved version of a document that has one.
+    direct_user: bool = False
+    #: The suggestions the write accepted.
+    accepted: tuple[str, ...] = ()
     #: For each moved comment, the last move ``ranges`` shows (``LiveDocument.moves``), so a later one is not undone.
     moves: dict[str, int] | None = None
     #: The write saves what people typed in the open page, so ``ranges`` followed each edit as it was made.
@@ -81,6 +85,7 @@ class Publication:
             return None
         data = json.loads(value)
         data["prior_mirror"] = base64.b64decode(data["prior_mirror"], validate=True)
+        data["accepted"] = tuple(data.get("accepted", ()))
         return cls(**data)
 
 

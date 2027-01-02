@@ -90,11 +90,12 @@ class DamageSave:
             self._refused("no_viewer")
             return
         # Taken here with the text, before anything yields: a move followed later must not count as shown.
-        ranges, moves = dict(live.ranges), dict(live.moves)
+        ranges, moves, typed = dict(live.ranges), dict(live.moves), live.typing > live.typing_saved
         try:
             await self.entry.lane.validate_actor(text, actor)
-            publication = replace(await asyncio.to_thread(self._publication, actor, text, prior_text, prior_hash),
-                                  ranges=ranges, moves=moves)
+            publication = await asyncio.to_thread(self._publication, actor, text, prior_text, prior_hash)
+            publication = replace(publication, ranges=ranges, moves=moves,
+                                  direct_user=publication.direct_user and typed)
             await self.entry.lane.write(text, prior_hash, Operation("replace", content=text, actor=actor))
         except FileChangedOutside:
             self._refused("file_changed_outside")

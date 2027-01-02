@@ -296,6 +296,8 @@ class DocumentLane:
         if expected_sha256 is not None and file_hash(self.live.text.encode("utf-8")) != expected_sha256:
             from doceditor.document_save import DocumentSaveError, STALE_MESSAGE
             raise DocumentSaveError("stale", STALE_MESSAGE)
+        # Taken with the fork, which build_candidate makes before it first yields.
+        before, typing = self.live.text, self.live.typing
         fork, accepted, skipped, receipt, author = await build_candidate(self.live, operation)
         if accepted:
             operation = replace(operation, accepted=tuple(accepted))
@@ -311,7 +313,10 @@ class DocumentLane:
         # never able to fail it.
         writer = await agent_author(operation.actor, operation.kind)
         if publication is not None:
-            publication = replace(publication, **places, typed=operation.kind == "flush")
+            # A flush with nothing typed, such as the last viewer leaving, is not the person's save.
+            changed = typing > self.live.typing_saved or bool(accepted) or (operation.kind != "flush" and text != before)
+            publication = replace(publication, **places, typed=operation.kind == "flush", accepted=operation.accepted,
+                                  direct_user=publication.direct_user and changed)
         record = await record_candidate(self.live, fork, prior_hash, publication, operation)
         await _checkpoint("record")
         try:
@@ -335,6 +340,8 @@ class DocumentLane:
             # The write has landed before memory publication yields. A queued
             # call by this author must capture the landed base, not the old read.
             self._advance_author(operation, author, merged)
+            if publication is not None and publication.direct_user:
+                self.live.typing_saved = typing
             await self.live.apply_committed(record.candidate, record.mirror_state, record.result_hash, writer)
         else:
             self.live.apply_unsaved(record.candidate)

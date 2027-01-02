@@ -6,6 +6,7 @@ import {
 import type { DocumentAsk } from '$lib/stores/documentBar';
 import { personStepAsk } from '$lib/components/comments/commentTask';
 import { createReviewBarRetry } from '$lib/reviewBarRetry';
+import { textSha256 } from '$lib/stores/documentWire';
 import { forgetReviewRead, keepReviewRead, keptReviewRead, readReviewBar } from '$lib/keptReviewRead';
 
 export const REVIEW_ANSWERED = Symbol('review-answered');
@@ -16,7 +17,7 @@ export type ReviewBarPhase = 'ask' | 'noting' | 'sending' | 'answered' | 'stale'
 export type ReviewAnswerOutcome = 'sent' | 'ignored' | 'failed';
 export interface ReviewReceipt { verdict: ReviewVerdict; sent: FeedbackCounts; at: Date }
 /** What a press on the bar acts on: the document and the asks it showed then. An answer sent later still goes to these. `visit` is the bar's stay on the document. */
-export interface PressedAsk { artifactId: string; holdIds: string[]; raisedAt: string | null; visit: number; feedback?: FeedbackCounts }
+export interface PressedAsk { artifactId: string; holdIds: string[]; raisedAt: string | null; visit: number; feedback?: FeedbackCounts; text?: string }
 
 export const SEND_FAILED = "Couldn’t send. Try again.";
 export const ACCEPT_FAILED = 'Couldn’t accept the suggestions. Try again.';
@@ -34,6 +35,13 @@ const failedFor = new SvelteMap<string, { message: string; holdIds: string[]; vi
 /** Counts every bar's stays on a document, so no two share a number. */
 let visits = 0;
 export function resetReviewBarForTests(): void { acceptingFor.clear(); failedFor.clear(); }
+
+/** Send the verdict to the asks pressed on. An approval of a document names the text approved by its hash. */
+async function send(ask: PressedAsk, verdict: 'approved' | 'changes_requested', note: string): Promise<ReviewAnswer> {
+	const args: [string, typeof verdict, string, string[]] = [ask.artifactId, verdict, note, ask.holdIds];
+	if (verdict !== 'approved' || ask.text === undefined) return answerReview(...args);
+	return answerReview(...args, await textSha256(ask.text));
+}
 
 /**
  * One artifact's review ask. Every asynchronous result belongs to the artifact generation that
@@ -102,8 +110,9 @@ export function createReviewBarState() {
 		read = id ? keptReviewRead(id) : null; kept = read !== null; phase = 'ask'; note = ''; receipt = null; noteDemanded = false; failure = '';
 		return true;
 	}
-	function pressed(): PressedAsk | null {
-		return artifactId ? { artifactId, holdIds: [...(read?.hold_ids ?? [])], raisedAt: read?.ask_raised_at ?? null, visit: generation, feedback: read?.round_feedback_counts } : null;
+	/** `text` is the document on screen at the press, where the bar has one. */
+	function pressed(text?: string): PressedAsk | null {
+		return artifactId ? { artifactId, holdIds: [...(read?.hold_ids ?? [])], raisedAt: read?.ask_raised_at ?? null, visit: generation, feedback: read?.round_feedback_counts, text } : null;
 	}
 	async function load(isRetry = false) {
 		if (isRetry) retry.cancel(); else retry.reset();
@@ -169,7 +178,7 @@ export function createReviewBarState() {
 		phase = 'sending'; failure = '';
 		onSendStarted?.(answered);
 		try {
-			const sent = await answerReview(id, verdict, verdict !== 'approved' ? note : '', answered.holdIds);
+			const sent = await send(answered, verdict, verdict !== 'approved' ? note : '');
 			// The hold-keyed card overlay must receive the canonical server response even if this bar moved on.
 			onSendConfirmed?.(sent);
 			forgetReviewRead(id);
@@ -189,6 +198,8 @@ export function createReviewBarState() {
 				settled = answered;
 				phase = 'stale';
 				await load();
+				// The text moved on, the ask did not: it stays, and says so.
+				if (error.cause === 'document_changed') { phase = 'ask'; failure = error.message; }
 			} else if (error instanceof ReviewRefusal && error.code === 'note_required') {
 				noteDemanded = true; phase = 'noting'; failure = NOTE_NEEDED;
 			} else {
@@ -204,7 +215,7 @@ export function createReviewBarState() {
 	): Promise<ReviewAnswerOutcome> {
 		onSendStarted?.(ask);
 		try {
-			onSendConfirmed?.(await answerReview(ask.artifactId, 'approved', '', ask.holdIds));
+			onSendConfirmed?.(await send(ask, 'approved', ''));
 			forgetReviewRead(ask.artifactId);
 			return 'sent';
 		} catch (error) {

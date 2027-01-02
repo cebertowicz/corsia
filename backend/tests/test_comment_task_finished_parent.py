@@ -8,17 +8,21 @@ and the due pass.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from auth_fixtures import OWNER_TOKEN, OWNER_USER
-from doc_feedback_helpers import add_comment, batches, seed_document, seed_thread
+from doc_feedback_helpers import add_comment, batches, seed_thread
 from doceditor import feedback_batches
+from infra import config
 from infra.database import get_db
 from plans import artifact_links, service
 from plans.boundary import PlanActor, mutate
+from registry import models as registry_models
 from tests.plan_review_helpers import submit_review_evidence
 
 HEADERS = {"Authorization": f"Bearer {OWNER_TOKEN}"}
@@ -68,10 +72,23 @@ def _finish(db, *node_ids: str) -> None:
 
 
 def _page(db, task_id: str, role: str = "result") -> str:
-    artifact_id = seed_document(db, "owner", name="page.md")
+    # A real file: an approval names the text on screen and keeps a copy of it.
+    path = Path(config.WORKSPACE) / "page.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("The page.")
+    artifact_id = registry_models.register_artifact(
+        integration="local", type="document", external_id=str(path), path=str(path),
+        parent_thread_id="owner", title=path.name, db=db,
+    )["id"]
     artifact_links.link(task_id, artifact_id, role, actor_id=None, provenance="test", db=db)
     db.commit()
     return artifact_id
+
+
+def _shown_hash(db, artifact_id: str) -> str:
+    """The hash the review bar sends with an approval: that of the document it shows."""
+    row = db.execute("SELECT path FROM artifact_identities WHERE id=?", (artifact_id,)).fetchone()
+    return hashlib.sha256(Path(row["path"]).read_bytes()).hexdigest()
 
 
 def _ask(db, artifact_id: str) -> None:
@@ -121,6 +138,7 @@ def test_an_answer_with_a_comment_is_recorded_and_delivered(client, db, verdict)
 
     answer = client.post(f"/api/attention/{artifact_id}/clear", json={
         "token": OWNER_TOKEN, "outcome": "answer", "verdict": verdict, "hold_ids": review["hold_ids"],
+        "doc_sha256": _shown_hash(db, artifact_id),
     })
 
     assert answer.status_code == 200, answer.text

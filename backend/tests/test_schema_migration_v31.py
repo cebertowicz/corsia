@@ -21,7 +21,7 @@ def _index_names(db) -> set[str]:
 
 
 def test_fresh_schema_is_current_version():
-    assert SCHEMA_VERSION == 241
+    assert SCHEMA_VERSION == 242
 
 
 def test_fresh_schema_creates_the_plan_node_indexes():

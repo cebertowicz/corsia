@@ -399,8 +399,10 @@ async function answerDraftAction(page: Page, action: 'send' | 'discard', answer:
 			expect(ask.ok(), await ask.text()).toBeTruthy();
 			const holdIds = ((await ask.json()).hold_ids ?? []) as string[];
 			expect(holdIds.length, 'the draft has an open review ask').toBeGreaterThan(0);
+			// An approval of a document names the text approved: here the text Send now carries from the screen.
+			const docSha256 = review === 'approved' ? createHash('sha256').update((route.request().postDataJSON() as { text: string }).text).digest('hex') : undefined;
 			const cleared = await page.request.post(`/api/attention/${encodeURIComponent(artifactId)}/clear`, {
-				data: { token: TEST_TOKEN, outcome: 'answer', verdict: review, note: review === 'approved' ? null : "Not sent: the person chose Don't send. Save a new draft only if they ask for one.", hold_ids: holdIds },
+				data: { token: TEST_TOKEN, outcome: 'answer', verdict: review, note: review === 'approved' ? null : "Not sent: the person chose Don't send. Save a new draft only if they ask for one.", hold_ids: holdIds, doc_sha256: docSha256 },
 			});
 			expect(cleared.ok(), await cleared.text()).toBeTruthy();
 		}
