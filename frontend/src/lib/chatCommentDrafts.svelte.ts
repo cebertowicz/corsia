@@ -110,19 +110,19 @@ function write(key: string, text: string, place?: KeptPlace): void {
 async function post(key: string, text: string, noun: 'comment' | 'reply', send: (inputId: string) => Promise<void>, where?: ChatPress): Promise<boolean> {
 	const kept = keptCommentDrafts.get(key);
 	const press = keptCommentDrafts.claim(key, kept?.body ?? text, kept?.mentionSelection ?? createMentionSelection(text), undefined, where);
-	// Another try of it may have been stored first, and new words typed on the passage since: this answer isn't about those.
-	const replaced = () => { const now = keptCommentDrafts.get(key); return !!now && now.clientId !== press.clientId; };
+	// Another try of it may have been stored first, and a new box opened or new words typed on the passage since: this answer isn't about those.
+	const settled = () => { const now = keptCommentDrafts.get(key); return now ? now.clientId !== press.clientId : !awaiting.has(key); };
 	awaiting.add(key);
 	status[key] = { posting: true };
 	try {
 		await send(press.clientId);
-		if (replaced()) return false;
+		if (settled()) return false;
 		awaiting.delete(key);
 		keptCommentDrafts.forget(key);
 		delete status[key];
 		return true;
 	} catch (failure) {
-		if (replaced()) return false;
+		if (settled()) return false;
 		const passes = unsentOutcome(failure) === 'retry';
 		if (passes && keptCommentDrafts.get(key)?.send) {
 			delete status[key];
