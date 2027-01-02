@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 import re
 from typing import Any
 
+from host_access.credential_terminal_codes import spans_with_codes
 from host_access.credential_value_forms import labelled_values, line_breaks
 from host_access.credential_value_patterns import (
     ASSIGNMENT_RE, AUTH_ASSIGNMENT_RE, COOKIE_ASSIGNMENT_RE, CREDENTIAL_KEY, NAME_START, STRING_ON_NEXT_LINE,
@@ -264,16 +265,22 @@ def sanitize_credential_text(value: str) -> str:
     """Redact recognized credential values while retaining useful context."""
     if not isinstance(value, str) or not value:
         return value
+    if (spans := spans_with_codes(value, _spans)) is not None:
+        return _hidden(value, _merged(spans))
     for pattern, callback in _WHOLE_VALUE_RULES:
         value = pattern.sub(callback, value)
-    kept, end = [], 0
-    for start, stop in _merged(span for pattern, find in _NAMED_VALUE_RULES for span in find(pattern, value)):
-        kept += [value[end:start], REDACTION_MARKER, line_breaks(value[start:stop])]
-        end = stop
-    value = "".join(kept) + value[end:]
+    value = _hidden(value, _merged(span for pattern, find in _NAMED_VALUE_RULES for span in find(pattern, value)))
     for pattern, callback in _LAST_RULES:
         value = pattern.sub(callback, value)
     return value
+
+
+def _hidden(value: str, spans: list[tuple[int, int]]) -> str:
+    kept, end = [], 0
+    for start, stop in spans:
+        kept += [value[end:start], REDACTION_MARKER, line_breaks(value[start:stop])]
+        end = stop
+    return "".join(kept) + value[end:]
 
 
 def credential_spans(
@@ -285,8 +292,14 @@ def credential_spans(
     earlier rule would already have rewritten it. ``shape_only`` limits the
     regions to rules that recognize a credential by its own text;
     ``never_code`` adds URL userinfo and cookie values to those.
+    Text with terminal codes is also read as a terminal shows it.
     """
     selected = _SHAPE_PATTERNS if shape_only else _NEVER_CODE_PATTERNS if never_code else None
+    spans = spans_with_codes(value, lambda text: _spans(text, selected))
+    return _spans(value, selected) if spans is None else _merged(spans)
+
+
+def _spans(value: str, selected: frozenset[re.Pattern[str]] | None = None) -> list[tuple[int, int]]:
     spans = [
         span for pattern, rewrite in (*_WHOLE_VALUE_RULES, *_LAST_RULES) if selected is None or pattern in selected
         for match in pattern.finditer(value) if (span := _changed_span(match, rewrite(match)))
