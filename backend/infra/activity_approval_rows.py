@@ -25,28 +25,27 @@ def fill_title(fill: dict) -> str:
     return flat(f"On {site}, sign in as {fill['username']}")
 
 
-def waiting(user_id: str, fill_id: str) -> bool:
-    """Whether this fill request still waits on the person: its ``approval:fill:`` row is open."""
-    return any(fill['id'] == fill_id and fill['state'] == saved_login_fills.AWAITING_USER
-               for fill in saved_login_fills.listed(user_id))
+def waiting(user_id: str) -> list[dict]:
+    """The fill requests that still wait on the person, oldest first: each one's ``approval:fill:`` row is open."""
+    return [fill for fill in saved_login_fills.listed(user_id) if fill['state'] == saved_login_fills.AWAITING_USER]
 
 
 def approval_rows(db, user_id: str) -> list[dict]:
     """This person's waiting fill approvals, oldest first, each shaped as an Activity row."""
-    waiting = [fill for fill in saved_login_fills.listed(user_id) if fill['state'] == saved_login_fills.AWAITING_USER]
-    if not waiting:
+    fills = waiting(user_id)
+    if not fills:
         return []
-    marks = ','.join('?' * len(waiting))
+    marks = ','.join('?' * len(fills))
     threads = {
         row['id']: row for row in db.execute(
             f"""SELECT t.id, t.title, t.project_id, t.spawned_by, p.name AS project_name
                   FROM threads t LEFT JOIN projects p ON p.id=t.project_id
                  WHERE t.user_id=? AND t.id IN ({marks})""",
-            (user_id, *(fill['thread_id'] for fill in waiting)),
+            (user_id, *(fill['thread_id'] for fill in fills)),
         )
     }
     rows = []
-    for fill in waiting:
+    for fill in fills:
         thread = threads.get(fill['thread_id'])
         if thread is None:
             continue

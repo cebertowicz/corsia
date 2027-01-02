@@ -240,3 +240,19 @@ async def test_missing_draft_retired_for_another_reason_is_omitted(mail):
         assert not draft_rows(db, owner, subjects=False)
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_a_registered_draft_whose_link_loops_shows_as_missing(mail):
+    saved = await _draft(mail)
+    _artifact(saved)
+    owner = _owner(mail.thread)['id']
+    path = mail.workspace / saved['path']
+    path.unlink()
+    path.symlink_to(path)
+    db = get_db()
+    try:
+        [row] = draft_rows(db, owner)
+        assert (row['title'], row['open'], row['detail']['missing']) == ('Email draft', None, True)
+    finally:
+        db.close()
