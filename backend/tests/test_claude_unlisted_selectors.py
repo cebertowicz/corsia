@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from connections.claude_context_probe import SelectorRefused
+from held_shell import END_WITH_TEST
 from vendor_account_fixtures import (  # noqa: F401
     _accept,
     accounts,
@@ -204,7 +205,7 @@ _REFUSAL = json.dumps({"type": "control_response", "response": {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body, said, kept", [
-    ("while :; do sleep 0.01; done", "timed out", True),
+    (f"while :; do {END_WITH_TEST}; sleep 0.01; done", "timed out", True),
     ("echo crashed >&2; exit 3", "failed: crashed", True),
     ("kill -9 $$", "failed: ", True),
     ("exit 0", "returned no context evidence", True),
