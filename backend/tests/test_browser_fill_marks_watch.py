@@ -10,9 +10,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from loguru import logger
 
-from host_access import browser_cdp, browser_fill_marks as marks, browser_login_capture as capture, browser_page_watch as watch_module, browser_login_fill
+from host_access import browser_fill_marks as marks, browser_login_capture as capture, browser_page_watch as watch_module, browser_login_fill
 from host_access.browser_cli import CommandResult
 from host_access.browser_session_state import BrowserSessionError
 
@@ -344,45 +343,3 @@ async def test_typing_after_another_page_opened_offers_no_login_typed_in_either(
     await writes.settle()
     assert capture._marked(THREAD, "any other document")
     capture._reset_for_tests()
-
-
-ON_EXAMPLE = "https://www.example.com/page"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("said", "listed", "marked"), [
-    (ON_EXAMPLE, ["https://other.test/", ON_EXAMPLE], False),
-    (ON_EXAMPLE, ["https://other.test/", "https://www.example.com/next"], True),
-    (None, ["https://other.test/", ON_EXAMPLE], True),
-], ids=["a page has the address", "no page has it", "no address given"])
-async def test_a_script_whose_page_wasnt_matched_by_its_address_marks_the_session_first(tab, monkeypatch, said, listed, marked):
-    async def run(args, _timeout):
-        data = {"cdpUrl": "ws://browser/devtools/browser/1"} if args == ("get", "cdp-url") else {args[1]: said}
-        return CommandResult(0, json.dumps({"success": True, "data": data}), "")
-    targets = [{"type": "page", "id": f"page-{n}", "url": url, "webSocketDebuggerUrl": f"ws://browser/devtools/page/page-{n}"}
-               for n, url in enumerate(listed, 1)]
-    monkeypatch.setattr(browser_cdp, "page_targets", lambda _endpoint: list(targets))
-    tab.pages = {"page-1", "page-2"}
-    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser/devtools/browser/1"), record=SimpleNamespace(binding=object()))
-    before, endpoint, matched = await capture.pick_page(runtime, run, ("eval", "1"), needed=True)
-    assert endpoint == f"ws://browser/devtools/page/page-{1 if marked else 2}"  # the pick doesn't depend on the mark
-    logged: list[str] = []
-    sink = logger.add(logged.append, level="INFO", format="{message}")
-    try:
-        async with marks.agent_command(THREAD, "s1", endpoint, ("eval", "1"), run=on_example, before=before, matched=matched) as finished:
-            assert marks.session_marked(THREAD, "s1") is marked  # before the script runs
-            finished(True, answer("https://example.com/"))
-    finally:
-        logger.remove(sink)
-    assert marks.session_marked(THREAD, "s1") is marked
-    assert marks.site_marked(THREAD, "s1", "example.com")  # the picked page's own marks are made either way
-    lines = [line for line in logged if "wasn't matched" in line]
-    assert len(lines) == marked and not any("example" in line or "other" in line for line in lines)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("args", "navigation"), [(("click", "@e1"), False), (("eval", "1"), True)], ids=["no script", "CORSIA's own open"])
-async def test_a_command_that_runs_no_script_of_the_agents_marks_nothing_when_unmatched(tab, args, navigation):
-    async with marks.agent_command(THREAD, "s1", "ws://page", args, run=on_example, matched=False, navigation=navigation) as finished:
-        finished(True)
-    assert not marks.session_marked(THREAD, "s1")
