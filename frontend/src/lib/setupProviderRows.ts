@@ -9,7 +9,7 @@ export type LocalRowState = ModelSource;
 export type LocalRowInput = {
 	source?: LocalRowState; pick: LocalPick | null; eligible: boolean; downloading: boolean; ready: boolean;
 	/** The pre-start is under way (oMLX installing, starting, picking, then starting the download): progress, never a Download button. */
-	preparing?: boolean; startError: string; startFix?: string; startReference?: string; freeDisk?: number;
+	preparing?: boolean; settingUp?: boolean; startError: string; startFix?: string; startReference?: string; freeDisk?: number;
 	/** A cloud model works, so the local one is no longer the only way through setup and may be turned off. */
 	cloudReady?: boolean;
 	/** The person turned the switch off mid-download and is being asked to confirm. */
@@ -40,7 +40,7 @@ export type LocalRow = AiRow & { phase: LocalPhase };
 
 /** Present one local lifecycle and one cause-specific recovery action. */
 export function setupLocalRow(input: LocalRowInput): LocalRow {
-	const { source, pick, eligible, downloading, preparing = false, ready, startError, startFix, startReference, freeDisk, cloudReady = false, confirmingStop = false, turnOffFailed, stopFailed, start, stop, check, confirmStop, turnOff } = input;
+	const { source, pick, eligible, downloading, preparing = false, settingUp = false, ready, startError, startFix, startReference, freeDisk, cloudReady = false, confirmingStop = false, turnOffFailed, stopFailed, start, stop, check, confirmStop, turnOff } = input;
 	const row = { key: 'omlx', name: 'Local model' };
 	const at = (phase: LocalPhase) => ({ ...row, phase });
 	const model = pick?.model?.name ?? source?.settings_download?.name ?? 'Local model';
@@ -65,9 +65,9 @@ export function setupLocalRow(input: LocalRowInput): LocalRow {
 		}
 		return { ...at('downloading'), meta, toggle, detail: stopFailed ? localStopFailed(stopFailed.reference) : undefined, error: Boolean(stopFailed), metaIsStatus: true, reference: stopFailed?.reference, reportable: Boolean(stopFailed) };
 	}
-	// Downloaded, and its server was turned off: the switch turns it back on. While CORSIA is still getting it
-	// ready, a server that isn't answering yet reads the same way, and that is not off.
-	if (!preparing && source?.reason_code === 'not_running' && source.local_state === 'stopped') {
+	// Downloaded, and its server was turned off: the switch turns it back on. While setup is still getting it
+	// ready on its own or checking the model, a server that isn't answering yet reads the same way, and that is not off.
+	if (!settingUp && source?.reason_code === 'not_running' && source.local_state === 'stopped') {
 		return { ...at('off'), meta: `${model} · Off`, toggle: { on: false, run: (next) => { if (next) start(); } } };
 	}
 	// The download finished: the model is being listed and loaded, never offered for download again;

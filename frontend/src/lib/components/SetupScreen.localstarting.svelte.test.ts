@@ -59,9 +59,38 @@ describe('Local model row while setup is still getting it ready', () => {
 		expect(row(), host.textContent ?? '').not.toBeNull();
 		expect(row().textContent).toContain('Getting the local model ready…');
 		expect(row().textContent).not.toContain('Off');
-		expect(row().querySelector('[role="switch"]')).toBeNull();
+		expect(row().querySelector('button[aria-pressed]')).toBeNull();
 
 		picked(); await settle(); await settle(); await settle();
 		expect(row().textContent).toContain('Starting the local model…');
+	});
+
+	it('still reads Off while a turned-off model is being switched back on', async () => {
+		let requested = false;
+		vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input), method = init?.method ?? 'GET';
+			if (url === '/api/setup/progress' && method === 'GET') return json({ setup_completed: false, status: { local_eligible: true, local_started: true, work_folder: '~/CORSIA' } });
+			if (url === '/api/providers/local/setup' && method === 'POST') { requested = true; return new Promise<Response>(() => {}); }
+			if (url.startsWith('/api/providers/sources')) return json({ sources: [{ source: 'omlx', name: 'Local model', corsia_omlx: true, state: 'needs_setup', reason_code: 'not_running', local_state: 'stopped' }] });
+			if (url.startsWith('/api/models')) return json({ models: [] });
+			if (url.includes('/cli/')) return json({ state: 'running', reason: null, ref: null, path_shadowed_by: null });
+			return json({});
+		}));
+		token.set(crypto.randomUUID());
+		host = document.createElement('div'); document.body.appendChild(host);
+		component = mount(SetupScreen, { target: host, props: { onExistingAccount: vi.fn(), onAccountCreated: vi.fn(), onFinished: vi.fn(), resume: true } });
+		flushSync();
+		await settle(); await settle();
+
+		const row = () => host.querySelector('section.item[aria-label="Local model"]') as HTMLElement;
+		const toggle = () => row().querySelector<HTMLElement>('button[aria-pressed]');
+		expect(row().textContent).toContain('Local model · Off');
+		toggle()!.click(); await settle();
+
+		expect(requested).toBe(true);
+		expect(row().textContent).toContain('Local model · Off');
+		expect(toggle()).not.toBeNull();
+		expect(host.textContent).toContain('Turn on the local model');
+		expect(host.textContent).not.toContain('finishes downloading');
 	});
 });
