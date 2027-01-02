@@ -4,24 +4,19 @@ from __future__ import annotations
 
 NO_REPLY = "NO_REPLY"
 
-#: Longest quote of the hidden words a nudge carries. The agent wrote those words, and its own
-#: history still holds them whole, so the quote only has to say which ones are meant: 200
-#: characters is the opening sentence or two, about 50 tokens. A judgment, not a measurement.
-QUOTE_LIMIT = 200
-
 
 def _seen(hidden: str | None) -> str:
-    """The quote sentence: the words whole when short, else their opening, cut at a word."""
+    """The quote sentence: a one-line reply whole, a longer one by its first line.
+
+    The agent wrote those words and its own history still holds them whole, so the quote
+    only has to say which ones are meant.
+    """
     if not hidden:
         return ""
-    if len(hidden) <= QUOTE_LIMIT:
-        return f' Your last words, which they did not see: "{hidden}"'
-    flat = " ".join(hidden.split())
-    if len(flat) <= QUOTE_LIMIT:
-        return f' Your last words, which they did not see: "{flat}"'
-    space = flat[:QUOTE_LIMIT].rfind(" ")  # cut at the word only if that keeps half or more
-    cut = flat[:space] if space >= QUOTE_LIMIT // 2 else flat[:QUOTE_LIMIT]
-    return f' Your last words, which they did not see, began: "{cut}…"'
+    first, *rest = hidden.split("\n", 1)
+    if rest:
+        return f' Your last words, which they did not see, began: "{first.rstrip()}"'
+    return f' Your last words, which they did not see: "{hidden}"'
 
 
 def nudge_text(hhmm: str, hidden: str | None) -> str:
