@@ -18,8 +18,8 @@ def _seen(hidden: str | None) -> str:
     flat = " ".join(hidden.split())
     if len(flat) <= QUOTE_LIMIT:
         return f' Your last words, which they did not see: "{flat}"'
-    head = flat[:QUOTE_LIMIT + 1]
-    cut = head.rsplit(" ", 1)[0] if " " in head else flat[:QUOTE_LIMIT]
+    space = flat[:QUOTE_LIMIT].rfind(" ")  # cut at the word only if that keeps half or more
+    cut = flat[:space] if space >= QUOTE_LIMIT // 2 else flat[:QUOTE_LIMIT]
     return f' Your last words, which they did not see, began: "{cut}…"'
 
 

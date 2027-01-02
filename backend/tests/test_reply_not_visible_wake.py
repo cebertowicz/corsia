@@ -138,6 +138,25 @@ def test_a_long_hidden_reply_is_quoted_by_its_opening_only() -> None:
     assert f'began: "{"x" * _QUOTE_LIMIT}…"' in nudge_text("1:19", word)
 
 
+def test_a_short_word_before_a_long_run_keeps_at_least_half_the_limit() -> None:
+    from infra.reply_not_visible_text import QUOTE_LIMIT as _QUOTE_LIMIT
+
+    # A short word then an unbroken run: cutting at the last space would keep
+    # almost nothing, so the cut falls back to the limit.
+    reply = "See " + "https://corsia.ai/" + "a" * 300
+    text = nudge_text("1:19", reply)
+    quote = text.split("began: \"", 1)[1].split("…\"", 1)[0]
+    assert quote == ("See " + "https://corsia.ai/" + "a" * 300)[: _QUOTE_LIMIT]
+    assert len(quote) >= _QUOTE_LIMIT // 2
+
+    # Same when the long run has no spaces at all, as in Chinese prose.
+    reply = "Summary " + "中文报告内容" * 80
+    text = nudge_text("1:19", reply)
+    quote = text.split("began: \"", 1)[1].split("…\"", 1)[0]
+    assert quote == ("Summary " + "中文报告内容" * 80)[: _QUOTE_LIMIT]
+    assert len(quote) >= _QUOTE_LIMIT // 2
+
+
 def test_the_comment_wake_names_the_comments_and_asks_for_a_tagged_update() -> None:
     assert comment_nudge_text(["c4.1"]) == (
         "Your answer to the comment [c4.1] is not in its thread. Send it with post_update, "
