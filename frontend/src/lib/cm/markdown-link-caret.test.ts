@@ -233,6 +233,7 @@ describe('the keyboard beside a link', () => {
 });
 
 describe('a delete that leaves nothing of a link on screen', () => {
+	const selected = (part: string) => (view: EditorView) => { const at = view.state.doc.toString().indexOf(part); press(view, at, at + part.length); key(view, 'Backspace'); };
 	const times = (count: number, name: string, init: KeyboardEventInit = {}) => (view: EditorView) => { for (let n = 0; n < count; n++) key(view, name, init); };
 
 	it.each<[string, string, (view: EditorView) => void, string]>([
@@ -246,12 +247,31 @@ describe('a delete that leaves nothing of a link on screen', () => {
 		['its name, then its title', 'See |[shop](b.md "Our") now', times(7, 'Delete'), 'See | now'],
 		['a picture shown as a link', 'See ![tree](https://a.b)| now', times(4, 'Backspace'), 'See | now'],
 		['a phone delete, which sends no key', `See [s|](https://a.example/b) now`, (view) => view.dispatch({ changes: { from: 'See ['.length, to: 'See [s'.length }, userEvent: 'input.type' }), 'See | now'],
+		['all it draws, beside a picture with no description', 'See [![](https://a.b)x](b.md) now', selected('x'), 'See | now'],
+		['all it draws, beside such a picture in italics', 'See [x *![](https://a.b)*](b.md) now', selected('x'), 'See | now'],
+		['the last letter beside such a picture', 'See [![](https://a.b)x|](b.md) now', times(1, 'Backspace'), 'See | now'],
+		['all but a space', 'See [x ](b.md) now', selected('x'), 'See | now'],
+		['a name in italics, its marks left out of the selection', 'See [*shop*](b.md) now', selected('shop'), 'See | now'],
+		['a name in bold code', 'See [**`shop`**](b.md) now', selected('shop'), 'See | now'],
+		['an escaped name', 'See [\\*](b.md) now', selected('*'), 'See | now'],
 	])('takes the whole link: %s', (_name, marked, erase, left) => {
 		const view = mount(marked);
 		erase(view);
 		expect(drawn(view)).toBe(left);
 		type(view, 'new');
 		expect(drawn(view), 'what is typed next is not linked').toBe(left.replace('|', 'new|'));
+	});
+
+	it('keeps the address while any of the name or title is still drawn', () => {
+		for (const [text, part, left] of [
+			['See [*x* y](b.md) now', 'x', 'See [** y](b.md) now'],
+			['See [![tree](https://a.b)x](b.md) now', 'x', 'See [![tree](https://a.b)](b.md) now'],
+			['See [*x*](b.md "Our") now', 'x', 'See [**](b.md "Our") now'],
+		]) {
+			const view = mount(text);
+			selected(part)(view);
+			expect(view.state.doc.toString()).toBe(left);
+		}
 	});
 
 	it('comes back whole on one undo', () => {
@@ -287,6 +307,10 @@ describe('a delete that leaves nothing of a link on screen', () => {
 	});
 
 	it('keeps the address while its name is typed over or a word in it is composed', () => {
+		const formatted = mount('See [*shop*](b.md) now');
+		press(formatted, 'See [*'.length, 'See [*shop'.length);
+		type(formatted, 'new');
+		expect(drawn(formatted)).toBe('See [*new|*](b.md) now');
 		const over = mount(`See ${LINK} now`);
 		press(over, 'See ['.length, 'See [shop'.length);
 		type(over, 'new');

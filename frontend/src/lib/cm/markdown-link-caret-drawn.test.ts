@@ -147,7 +147,29 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 	});
 });
 
+/** Names holding markdown that is hidden, or drawn as nothing, so what is left in the text says little about what is left on screen. */
+const NAMES = ['*x*', '***x***', '**`x`**', '~~x~~', '*x* y', '*x*~~y~~', '![](https://a.b)x', 'x![](https://a.b)', 'x *![](https://a.b)*', '![](https://a.b "T")x', `${PICTURE}x`, 'x ', ' x', '\\*', '<b>x</b>'];
+
+/** Deletes every stretch of a link's name: the link goes when all that was drawn of it did, and never stays with nothing drawn. */
+function expectNoneUnseen(name: string, open: (text: string) => EditorView) {
+	const text = `See [${name}](b.md) now`, start = text.indexOf('[') + 1, end = start + name.length, web = text.indexOf('https');
+	// One place inside a picture's address stands for the rest of them.
+	const rests = places(text).filter((at) => at >= start && at <= end && (web < 0 || at <= web + 1 || at >= web + 'https://a.b'.length));
+	for (const from of rests) for (const to of rests.filter((at) => at > from)) {
+		const view = open(text), label = `${text}, ${from} to ${to}`;
+		const stays = onScreen(view).some(({ at, letter }) => at >= start && at < end && (at < from || at >= to) && text[at] === letter && !/[\s"]/.test(letter)) || (pictures(view) > 0 && from > text.indexOf(PICTURE));
+		view.dispatch({ changes: { from, to }, userEvent: 'delete.selection' });
+		const after = shown(view);
+		if (!stays) expect(view.state.doc.toString(), label).toBe('See  now');
+		else expect(after.replace(/^See | now$/g, '').trim() || pictures(view), label).toBeTruthy();
+	}
+}
+
+it.each(NAMES)('leaves no link out of sight when any stretch of the name %s is deleted', (name) => expectNoneUnseen(name, mount));
+
 describe('in a table cell', () => {
+	it.each(NAMES)('leaves no link out of sight when any stretch of the name %s is deleted', (name) => expectNoneUnseen(name, (text) => cellEditor(openAt(text, 0))!));
+
 	/** Opens the cell holding `text` with a press the browser places at `at` in it. */
 	function openAt(text: string, at: number) {
 		const rig = build(`| Row | Notes |\n| --- | --- |\n| One | ${text} |\n`, [IMAGES]);

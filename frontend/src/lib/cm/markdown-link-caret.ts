@@ -2,6 +2,7 @@ import { syntaxTree } from '@codemirror/language';
 import { EditorSelection, EditorState, Prec, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { hiddenSyntax } from './markdown-hidden';
 import { renderableImage } from './markdown-image';
 import { showAutolinkMarks } from './markdown-link';
 import { CELL_SYNC, cellWrite } from './widget-cell-state';
@@ -30,8 +31,27 @@ function heldParts(state: EditorState, link: SyntaxNode): Held[] {
 	return title ? [before, part(name, title.from + 1), part(title.to - 1, link.to)] : [before, part(name, link.to)];
 }
 
-/** Whether nothing of a link is left on screen, its name or its title, once `from` to `to` is gone. */
-const nothingDrawn = (parts: Held[], from = -1, to = -1) => parts.slice(1).every((part, n) => parts[n].to === part.from || (from <= parts[n].to && to >= part.from));
+/** Whether nothing of a link is left on screen, its name or its title, once what is drawn from `from` to `to` is gone. A space alone is nothing to see. */
+function nothingDrawn(state: EditorState, link: SyntaxNode, from = -1, to = -1): boolean {
+	const gone = [{ from, to }];
+	let picture = false;
+	link.cursor().iterate((node) => {
+		if (node.name === 'Image' && renderableImage(state, node.node)) {
+			picture ||= from > node.from || to < node.to;
+			gone.push({ from: node.from, to: node.to });
+			return false;
+		}
+		const syntax = hiddenSyntax(state, node);
+		if (syntax) gone.push(syntax);
+		gone.push(...heldParts(state, node.node));
+	});
+	let at = link.from, left = '';
+	for (const part of gone.sort((a, b) => a.from - b.from)) {
+		if (part.from > at) left += state.sliceDoc(at, Math.min(part.from, link.to));
+		at = Math.max(at, part.to);
+	}
+	return !picture && !(left + state.sliceDoc(Math.min(at, link.to), link.to)).trim();
+}
 
 /** The held stretch beside or around `at` that `test` picks. */
 function heldAt(state: EditorState, at: number, test: (part: Held) => boolean): Held | undefined {
@@ -52,7 +72,7 @@ const closingTo = (state: EditorState, at: number) => heldAt(state, at, (part) =
 /** The nearest place before or after `at` with no held stretch between it and the text drawn on that side, or inside a link with nothing drawn, for a delete to take. */
 function drawnFrom(state: EditorState, at: number, dir: -1 | 1): number {
 	for (let part; (part = heldAt(state, at, (p) => (dir < 0 ? p.to : p.from) === at)); at = dir < 0 ? part.from : part.to) {
-		if (part.opens === dir < 0 && nothingDrawn(heldParts(state, part.link))) break;
+		if (part.opens === dir < 0 && nothingDrawn(state, part.link)) break;
 	}
 	return at;
 }
@@ -99,8 +119,7 @@ const caretOutsideAddress = EditorState.transactionFilter.of((tr) => {
  * otherwise. With `renames`, text takes the range's place, so a link whose name alone is covered stays, for its new name.
  */
 function withoutHeld(state: EditorState, from: number, to: number, renames: boolean): Array<{ from: number; to: number }> {
-	const kept: Held[] = [];
-	let start = from, end = to;
+	let kept: Held[] = [], start = from, end = to;
 	syntaxTree(state).iterate({
 		from, to,
 		enter: () => undefined,
@@ -110,8 +129,11 @@ function withoutHeld(state: EditorState, from: number, to: number, renames: bool
 			if (!parts.length) return;
 			// An `<address>` is its own name, so with all of it gone there is no name left to type a new one into.
 			const reached = start < node.to && end > node.from && (!renames || parts[0].bare || start <= node.from);
-			if (reached && nothingDrawn(parts, start, end)) { start = Math.min(start, node.from); end = Math.max(end, node.to); }
-			else kept.push(...parts);
+			if (!reached || !nothingDrawn(state, node, start, end)) { kept.push(...parts); return; }
+			start = Math.min(start, node.from);
+			end = Math.max(end, node.to);
+			// An address inside this link, such as that of a picture with no description, goes with it.
+			kept = kept.filter((part) => part.to <= node.from || part.from >= node.to);
 		},
 	});
 	const taken: Array<{ from: number; to: number }> = [];
