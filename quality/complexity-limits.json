@@ -308,7 +308,6 @@
     "backend/history/scoped_source.py::segment_start": 15,
     "backend/history/turns.py::_group_partition_facts": 18,
     "backend/host_access/browser_agent_verbs.py::admitted": 15,
-    "backend/host_access/browser_cdp.py::_display_secret": 21,
     "backend/host_access/browser_cdp.py::dispatch_mouse_event": 19,
     "backend/host_access/browser_chrome.py::ChromeProcess.launch": 17,
     "backend/host_access/browser_cli.py::check_local_mode": 23,

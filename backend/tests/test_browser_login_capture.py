@@ -16,7 +16,7 @@ import pytest
 from fastapi import WebSocketDisconnect
 
 from host_access import browser_fill_marks, browser_login_capture as capture, browser_pane, browser_session_commands, browser_steps
-from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle
+from host_access import browser_page_watch as page_watch, browser_step_lifecycle as lifecycle, browser_tab_script
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_cli import CommandResult
 from host_access.browser_shown import _ON_NODE, SHOWN
@@ -713,18 +713,21 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
     """
     marked_at_finish: list[dict] = []
 
-    async def page_endpoint(_command, _unmatched=None):
+    async def page_endpoint(_command):
         return "ws://page"
 
     async def check_page_access(*_args, **_kwargs):
         return PageAccess(None, False)
 
-    async def run_admitted(_runtime, _ran, **_kwargs):
+    async def ran(*_args):
         for loader in loads:
             page.navigate(loader)
         if run is not None:
             await run()
-        return CommandResult(0, answer, ""), False
+        return CommandResult(0, answer, "")
+
+    async def run_admitted(*_args, **_kwargs):
+        return await ran(), False
 
     async def finished(*_args):
         marked_at_finish.append(dict(capture._state(THREAD).marks))
@@ -733,9 +736,11 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
     monkeypatch.setattr(browser_session_commands.browser_control, "check_page_access", check_page_access)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "has_pane", lambda _thread: False)
     monkeypatch.setattr(browser_session_commands.browser_pane_state, "page_command_finished", finished)
+    monkeypatch.setattr(browser_tab_script, "_evaluate", ran)
     owner = SimpleNamespace(_run_admitted=run_admitted, _model_result=lambda _result, _record: "ok",
-                            session_identity=lambda _thread: "session-1")
-    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser"),
+                            session_identity=lambda _thread: "session-1", _active_commands=0,
+                            _assert_admitted=lambda _runtime, _lease_id: None)
+    runtime = SimpleNamespace(chrome=SimpleNamespace(endpoint="ws://browser"), command_lock=asyncio.Lock(),
                               record=SimpleNamespace(binding="bound", session="session-1", saved_sign_in=False,
                                                      shared=False, site_profile=None))
 
@@ -746,17 +751,8 @@ def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}")
 
 def _opens_at_the_pick(monkeypatch, page: FakePage) -> None:
     """Another page opens while an agent command picks its own."""
-    async def page_endpoint(_command, _unmatched=None):
+    async def page_endpoint(_command):
         page.pages.add("page-2")
-        return "ws://page"
-    monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
-
-
-def _misses_its_address(monkeypatch, _page: FakePage) -> None:
-    """No page is at the address agent-browser gave as an agent command picks its own."""
-    async def page_endpoint(_command, unmatched=None):
-        if unmatched is not None:
-            unmatched()
         return "ws://page"
     monkeypatch.setattr(browser_session_commands.browser_cdp, "page_endpoint", page_endpoint)
 
@@ -827,15 +823,14 @@ async def test_rule7_a_page_that_opens_as_a_typing_command_picks_its_own_marks_e
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("pick", "site", "marked"), [
-    (None, "accounts.example.com", False), (_opens_at_the_pick, "accounts.example.com", True), (None, "other.test", True),
-    (_misses_its_address, "accounts.example.com", True),
-], ids=["nothing opened", "a page opened as it picked", "it ran on another site's page", "no page at its address"])
-async def test_a_script_command_hands_the_fill_marks_its_pick_and_its_answer(monkeypatch, pick, site, marked):
+@pytest.mark.parametrize(("opens", "site", "marked"), [
+    (False, "accounts.example.com", False), (True, "accounts.example.com", True), (False, "other.test", True),
+], ids=["nothing opened", "a page opened as it picked", "it ran on another site's page"])
+async def test_a_script_command_hands_the_fill_marks_its_pages_and_its_answer(monkeypatch, opens, site, marked):
     page = use_page(monkeypatch, FakePage())
     agent, _finish = _agent_path(monkeypatch, page, answer=json.dumps({"success": True, "data": {"origin": f"https://{site}/"}}))
-    if pick is not None:
-        pick(monkeypatch, page)
+    if opens:
+        _opens_at_the_pick(monkeypatch, page)
 
     async def marked_page(_endpoint):
         return "doc-1", "example.com"
