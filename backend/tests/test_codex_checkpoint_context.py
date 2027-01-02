@@ -138,7 +138,7 @@ async def test_warm_checkpoint_keeps_codex_rollout_context_and_reviews_current_f
     ordinary = await ordinary_turn(binary, workspace, env, peer)
     assert len(launches) == 1
     await edit_context(workspace)
-    source = await fork_codex.capture_warm_source(THREAD, BOUNDARY, target=TARGET, binary=binary)
+    source = await fork_codex.capture_warm_source(THREAD, BOUNDARY, target=TARGET)
     assert source is not None, "Codex's registered ordinary rollout must supply the warm source"
     before = len(peer.requests)
     request = await asyncio.to_thread(checkpoint_request, TARGET, binary, workspace, warm_source=source)

@@ -846,7 +846,7 @@ async def test_codex_fresh_process_captures_registered_rollout(monkeypatch) -> N
     assert captured["warm_source"] is warm_source
     assert captured["args"] == ("thread-codex", boundary)
     assert captured["kwargs"] == {
-        "target": context.target, "binary": "codex", "reasoning_effort": "low",
+        "target": context.target, "binary": "codex",
         "live": live,
     }
 

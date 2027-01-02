@@ -213,7 +213,6 @@ async def complete_idle_checkpoint(
         context.boundary,
         target=context.target,
         binary=context.binary,
-        reasoning_effort=context.reasoning_effort,
     )
     if warm_source is None:
         return IdleCheckpointSkip(IdleCheckpointReason.WARM_CAPTURE_REFUSED)

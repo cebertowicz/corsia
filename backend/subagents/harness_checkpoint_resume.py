@@ -318,7 +318,7 @@ async def _prepare_initial_external_checkpoint(
 
         warm_source = await capture_warm_fork_source(
             thread_id, context.boundary, target=context.target,
-            binary=context.binary, reasoning_effort=context.reasoning_effort, live=live,
+            binary=context.binary, live=live,
         )
     else:
         from core.checkpoint_warm_request import refuse_no_live_handle

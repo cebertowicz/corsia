@@ -211,7 +211,6 @@ async def prepare_external_checkpoint(
         context.boundary,
         target=context.target,
         binary=context.binary,
-        reasoning_effort=context.reasoning_effort,
     )
     checkpoint_id = str(uuid4())
     if source is None:
