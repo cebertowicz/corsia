@@ -8,11 +8,13 @@ is real but the ``claude`` process, which is the fake one of ``rule_worker_helpe
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 
 import pytest
 
 from infra.background_tasks import drain
+from test_feed_account_check_off_event_loop import HANG_GUARD, _until
 from tests.background_tasks_helpers import drained  # noqa: F401
 from tests.rule_worker_helpers import (  # noqa: F401
     WORKFLOW, make_rule, owner_wakes, request, settle_all, starts, world, worker_events,
@@ -93,9 +95,47 @@ async def test_a_start_during_a_restart_hold_returns_once_the_restart_is_called_
     assert owner_wakes() == []
 
 
+def _force_order(monkeypatch, first: str) -> None:
+    """Keep the worker's start at its bind until the time-limit Stop marks its Turn, then order their two saves."""
+    from core import stop_causes
+    from infra import failed_child_admission
+    from subagents import cc_accept
+    from ws import stop_control
+
+    start_saved, stop_saved = threading.Event(), threading.Event()
+    bind, settle = cc_accept.bind_preadmitted_turn, failed_child_admission.settle_failed_batch
+    commit = stop_control._commit_stop_terminal
+
+    async def held_bind(thread_id, identity, *runtime):
+        await _until(lambda: stop_causes.being_stopped(identity.turn_id))
+        await bind(thread_id, identity, *runtime)
+
+    async def held_settle(*args, **kwargs):
+        if first == "the Stop":
+            await _until(stop_saved.is_set)
+        result = await settle(*args, **kwargs)
+        start_saved.set()
+        return result
+
+    def held_commit(*args, **kwargs):
+        assert first == "the Stop" or start_saved.wait(HANG_GUARD)
+        result = commit(*args, **kwargs)
+        stop_saved.set()
+        return result
+
+    monkeypatch.setattr(cc_accept, "bind_preadmitted_turn", held_bind)
+    monkeypatch.setattr(failed_child_admission, "settle_failed_batch", held_settle)
+    monkeypatch.setattr(stop_control, "_commit_stop_terminal", held_commit)
+
+
 @pytest.mark.asyncio
-async def test_time_spent_held_uses_none_of_the_workers_time_limit(world, monkeypatch):  # noqa: F811
-    """Held 40 minutes with a 30-minute limit: it is stopped 30 minutes into its Turn, not at once."""
+@pytest.mark.parametrize("saves_first", [None, "the start", "the Stop"])
+async def test_time_spent_held_uses_none_of_the_workers_time_limit(world, monkeypatch, saves_first):  # noqa: F811
+    """Held 40 minutes with a 30-minute limit: it is stopped 30 minutes into its Turn, not at once.
+
+    The Stop can meet the worker while its process is still starting. Whichever side then saves the
+    Turn's end, this pass settles the start as past its limit.
+    """
     from datetime import datetime, timedelta
 
     from automation import self_restart, worker_runner, worker_settings
@@ -121,6 +161,8 @@ async def test_time_spent_held_uses_none_of_the_workers_time_limit(world, monkey
     assert self_restart.transition_operation(operation, expected="holding", target="steering", db=db)
     db.commit()
     worker = await _start_while_held(monkeypatch, rule)
+    if saves_first is not None:
+        _force_order(monkeypatch, saves_first)
     at(40)
     await worker_runner.drive()
     assert starts(rule)[0][:2] == ("started", None)
