@@ -57,12 +57,12 @@ jobs:
             echo "measure=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # No pip cache here: this workflow never runs on a push to dev, so each pull request
+      # would save its own copy (about 270 MB) and crowd the shared cache store.
       - uses: actions/setup-python@v5
         if: steps.scope.outputs.measure == 'true'
         with:
           python-version: '3.11'
-          cache: pip
-          cache-dependency-path: backend/requirements.txt
 
       - name: Install deps
         if: steps.scope.outputs.measure == 'true'
