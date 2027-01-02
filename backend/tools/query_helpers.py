@@ -21,17 +21,20 @@ from infra.thread_confinement import Reader, hidden_clause, transcript_restricti
 __all__ = ["fts5_escape"]
 
 
-SENDER_CLASSES = (
-    "human",
-    "agent_send",
-    "subagent_result",
-    "assistant",
-    "tool",
-    "routed_event",
-    "plan_wake",
-    "system_digest",
-    "system",
-)
+# Each sender class and the one message role it is stored under; _sender_expression tells apart
+# the classes that share a role.
+_SENDER_ROLES = {
+    "human": "user",
+    "agent_send": "user",
+    "subagent_result": "user",
+    "assistant": "assistant",
+    "tool": "tool",
+    "routed_event": "system",
+    "plan_wake": "system",
+    "system_digest": "system",
+    "system": "system",
+}
+SENDER_CLASSES = tuple(_SENDER_ROLES)
 
 def _sender_expression() -> str:
     """Return the SQLite expression that names one durable message sender class."""
@@ -85,27 +88,35 @@ _MATCHES_PER_READ = 200
 _MATCHES_PER_SORT = 10_000
 
 
-def _ranked_matches(db, fts_query: str, thread_id: str | None) -> tuple[array, array]:
-    """Every match's message rowid and score, best first, from the indexes alone.
+def _ranked_matches(db, fts_query: str, thread_id: str | None, sender: str | None) -> tuple[array, array]:
+    """The message rowid and score of every match that can pass the filters, best first, from the indexes alone.
 
     A common word matches a large share of all messages, so no message row is read here: the
     two arrays hold 16 bytes a match. ``+r`` keeps the thread filter out of the text index,
     which would otherwise be searched once for every message of the thread.
+
+    The text index also holds each message's role, so matches of a role ``sender`` is never stored
+    under are left out here. A sender few messages have would otherwise open nearly every match's
+    row. The role is checked beside the ranked match, not in it, so it never changes a score.
+    Comment matches need no check: only a person's input has comments.
     """
     in_thread = "WHERE +r IN (SELECT rowid FROM messages WHERE thread_id = ?) " if thread_id else ""
+    role = _SENDER_ROLES.get(sender) if sender else None
+    in_role = "AND +rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) " if role else ""
     rowids, scores = array("q"), array("d")
     for rowid, score in db.execute(
         "SELECT r, coalesce(message_score, score) FROM ("
         "SELECT r, min(src) AS src, min(score) AS score, "
         "min(CASE WHEN src = 0 THEN score END) AS message_score FROM ("
         "SELECT rowid AS r, 0 AS src, bm25(messages_fts) AS score FROM messages_fts "
-        "WHERE messages_fts MATCH ? "
+        f"WHERE messages_fts MATCH ? {in_role}"
         "UNION ALL SELECT cm.rowid, 1, bm25(comment_fts) FROM comment_fts "
         "JOIN chat_comments cc ON cc.rowid = comment_fts.rowid "
         "JOIN messages cm ON cm.id = cc.user_message_id WHERE comment_fts MATCH ?"
         f") {in_thread}GROUP BY r"
         ") ORDER BY src, coalesce(message_score, score)",
-        (fts_query, fts_query, *([thread_id] if thread_id else [])),
+        (fts_query, *([f'({fts_query}) AND role : "{role}"'] if role else []), fts_query,
+         *([thread_id] if thread_id else [])),
     ):
         rowids.append(rowid)
         scores.append(score)
@@ -156,7 +167,7 @@ def search_messages_fts(
               f"{sender_expression} AS sender")
 
     try:
-        rowids, scores = _ranked_matches(db, fts_query, thread_id)
+        rowids, scores = _ranked_matches(db, fts_query, thread_id, sender)
     except Exception:
         like_params = [f"%{query}%", f"%{query}%", *filter_params, limit]
         sql = (

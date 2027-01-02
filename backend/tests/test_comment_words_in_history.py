@@ -230,6 +230,14 @@ def test_search_finds_a_mixed_input_by_its_text_and_by_its_comment(chat):
     assert _search("zebra pelicans") == ["m2"]
 
 
+def test_a_senders_search_finds_a_persons_comment_and_leaves_out_other_roles(chat):
+    _input(2, "", [_comment("c2.1", "release plan", "run in parallel with workers")])
+
+    assert _search("parallel", sender="human") == ["m2"]
+    assert _search("release plan", sender="human") == ["m2"]
+    assert _search("release plan", sender="assistant") == ["m1"]
+
+
 def test_search_result_shows_the_comment_it_matched(chat):
     from infra.thread_confinement import Reader
     from tools.query_helpers import format_history_results, search_messages_fts

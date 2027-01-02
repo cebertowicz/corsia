@@ -1,0 +1,1 @@
+- An agent's search of past messages for a common word from one kind of sender, such as what people wrote, no longer reads through every other message that has the word.
