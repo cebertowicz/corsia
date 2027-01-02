@@ -9,7 +9,7 @@ from typing import Any, Sequence
 from loguru import logger  # the server drops INFO lines from standard-library loggers
 from websockets.exceptions import WebSocketException
 
-from host_access import browser_cli, browser_control, browser_dom_hit, browser_dom_write
+from host_access import browser_cli, browser_control, browser_dom_hit, browser_dom_write, browser_tab_script
 from host_access.browser_cdp import CdpClient, RunCommand
 from host_access.browser_dom_frames import FrameWalk, walk_frames
 from host_access.browser_session_state import BrowserSessionError, PageCrashed
@@ -25,12 +25,16 @@ _BOX_CHECK_SECONDS = 1.0
 
 
 async def click_or_run(owner: Any, runtime: Any, command: RunCommand, endpoint: str, args: Sequence[str], *,
-                       lease_id: str | None, timeout: float) -> tuple[browser_cli.CommandResult, bool]:
-    """Run an agent's command natively, except a click whose native press would land beside its own link.
+                       lease_id: str | None, timeout: float, document: str | None = "") -> tuple[browser_cli.CommandResult, bool]:
+    """Run an agent's command natively, except a script, and a click whose native press would land beside its own link.
+
+    A script runs in ``document`` on the checked tab's own connection (browser_tab_script).
 
     agent-browser presses the middle of its target's outline and reports the click done, whatever is there. For a
     link that wraps, that can be blank, so this click runs inside the page as it does while a person has the pane open.
     """
+    if endpoint and args[0] == "eval" and len(args) == 2:
+        return await browser_tab_script.run(owner, runtime, endpoint, args[1], document=document, lease_id=lease_id, timeout=timeout), False
     if endpoint and args[0] == "click" and len(args) == 2:
         started = time.monotonic()
         if clicked := await _click_wrapped(command, endpoint, args, timeout):

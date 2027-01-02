@@ -308,8 +308,8 @@ async def test_plan_and_model_reads_succeed_on_the_read_lane(isolated_db, monkey
     except HTTPException as error:  # a thread with no plan reads as unavailable
         assert error.status_code == 404
     assert await plans.read_operator_thread_states("lane-thread", user) is not None
-    assert await models.list_models()
-    assert lanes_seen == ["read"] * 6
+    assert await models.list_models()  # two jobs: the catalog, and the count overlapping reads share
+    assert lanes_seen == ["read"] * 7
 
     _, row = await run_in_db(_on_lane(
         lambda db: dict(db.execute("SELECT * FROM threads WHERE id='lane-thread'").fetchone())))

@@ -176,6 +176,7 @@ from infra.migration_236_to_237_waiting_lessons_index import migrate_236_to_237
 from infra.migration_237_to_238_comment_typed_places import migrate_237_to_238
 from infra.migration_238_to_239_user_message_times import migrate_238_to_239
 from infra.migration_239_to_240_comment_anchor_moves import migrate_239_to_240
+from infra.migration_240_to_241_activity_reviews import migrate_240_to_241
 from infra.migration_ask_places import FROM_VERSION as ASK_PLACES_FROM_VERSION
 from infra.migration_ask_places import migrate_ask_places
 
@@ -282,7 +283,7 @@ class MigrationResult:
 #: removing the leading steps raises that floor.
 MIGRATIONS: dict[int, MigrationStep] = {}
 
-ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234, 235, 236, 237, 238, 239})
+ADDITIVE_STEPS: frozenset[int] = frozenset({208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 224, 225, 226, 227, 229, 230, 231, 233, 234, 235, 236, 237, 238, 239, 240})
 """From-versions proven to only create tables or indexes, add nullable columns
 without references, or create or replace triggers, and never branch on data.
 
@@ -311,6 +312,8 @@ refresh fills any recorded 1-hour counts.
 238 creates a partial index on ``messages`` and writes no row.
 
 239 adds one column with a constant default to ``doc_comments``, which rewrites no row.
+
+240 adds nullable columns to ``activity_rank_nudges`` and writes no row.
 
 A table a step creates may declare a foreign key into an existing one: it is
 created empty, and the additive path checks foreign keys for newly created
@@ -400,6 +403,7 @@ MIGRATIONS[236] = migrate_236_to_237
 MIGRATIONS[237] = migrate_237_to_238
 MIGRATIONS[238] = migrate_238_to_239
 MIGRATIONS[239] = migrate_239_to_240
+MIGRATIONS[240] = migrate_240_to_241
 
 
 def _connection_database_path(conn: sqlite3.Connection) -> Path | None:

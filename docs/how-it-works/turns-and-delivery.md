@@ -81,7 +81,7 @@ Recovery is a single pass at boot, not a periodic repair loop (`backend/infra/th
 - Recovery attempts to start a new turn for threads with unclaimed queued inputs; normal admission and hold rules still apply.
 - The thread also gets one input telling the agent to continue the interrupted work, unless the turn's own provider write was ambiguous or the turn was itself such a continuation (`backend/automation/restart_wakes.py`).
 - An orderly stop does not wait for an open Claude Code tool call. On the stop signal, CORSIA holds new turns (except a usage-limit probe already under way), so queued inputs wait for the next boot, and ends each open call together with the Claude Code process that made it (`backend/app_stop_signals.py`, `backend/subagents/cc_shutdown.py`).
-- An orderly stop ends an interrupted turn as cancelled, with two exceptions it leaves for the next boot to recover as after a crash: a turn holding an input that was never written, and a turn whose open tool call the stop signal ended, unless one of its inputs is ambiguous (`backend/infra/shutdown_claims.py`). A turn a person stopped still ends as cancelled.
+- An orderly stop ends an interrupted turn as cancelled, with two exceptions it leaves for the next boot to recover as after a crash: a turn holding an input that was never written, and a turn whose open tool call the stop signal ended, unless one of its inputs is ambiguous (`backend/infra/shutdown_claims.py`). If the turn's end was already saved when its start proves that nothing was written, the turn stays cancelled and the input goes back in the queue for the next boot (`backend/infra/write_fence_undo.py`). A turn a person stopped still ends as cancelled.
 
 ### Liveness
 

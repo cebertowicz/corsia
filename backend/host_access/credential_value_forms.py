@@ -11,39 +11,15 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from host_access.credential_value_patterns import (
-    ANY_LINE_END_RE,
-    AUTH_ASSIGNMENT_RE,
-    BETWEEN_RE,
-    BLOCK_HOLDERS,
-    BLOCK_LEAD_RE,
-    BLOCK_LINES,
-    BLOCK_RE,
-    CODE_RE,
-    COMMENT_RE,
-    COOKIE_ASSIGNMENT_RE,
-    GLUED_RE,
-    HOLDER_RE,
-    JOINED_RE,
-    LINE_END_RE,
-    LIST_LINE_RE,
-    LIST_START_RE,
-    LONG_OPENING_RE,
-    MARK_RE,
-    NESTED_GLUED_RE,
-    OPENING_RE,
-    QUOTED_TYPE_END_RE,
-    STRING_RE,
-    TEMPLATE_RE,
-    TYPE_END_RE,
-    TYPE_PART_RE,
-    TYPE_START_RE,
-    UNBROKEN_END_RE,
-    WORD_RE,
-    YAML_MARK_RE,
+    ANY_LINE_END_RE, AUTH_ASSIGNMENT_RE, BETWEEN_RE, BLOCK_HOLDERS, BLOCK_LEAD_RE, BLOCK_LINES, BLOCK_RE,
+    CLOSING_QUOTE, CODE_RE, COMMENT_RE, COOKIE_ASSIGNMENT_RE, GLUED_RE, HOLDER_RE, JOINED_RE, LINE_END_RE,
+    LIST_LINE_RE, LIST_START_RE, LONG_OPENING_RE, MARK_RE, NESTED_GLUED, OPENING_RE, QUOTED_TYPE_END_RE,
+    STRING_CLOSED_RE, STRING_RE, TEMPLATE_RE, TYPE_END_RE, TYPE_PART_RE, TYPE_START_RE, UNBROKEN_END_RE, WORD_RE,
+    YAML_MARK_RE, end_after_break, past_breaks,
 )
 
 
@@ -96,7 +72,7 @@ class _Reader:
         asked, found = self._found.get(pattern, (0, -1))
         if not asked <= at <= found:
             match = pattern.search(self.text, at)
-            found = match.start() if match else len(self.text)
+            found = match.start("end" if "end" in pattern.groupindex else 0) if match else len(self.text)
             self._found[pattern] = (at, found)
         return found
 
@@ -229,7 +205,7 @@ class _Reader:
         that the label stands in. Only a double quote is escaped in JSON, so other kinds differ in depth.
         The opening quote decides before the string is read, so none is read again and again to be turned down.
         """
-        if glued := (NESTED_GLUED_RE if depth else GLUED_RE).match(self.text, at):
+        if glued := (NESTED_GLUED[depth] if depth else GLUED_RE).match(self.text, at):
             return glued.end()
         joined = JOINED_RE.match(self.text, at)
         between = joined or BETWEEN_RE.match(self.text, at)
@@ -335,12 +311,17 @@ class _Reader:
         opening = OPENING_RE.match(self.text, at)
         return bool(holder and opening and HOLDER_RE.search(opening.group()).group() == holder.group())
 
+    def _unbroken(self, label: int, at: int) -> int:
+        """Where unquoted text ends: at a space or separator, or in a JSON string as ``end_after_break`` says."""
+        end = self._next(UNBROKEN_END_RE, at)
+        return min(end, self._next(in_string, at)) if (in_string := end_after_break(self.text, label)) else end
+
     def value(self, label: int, at: int, *, after_colon: bool) -> LabelledValue | None:
         """The value that starts at ``at``, of the label that starts at ``label``."""
         place = None
         if after_colon and (before := self._before(label, at)):
             place, at = (at, before[0]), before[1]
-        unbroken = self._next(UNBROKEN_END_RE, at)
+        unbroken = self._unbroken(label, at)
         string = self._string(at)
         if string:
             end = string.end
@@ -356,11 +337,25 @@ class _Reader:
             if string and end == string.end and string.start > at:
                 return LabelledValue(string.start, string.text_end, "string", place)
             return LabelledValue(at, end, "parts", place)
-        return self.words(at, place)
+        return self.words(label, at, place)
 
-    def words(self, at: int, before: tuple[int, int] | None = None) -> LabelledValue | None:
-        end = self._next(UNBROKEN_END_RE, at)
+    def words(self, label: int, at: int, before: tuple[int, int] | None = None) -> LabelledValue | None:
+        end = self._unbroken(label, at)
         return LabelledValue(at, end, "words", before) if end > at else None
+
+    def within(self, in_string: re.Pattern[str], value: LabelledValue, label: int, at: int) -> LabelledValue | None:
+        """The value as far as the string that the label stands in goes: a value left open there has no end of its own."""
+        if self.text[at] == "'" and STRING_CLOSED_RE.match(self.text, at + 1):
+            return None
+        end = self._next(CLOSING_QUOTE[in_string], at)
+        if (key := ("closed", in_string, end)) not in self._ends:
+            quote = self.text.find('"', end)
+            self._ends[key] = bool(quote >= 0 and STRING_CLOSED_RE.match(self.text, quote + 1))
+        if not self._ends[key]:
+            return value  # A quote that closes no string is the value's own, in text that isn't JSON.
+        if value.start >= end:
+            return self.words(label, at) if at < end else None
+        return replace(value, end=min(value.end, end))
 
     def ends_inline_code(self, label: int, at: int) -> bool:
         """Whether the backtick at ``at`` closes the inline code that the label stands in, as in `name:`.
@@ -383,13 +378,17 @@ def labelled_values(pattern: re.Pattern[str], text: str) -> Iterator[LabelledVal
     at = hidden_to = 0
     while label := pattern.search(text, at):
         at = label.end()
+        if in_string := end_after_break(text, label.start()):  # The value may start on a later line, as outside JSON.
+            at = past_breaks(in_string, text, at, len(text))
         colon = label.group("colon") is not None
         if at < hidden_to and not reader.is_written(at):
             continue  # Unquoted words inside others end where those end, and are hidden already.
         if reader.ends_inline_code(label.start(), at):
-            value = reader.words(at)
+            value = reader.words(label.start(), at)
         else:
             value = reader.value(label.start(), at, after_colon=colon)
+        if value and in_string:
+            value = reader.within(in_string, value, label.start(), at)
         if value is None:
             continue
         # Unquoted words after ``cookie:`` are a header's; after ``authorization`` they are as often a sentence's.

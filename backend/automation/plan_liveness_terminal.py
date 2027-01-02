@@ -35,7 +35,7 @@ def _stopped_below_cut(connection, thread_id: str, after) -> bool:
     )
 
 
-def _ends_retries(connection, thread_id: str, error: str) -> bool:
+def ends_retries(connection, thread_id: str, error: str) -> bool:
     """Whether an error with no provider reset ends the thread's automatic retries.
 
     A restart keeps its recovery; a provider limit and a head held for its
@@ -230,7 +230,7 @@ def _error_without_reset(
         thread_id, turn_id, "error", connection,
     ) is None:
         return None
-    if _ends_retries(connection, thread_id, error):
+    if ends_retries(connection, thread_id, error):
         liveness.cancel_plan_wake(thread_id, db=connection)
         if not runs_again:
             _tell_coordinator(connection, thread_id, turn_id=turn_id, error=error)

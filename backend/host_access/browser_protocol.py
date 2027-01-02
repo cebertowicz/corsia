@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import TYPE_CHECKING
 
 from host_access import browser_identity as identity
+
+if TYPE_CHECKING:
+    from host_access.browser_cli import CommandResult
 
 
 def json_object(raw: str) -> dict:
@@ -14,6 +18,13 @@ def json_object(raw: str) -> dict:
     except (ValueError, TypeError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def data_field(result: CommandResult, key: str) -> str | None:
+    """One text value of agent-browser's answer, or None when the command failed or gave none."""
+    data = json_object(result.stdout).get("data")
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if not result.returncode and isinstance(value, str) else None
 
 
 async def close_request(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request_id: str) -> None:

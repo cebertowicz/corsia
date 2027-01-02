@@ -31,7 +31,7 @@ def _catalog(monkeypatch, *rows: dict) -> dict:
     from llm.model_catalog_projection import model_catalog_projection
 
     monkeypatch.setattr(model_status, "get_model_status_rows", lambda: list(rows))
-    return model_catalog_projection([])
+    return model_catalog_projection()
 
 
 def _server(server_id: str, host: str, *, port: int = 5200) -> str:

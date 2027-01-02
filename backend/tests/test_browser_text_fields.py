@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-from host_access import browser_cdp_batch, browser_text_fields
+from host_access import browser_cdp, browser_text_fields
 from tests.browser_text_fields_fakes import UNSCROLLED, BatchingFake
 from ws.browser_touch_fields import TouchFields
 
@@ -42,7 +42,7 @@ async def test_only_field_geometry_and_kind_reaches_touch_pane(monkeypatch):
                 return UNSCROLLED
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     async def no_frames(*_args):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
@@ -257,7 +257,7 @@ async def test_an_editable_field_survives_a_hit_on_its_child(monkeypatch):
                 return UNSCROLLED
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     async def no_frames(*_args):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
@@ -306,7 +306,7 @@ async def test_in_view_fields_get_boxes_behind_many_off_screen_fields(monkeypatc
                 return UNSCROLLED
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     async def no_frames(*_args):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)
@@ -320,7 +320,7 @@ async def test_a_batch_reads_every_reply_and_keeps_the_events_between_them(caplo
 
     A failed entry is logged with its method, id and CDP code but never its message, as call_in logs one.
     """
-    caplog.set_level(logging.DEBUG, logger=browser_cdp_batch.__name__)
+    caplog.set_level(logging.DEBUG, logger=browser_cdp.__name__)
     sent: list[dict] = []
 
     class Socket:
@@ -338,7 +338,7 @@ async def test_a_batch_reads_every_reply_and_keeps_the_events_between_them(caplo
             assert len(sent) == 2, 'every command goes out before the first reply is read'
             return json.dumps(next(self.replies))
 
-    client = browser_cdp_batch.BatchingCdpClient('ws://fixture')
+    client = browser_cdp.CdpClient('ws://fixture')
     client.socket = Socket()
     results = await client.call_many(None, 'DOM.getBoxModel', [{'nodeId': 5}, {'nodeId': 6}])
     assert results == [None, {'model': {'border': [0, 0, 1, 0, 1, 1, 0, 1]}}]
@@ -380,7 +380,7 @@ async def test_a_plain_field_hit_on_another_node_is_still_dropped(monkeypatch):
                 return UNSCROLLED
             raise AssertionError(method)
 
-    monkeypatch.setattr(browser_text_fields, 'BatchingCdpClient', FakeCdp)
+    monkeypatch.setattr(browser_text_fields, 'CdpClient', FakeCdp)
     async def no_frames(*_args):
         return []
     monkeypatch.setattr(browser_text_fields.browser_cdp_frames, 'child_frames', no_frames)

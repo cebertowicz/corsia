@@ -56,12 +56,12 @@ def _log_owner_failure(
     return None
 
 
-def _captured_native_identity(
+def _native_identity(
     sid: str,
     turn_event: asyncio.Event | None,
 ) -> tuple[TurnIdentity | None, BaseException | None]:
-    """Validate the exact Native cancellation handle captured at ingress."""
-    if turn_event is None or state._active_turns.get(sid) is not turn_event:
+    """Read the exact Turn a Native cancellation handle is bound to."""
+    if turn_event is None:
         return None, None
     try:
         identity = getattr(turn_event, "turn_identity")
@@ -76,16 +76,15 @@ def _captured_native_identity(
     return identity, None
 
 
-async def _stop_captured_native(
+async def _stop_native(
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     expected_turn_id: str,
     *,
     log=default_logger,
 ) -> tuple[bool, BaseException | None]:
-    """Cancel and settle only the exact Native Turn captured at ingress."""
-    identity, first_failure = _captured_native_identity(sid, turn_event)
+    """Cancel and settle the Native Turn the thread runs now, if it is the expected one."""
+    turn_event = state._active_turns.get(sid)
+    identity, first_failure = _native_identity(sid, turn_event)
     if identity is None or identity.turn_id != expected_turn_id:
         return False, first_failure
     if turn_event is None:
@@ -96,7 +95,8 @@ async def _stop_captured_native(
         warm_task.cancel()
     turn_event.user_stop_requested = True
     turn_event.set()
-    if llm_task is not None and state._active_llm_tasks.get(sid) is llm_task:
+    llm_task = state._active_llm_tasks.get(sid)
+    if llm_task is not None:
         llm_task.cancel()
 
     from core.native_turn_control import cancel_and_join_native_turn
@@ -127,8 +127,6 @@ async def _stop_captured_native(
 
 async def stop_runtimes(
     sid: str,
-    turn_event: asyncio.Event | None,
-    llm_task: asyncio.Task | None,
     turn_id: str,
     broadcast,
     *,
@@ -151,9 +149,7 @@ async def stop_runtimes(
     caused = {} if cause is None else {"cause": cause}
     cancelled: asyncio.CancelledError | None = None
     try:
-        stopped, failure = await _stop_captured_native(
-            sid, turn_event, llm_task, turn_id, log=log,
-        )
+        stopped, failure = await _stop_native(sid, turn_id, log=log)
         if cause is not None and stopped:  # Plan limits exist only on harness connections.
             log.error(f"_do_stop: plan-limit Stop of {sid} reached a Native owner")
         if failure is not None and not stopped:
@@ -214,10 +210,7 @@ async def _retire_stop_owners(
     for every held transition lock and rechecks the registered handles.
     """
     await asyncio.wait({runtime_stop})
-    await stop_runtimes(
-        sid, state._active_turns.get(sid), state._active_llm_tasks.get(sid),
-        turn_id, broadcast,
-    )
+    await stop_runtimes(sid, turn_id, broadcast)
     released = await _transition_locks_released(sid)
     return released and not _handle_bound_to(sid, turn_id)
 

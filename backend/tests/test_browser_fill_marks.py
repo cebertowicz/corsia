@@ -242,9 +242,9 @@ def tool_path(synthetic_browser, monkeypatch, on_page):
     calls: list[tuple] = []
     real = marks.before_agent_command
 
-    async def recording(thread_id, session, endpoint, args, *, matched=True, navigation=False):
+    async def recording(thread_id, session, endpoint, args, *, navigation=False):
         calls.append((session, tuple(args), navigation))
-        return await real(thread_id, session, endpoint, args, matched=matched, navigation=navigation)
+        return await real(thread_id, session, endpoint, args, navigation=navigation)
 
     monkeypatch.setattr(marks, "before_agent_command", recording)
     return calls

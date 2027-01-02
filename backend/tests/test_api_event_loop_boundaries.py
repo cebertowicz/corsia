@@ -45,7 +45,6 @@ async def test_models_catalog_read_never_blocks_the_event_loop(monkeypatch):
     import api.models as api_models
     import connections.harness_models as harness_models
     import connections.harness_refresh as harness_refresh
-    import llm.capabilities as capabilities
     import llm.model_status as model_status
 
     def _slow_connection(*_args, **_kwargs):
@@ -56,24 +55,9 @@ async def test_models_catalog_read_never_blocks_the_event_loop(monkeypatch):
         time.sleep(0.2)
         return [{"id": "model-1"}]
 
-    event_loop_thread = threading.get_ident()
-
-    snapshot = [{"thread_id": "thread-1", "model_id": "model-1"}]
-
-    def _thread_snapshot():
-        assert threading.get_ident() == event_loop_thread
-        return snapshot
-
-    def _active_threads(received):
-        assert threading.get_ident() != event_loop_thread
-        assert received == snapshot
-        return []
-
     monkeypatch.setattr(harness_refresh, "schedule_stale_refresh", lambda: None)
     monkeypatch.setattr(harness_models, "get_connection", _slow_connection)
     monkeypatch.setattr(model_status, "get_model_status_rows", _slow_rows)
-    monkeypatch.setattr(api_models, "snapshot_active_threads", _thread_snapshot)
-    monkeypatch.setattr(capabilities, "get_active_local_threads", _active_threads)
 
     delay, result = await asyncio.gather(
         _heartbeat_delay(),
@@ -107,7 +91,7 @@ async def test_passive_models_refetch_schedules_stale_refresh_without_usage_rech
     )
     monkeypatch.setattr(usage_checks, "schedule_limited_usage_rechecks", _schedule)
     monkeypatch.setattr(
-        catalog_projection, "model_catalog_projection", lambda _threads: {"models": []},
+        catalog_projection, "model_catalog_projection", lambda: {"models": []},
     )
 
     await api_models.list_models()

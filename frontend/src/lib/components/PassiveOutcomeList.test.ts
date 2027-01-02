@@ -35,6 +35,7 @@ function render(cards: UpdateCard[]) {
 }
 beforeEach(() => { token.set('tok'); foldedRead.mockReset(); foldedRead.mockResolvedValue({ status: 'not-found' }); });
 afterEach(async () => {
+ vi.useRealTimers();
  if (component) await unmount(component); host?.remove(); focus.mockClear(); plan.retry.mockClear(); plan.childRetry.mockClear();
  plan.status = 'ready'; plan.payload = null; plan.children = {};
 });
@@ -63,7 +64,9 @@ describe('passive task list failures', () => {
   expect(header().textContent).toContain('2 tasks failed');
   expect(header().querySelector('.failed-count')!.textContent).toBe('2 tasks failed');
   expect(header().querySelector('svg.closed.failed')).toBeTruthy();
-  host.remove(); render([failedCard(3)]);
+ });
+ it('uses the singular for one failed task', () => {
+  render([failedCard(3)]);
   expect(header().textContent).toContain('1 task failed');
  });
  it('keeps existing wording when nothing failed and appends failures to a closed-only list', () => {
@@ -147,16 +150,24 @@ describe('completed task rows', () => {
   expect(followUp.querySelector('.node-title')!.textContent).not.toContain('Follow-up');
   expect(followUp.querySelector('.node-title')!.getAttribute('title')).toBe('Original snapshot 2');
  });
- it('formats the time as a clock today and a dated clock earlier, with the zone and date in the name', () => {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 1, 20).toISOString();
-  const earlier = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 23, 48).toISOString();
-  render([{ ...card(1), created_at: today }, { ...card(2), created_at: earlier }]);
+ it.each([
+  { day: 'June 15', now: new Date(2027, 5, 15, 12), showYear: false },
+  { day: 'January 1', now: new Date(2027, 0, 1, 12), showYear: true },
+ ])('formats the time as a clock today and a dated clock earlier, with the zone and date in the name on $day', ({ now, showYear }) => {
+  vi.useFakeTimers({ now, toFake: ['Date'] });
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 1, 20);
+  const earlier = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 3, 23, 48);
+  render([{ ...card(1), created_at: today.toISOString() }, { ...card(2), created_at: earlier.toISOString() }]);
   const [first, second] = [...host.querySelectorAll('time')];
-  expect(first.textContent).toMatch(/^\d{1,2}:20\s?(AM|PM)$/i);
-  expect(second.textContent).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:48\s?(AM|PM)$/i);
-  expect(second.getAttribute('title')).toMatch(/\d{4}/);
-  expect(second.getAttribute('aria-label')).toContain(earlier);
+  const clock = { hour: 'numeric', minute: '2-digit' } as const;
+  const date = { month: 'short', day: 'numeric' } as const;
+  const shortDate = earlier.toLocaleDateString([], date);
+  const fullDate = earlier.toLocaleDateString([], { ...date, year: 'numeric' });
+  const title = `${fullDate}, ${earlier.toLocaleTimeString([], { ...clock, timeZoneName: 'short' })}`;
+  expect(first.textContent).toBe(today.toLocaleTimeString([], clock));
+  expect(second.textContent).toBe(`${showYear ? fullDate : shortDate}, ${earlier.toLocaleTimeString([], clock)}`);
+  expect(second.getAttribute('title')).toBe(title);
+  expect(second.getAttribute('aria-label')).toBe(`${title} (${earlier.toISOString()})`);
  });
  it('expands in place to the breadcrumb, description and Open in plan, one row at a time', () => {
   plan.payload = planRead(
@@ -194,12 +205,14 @@ describe('completed task rows', () => {
   expect(host.querySelector('.text')).toBeNull();
   expect(host.querySelector('.open-plan')).not.toBeNull();
  });
- it('shows one skeleton line while the read loads, then a retry when it fails but keeps Open in plan', () => {
+ it('shows one skeleton line while the read loads', () => {
   plan.status = 'loading'; plan.payload = null;
   render([card(1)]); openList(); expand(0);
   expect(host.querySelector('.skeleton')).not.toBeNull();
   expect(host.querySelector('.text')).toBeNull();
-  host.remove(); plan.status = 'error';
+ });
+ it('offers a retry when the read fails and keeps Open in plan', () => {
+  plan.status = 'error';
   render([card(1)]); openList(); expand(0);
   expect(host.querySelector('.detail')!.textContent).toContain('Couldn’t load details · Retry');
   host.querySelector<HTMLButtonElement>('.detail .link:not(.open-plan)')!.click();

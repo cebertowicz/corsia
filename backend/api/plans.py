@@ -379,7 +379,6 @@ async def _stop_worker_turn(user_id: str, thread_id: str) -> None:
     stale-active receipt all fail the request before its plan write, so the
     route cannot report settlement while that worker continues running.
     """
-    import infra.state as state
     from ws.stop_control import do_stop, resolve_active_turn_id
     from ws.thread_control import owned_thread
 
@@ -388,8 +387,7 @@ async def _stop_worker_turn(user_id: str, thread_id: str) -> None:
     if turn_id is None:
         return
     receipt = await do_stop(
-        user, thread_id, state._active_turns.get(thread_id),
-        state._active_llm_tasks.get(thread_id), turn_id,
+        user, thread_id, turn_id,
         owns_thread_fn=lambda owner, sid: _owns(owned_thread, owner, sid),
     )
     if receipt.outcome == "stale_active":

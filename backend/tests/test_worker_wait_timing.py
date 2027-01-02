@@ -13,7 +13,9 @@ def analytics(tmp_path, monkeypatch):
     monkeypatch.setattr(analytics_db, "ANALYTICS_DB_PATH", tmp_path / "analytics.duckdb")
     monkeypatch.delenv("CORSIA_ANALYTICS_DISABLE", raising=False)
     analytics_db._reset_for_tests()
+    request_timing._reset_for_tests()  # Earlier tests' requests stay pending; a flush here would store them.
     yield analytics_db.get_db()
+    request_timing._reset_for_tests()
     analytics_db._reset_for_tests()
 
 
