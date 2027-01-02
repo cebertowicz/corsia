@@ -10,7 +10,8 @@ done
 resources="$(CDPATH= cd -- "$(dirname -- "$source_path")/.." && pwd -P)"
 case "${1:-status}" in
   init|setup|bind-host|remote-address|event|artifact) ;;
-  # An app-only command that calls the running service: scripts/corsia knows its port.
+  # Same target as the default arm, because scripts/corsia knows the service's port.
+  # Named here because scripts/docs/generate_cli.py finds app-only commands by these arms.
   mcp) exec "$resources/scripts/corsia" "$@" ;;
   *) exec "$resources/scripts/corsia" "$@" ;;
 esac
