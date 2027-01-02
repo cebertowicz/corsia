@@ -17,6 +17,9 @@ __all__ = ["HISTORY_ACTIONS", "PaneAppearance", "before_person_input", "clear_pa
 HISTORY_ACTIONS = frozenset({"back", "forward", "reload"})
 log = logging.getLogger(__name__)
 _page_endpoints: dict[tuple[str, str], str] = {}
+# A pane has one lookup under way at most: one whoever asks can share, or one that began before a change, which the next waits for.
+_page_lookups: dict[tuple[str, str], asyncio.Task[str]] = {}
+_outdated_lookups: dict[tuple[str, str], asyncio.Task[str]] = {}
 
 
 @dataclass(frozen=True)
@@ -97,7 +100,11 @@ async def watch_file_chooser(thread_id: str, connection_token: str, report: Call
 
 
 def clear_page_endpoint(thread_id: str, connection_token: str) -> None:
-    _page_endpoints.pop((thread_id, connection_token), None)
+    """Forget this pane's page. A lookup under way may answer from before the change, so nobody who asks from now on shares it."""
+    pane = (thread_id, connection_token)
+    _page_endpoints.pop(pane, None)
+    if (lookup := _page_lookups.pop(pane, None)) is not None:
+        _outdated_lookups[pane] = lookup
 
 
 async def is_open(thread_id: str) -> bool:
@@ -140,16 +147,30 @@ async def text_fields(thread_id: str, connection_token: str, width: float, heigh
 
 async def _page_endpoint(thread_id: str, connection_token: str, error: str) -> str:
     """This pane's page target, from the same resolver as the agent's commands, kept for the connection."""
-    if (cached := _page_endpoints.get((thread_id, connection_token))) is not None:
+    pane = (thread_id, connection_token)
+    while (outdated := _outdated_lookups.get(pane)) is not None:
+        await asyncio.wait({outdated})
+    if (cached := _page_endpoints.get(pane)) is not None:
         return cached
-    owner = PROCESS_OWNER.browser_sessions()
+    if (lookup := _page_lookups.get(pane)) is None:  # the pane's streams start together, and share one
+        lookup = _page_lookups[pane] = asyncio.create_task(PROCESS_OWNER.browser_sessions().page_endpoint(thread_id))
+        lookup.add_done_callback(partial(_keep_lookup, pane))
     try:
         # A pane that leaves cancels its relay mid-read; cancelling a running command resets the shared session.
-        page_endpoint = await asyncio.shield(owner.page_endpoint(thread_id))
+        return await asyncio.shield(lookup)
     except browser_cdp.BrowserSessionError as exc:
         raise browser_cdp.BrowserSessionError(error) from exc
-    _page_endpoints[(thread_id, connection_token)] = page_endpoint
-    return page_endpoint
+
+
+def _keep_lookup(pane: tuple[str, str], lookup: asyncio.Task[str]) -> None:
+    """Keep what a lookup found for its pane, unless it failed or the pane has been told to forget it since."""
+    failed = lookup.cancelled() or lookup.exception() is not None
+    if _outdated_lookups.get(pane) is lookup:
+        del _outdated_lookups[pane]
+    elif _page_lookups.get(pane) is lookup:
+        del _page_lookups[pane]
+        if not failed:
+            _page_endpoints[pane] = lookup.result()
 
 
 async def before_person_input(thread_id: str, kind: object, event: dict, connection_token: str) -> None:

@@ -16,13 +16,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from plans import activity_projection, activity_rows, ask_place, decision_projection, operator_display_state, person_comment_task, user_ask
+from plans.ask_place_lead import project_of
 from plans.ask_place_read import annotate
+from plans.ask_place_sources import probe
 from plans.boundary import PlanActor
 
 _NOTHING: dict[str, Any] = {"ask": None, "node_revision": None}
 
 
-def for_node(db, user_id: str, node_id: str, ranker: dict | None) -> dict[str, Any]:
+def for_node(db, user_id: str, node_id: str) -> dict[str, Any]:
     """``ask`` (key, place, place_reason) or None when the row is no ask in this person's Activity.
 
     ``node_revision`` is for Won't do on a question's Activity row, which knows its plan row but not its revision.
@@ -42,7 +44,8 @@ def for_node(db, user_id: str, node_id: str, ranker: dict | None) -> dict[str, A
     row = _decision(db, plan["id"], node_id) or _review(db, node_id) or _task(db, user_id, dict(plan), node_id)
     if row is None:
         return {**_NOTHING, **clock}
-    annotate(db, user_id, [row], ranker, now=now)
+    row["source"] = {"project_id": project_of(db, probe(db, user_id, row["key"]))}  # whose lead speaks for it
+    annotate(db, user_id, [row], now=now)
     return {
         "ask": {field: row[field] for field in ("key", "place", "place_reason")},
         "node_revision": plan["node_revision"], **clock,

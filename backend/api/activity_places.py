@@ -99,12 +99,9 @@ async def _person_write(user_id: str, key: str, work) -> Any:
 
 
 def _node_ask(user_id: str, node_id: str) -> dict[str, Any]:
-    from infra.activity_rank_scope import ranker_for
-
     db = get_db()
     try:
-        _, ranker = ranker_for(db, user_id, None)
-        return ask_for_node(db, user_id, node_id, ranker)
+        return ask_for_node(db, user_id, node_id)
     finally:
         db.close()
 

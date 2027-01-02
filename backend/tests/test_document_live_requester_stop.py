@@ -240,7 +240,7 @@ async def test_requester_stop_with_actual_live_file_tool(ownership_scope, tmp_pa
     queued_mirror = entry.live.store.mirror()
     user_id = db.execute("SELECT user_id FROM threads WHERE id=?", (sid,)).fetchone()[0]
     before = asyncio.get_running_loop().time()
-    stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, event, None, identity.turn_id))
+    stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, identity.turn_id))
     try:
         if harness == "native":
             while not native_event.is_set():

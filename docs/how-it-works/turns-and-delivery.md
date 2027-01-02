@@ -53,7 +53,7 @@ Some failures get one more try:
 
 If the second try fails too, the turn ends with the error. There is no third try.
 
-When a turn is stopped by a plan limit or vendor usage limit, the system can queue a continue input so work can resume when the limit allows it. It does not add one when other queued input will restart the thread, and repeated vendor refusals can stop the continuation chain (`backend/infra/plan_limit_continue.py`).
+When a turn is stopped by a plan limit or vendor usage limit, the system can queue a continue input so work can resume when the limit allows it. It does not add one when other queued input will restart the thread, and repeated vendor refusals can stop the continuation chain (`backend/infra/plan_limit_continue.py`). A turn that failed because its account's login ended gets one too, at its end or once the sign-out is found, but only when rollover is on and another account can take the work (`backend/infra/ended_login_continue.py`).
 
 ### Stop
 
@@ -81,7 +81,7 @@ Recovery is a single pass at boot, not a periodic repair loop (`backend/infra/th
 - Recovery attempts to start a new turn for threads with unclaimed queued inputs; normal admission and hold rules still apply.
 - The thread also gets one input telling the agent to continue the interrupted work, unless the turn's own provider write was ambiguous or the turn was itself such a continuation (`backend/automation/restart_wakes.py`).
 - An orderly stop does not wait for an open Claude Code tool call. On the stop signal, CORSIA holds new turns (except a usage-limit probe already under way), so queued inputs wait for the next boot, and ends each open call together with the Claude Code process that made it (`backend/app_stop_signals.py`, `backend/subagents/cc_shutdown.py`).
-- An orderly stop ends an interrupted turn as cancelled, with two exceptions it leaves for the next boot to recover as after a crash: a turn holding an input that was never written, and a turn whose open tool call the stop signal ended, unless one of its inputs is ambiguous (`backend/infra/shutdown_claims.py`). A turn a person stopped still ends as cancelled.
+- An orderly stop ends an interrupted turn as cancelled, with two exceptions it leaves for the next boot to recover as after a crash: a turn holding an input that was never written, and a turn whose open tool call the stop signal ended, unless one of its inputs is ambiguous (`backend/infra/shutdown_claims.py`). If the turn's end was already saved when its start proves that nothing was written, the turn stays cancelled and the input goes back in the queue for the next boot (`backend/infra/write_fence_undo.py`). A turn a person stopped still ends as cancelled.
 
 ### Liveness
 
@@ -104,6 +104,7 @@ Actionable plan work can receive a liveness wake with backoff; a wake delivered 
 | Native safe-boundary claim | `backend/core/turn_safe_boundary.py` |
 | Restart recovery | `backend/infra/thread_recovery.py` |
 | Limit continue | `backend/infra/plan_limit_continue.py` |
+| Ended-login continue | `backend/infra/ended_login_continue.py` |
 | Stop | `backend/ws/stop_control.py`, `backend/core/checkpoint_wait.py` |
 | Checkpoint at a turn boundary | `backend/core/fork_fit.py`, `backend/core/checkpoint_cold_fallback.py` |
 | WebSocket ingress for the UI | `backend/ws/ingress.py`, `backend/ws/message_dispatch.py` |

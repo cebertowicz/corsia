@@ -18,6 +18,12 @@ function stepThrough(sheet: HTMLElement, backwards: boolean): boolean {
 }
 
 /**
+ * A press while a dialog is open is not the sheet's, wherever it lands. One that is closing is inert: it stays on the
+ * page while it fades, but presses already go through it. Keys stay the dialog's until it has gone (`answer` below).
+ */
+const dialogTakesPresses = () => [...document.querySelectorAll<HTMLElement>('.modal-layer [aria-modal="true"]')].some((dialog) => !dialog.inert);
+
+/**
  * How a sheet open above a composer is left and walked: a press outside it or Escape closes it, and Tab goes round its
  * controls. One place for all four sheets, so none answers the keyboard differently.
  *
@@ -32,7 +38,7 @@ export function watchOpenSheet(composer: () => HTMLElement | undefined, close: (
 		target === document.body || (target instanceof Node && !!composer()?.contains(target));
 	const onPointerDown = (event: PointerEvent) => {
 		const target = event.target;
-		if (!(target instanceof Element)) return;
+		if (!(target instanceof Element) || dialogTakesPresses()) return;
 		// Another composer's chip is outside: opening its sheet closes this one, so one sheet at a time answers the keys.
 		if (composer()?.contains(target) && target.closest('.action-sheet, [data-sheet-trigger]')) return;
 		close();

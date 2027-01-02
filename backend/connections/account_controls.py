@@ -337,7 +337,9 @@ async def verify(account_id: str) -> dict[str, Any]:
     signed_in, _, cause = ((None, {}, profile_for(provider).missing_cause) if binary is None
                            else await _vendor_status(provider, account["source_home"], binary))
     if account["state"] == "signed_in" and signed_in is False:
-        account = await run_in_db(change_state, account_id, "signed_out", expected_revision=account["revision"])
+        # With no current login receipt there is nothing to match failed Turns against, so none is continued.
+        account = await (run_in_db(sign_out_expired, receipt) if receipt is not None else run_in_db(
+            change_state, account_id, "signed_out", expected_revision=account["revision"]))
     refresh_ok, refresh_cause, refresh_ref = None, None, None
     if account["state"] == "signed_in" and signed_in is True:
         refresh_ok, refresh_cause, refresh_ref = await refresh_models(account, receipt, binary, current_c6)

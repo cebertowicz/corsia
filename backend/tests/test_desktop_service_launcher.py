@@ -575,6 +575,69 @@ def test_launcher_refuses_a_damaged_service_json_instead_of_opening_the_default_
     assert not (app_dir / "state").exists()
 
 
+def _crash_first_service_file_import(launcher: Path) -> None:
+    module = launcher.parent.parent / "backend" / "infra" / "service_file.py"
+    marker = module.parent / "first-import-failed"
+    text = module.read_text()
+    text = text.replace(
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n"
+        "from pathlib import Path as _TestPath\n"
+        f"_marker = _TestPath({str(marker)!r})\n"
+        "if not _marker.exists():\n"
+        "    _marker.touch()\n"
+        "    raise RuntimeError('reader crashed')\n",
+        1,
+    )
+    module.write_text(text)
+
+
+def test_launcher_refuses_when_service_file_reader_crashes(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {"state_dir": str(tmp_path / "adopted")})
+    _crash_first_service_file_import(launcher)
+
+    result = subprocess.run(
+        [str(launcher)],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(_home(state)),
+             "CORSIA_TEST_LAUNCHCTL": str(launcher.parent / "launchctl")},
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0
+    assert "refused to start" in result.stderr
+    assert "no other state folder was opened" in result.stderr
+    assert "ARGS=" not in result.stdout
+    assert not (_app_dir(state) / "state").exists()
+
+
+def test_launcher_logs_reader_crash_with_explicit_state(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {"state_dir": str(tmp_path / "adopted")})
+    _crash_first_service_file_import(launcher)
+
+    log = _launch(launcher, state)
+
+    assert "service.json could not be read" in log
+    assert f"CORSIA_STATE_DIR={state}" in log
+    assert "ARGS=-X gil=0 -m uvicorn" in log
+
+
+def test_launcher_accepts_empty_service_file_without_unreadable_note(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {})
+    default_state = _app_dir(state) / "state"
+
+    log = _launch(launcher, default_state, home=_home(state), state_override=False)
+
+    assert f"state_dir={default_state} " in log.splitlines()[0]
+    assert "ARGS=-X gil=0 -m uvicorn" in log
+    assert "could not be read" not in log
+
+
 def test_launcher_refuses_to_start_while_the_app_moves_the_data_folder(tmp_path):
     """T9: no start between the rename and the service.json rewrite."""
     launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")

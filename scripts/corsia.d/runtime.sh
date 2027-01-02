@@ -349,7 +349,9 @@ run_owned_restart_lifecycle() {
     # it to the whole process group again. Bash 5 dies on the second one without
     # finishing the EXIT clean-up, so HUP needs a handler. INT and TERM are not
     # sent again, and a handler would make TERM wait for the running command.
-    trap 'trap "" HUP INT TERM; exit 129' HUP
+    # The `)` line: Bash 5.2 can run a handler while it reads a $(...), and then
+    # refuses text without the closing `)`. At any other time `exit` comes first.
+    trap $'trap "" HUP INT TERM; exit 129\n)' HUP
     "$@"
     status=$?
     _corsia_manual_restart_cleanup "$status" || :
@@ -385,7 +387,7 @@ print(detail)' 2>/dev/null
 # Sets CORSIA_RESTART_OPERATION_ID in the calling shell, so its exit can release the hold.
 begin_legacy_settings_drain() {
     local drain_url="$1" status operation_id response
-    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null)" || return 1
+    status="$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?)" || return 1
     operation_id="$(printf '%s' "$status" | "$PYTHON" -I -B -c 'import json,re,sys
 payload = json.load(sys.stdin)
 if payload.get("active") is not True:
@@ -404,7 +406,7 @@ print(operation_id)' 2>/dev/null)" || return 1
     response="$(loopback_curl -sf --max-time 5 -X POST "$drain_url" \
         -H "Content-Type: application/json" \
         -d "{\"reason\":\"update\",\"operation_id\":\"$operation_id\"}" \
-        2>/dev/null)" || {
+        2>/dev/null || exit $?)" || {
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
         }
@@ -424,7 +426,32 @@ current_drain_url() {
         "$port" "to""ken" "$CORSIA_TOKEN"
 }
 
+# Run one wait that a single Ctrl-C ends. Bash drops a Ctrl-C when the command it
+# is waiting for finishes normally instead of dying of it, and the wait goes on.
+# The handler must not outlast the wait: later in a stop or restart, ending the
+# command could leave no server running. The detached restart shell keeps the INT
+# handler it already has. A Ctrl-C can still be dropped, rarely, when it lands
+# just as a command starts or exits.
+_end_wait_on_ctrl_c() {
+    if [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ]; then
+        "$@"
+        return $?
+    fi
+    local wait_status=0
+    # `exit` and `)` are there for the reason given at the HUP handler.
+    trap $'trap - INT; kill -INT $$; exit 130\n)' INT
+    "$@" || wait_status=$?
+    trap - INT
+    return "$wait_status"
+}
+
+# The drain wait also needs `|| exit $?` inside each $(...) around a function
+# whose only command Bash 5 would otherwise run in place of the $(...) shell.
 drain_and_wait() {
+    _end_wait_on_ctrl_c _wait_for_drain "$@"
+}
+
+_wait_for_drain() {
     local reason="${1:-restart}"
     local port="${2:-$BACKEND_PORT}"
     local drain_url
@@ -472,7 +499,7 @@ drain_and_wait() {
             --write-out $'\n%{http_code}' \
             -X POST "$drain_url" \
             -H "Content-Type: application/json" \
-            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}"); then
+            -d "{\"reason\":\"$reason\",\"operation_id\":\"$requested_id\"}" || exit $?); then
             warn "Could not set drain mode"
             cancel_failed_drain "$drain_url" "$requested_id" || :
             return 1
@@ -510,12 +537,12 @@ drain_and_wait() {
 
     lifecycle_say "  Drain started..."
     local started_at waited
-    started_at="$(runtime_epoch_seconds)"
+    started_at="$(runtime_epoch_seconds || exit $?)"
     while :; do
-        waited=$(( $(runtime_epoch_seconds) - started_at ))
+        waited=$(( $(runtime_epoch_seconds || exit $?) - started_at ))
         [ "$waited" -lt "$max_wait" ] || break
         local status
-        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null); then
+        if ! status=$(loopback_curl -sf --max-time 5 "$drain_url" 2>/dev/null || exit $?); then
             warn "Could not read drain status"
             cancel_failed_drain "$drain_url" "$operation_id" || :
             return 1
@@ -607,7 +634,7 @@ print(blocker)' "$operation_id" 2>/dev/null
                 --write-out $'\n%{http_code}' \
                 -X POST "$ready_url" \
                 -H "Content-Type: application/json" \
-                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null); then
+                -d "{\"operation_id\":\"$operation_id\"}" 2>/dev/null || exit $?); then
                 warn "Could not mark drain ready"
                 cancel_failed_drain "$drain_url" "$operation_id" || :
                 return 1
@@ -656,6 +683,8 @@ if payload.get("ok") is not True or payload.get("operation_id") != expected:
         sleep 2
     done
 
+    # The cap stops tasks that resume only after the next start.
+    [ "${_CORSIA_LIFECYCLE_ENVELOPE_ACTIVE:-}" = true ] || trap - INT
     warn "Drain timed out; enforcing hard cap"
     local hard_cap_response hard_cap_forced
     if ! hard_cap_response=$(loopback_curl -sf --max-time 30 \
@@ -891,6 +920,17 @@ stop_direct_backend() {
     fi
 }
 
+# Succeeds as soon as the process is gone, and fails if it is still there after 15
+# seconds. Counted without `seq`: a $(...) can drop a Ctrl-C whatever handler is set.
+_wait_for_exit() {
+    local waited
+    for ((waited = 0; waited < 15; waited++)); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 1
+    done
+    return 1
+}
+
 stop_backend() {
     local PID=$(backend_pids | head -1)
     if [ -n "$PID" ]; then
@@ -899,10 +939,10 @@ stop_backend() {
             return 1
         }
         kill "$PID" 2>/dev/null
-        for _ in $(seq 1 15); do
-            kill -0 "$PID" 2>/dev/null || { ok "Backend stopped (PID $PID)"; return 0; }
-            sleep 1
-        done
+        if _end_wait_on_ctrl_c _wait_for_exit "$PID"; then
+            ok "Backend stopped (PID $PID)"
+            return 0
+        fi
         # A non-zero kill here usually means the process exited during the TERM
         # wait above, so liveness - not kill's exit code - decides the outcome.
         kill -9 "$PID" 2>/dev/null || :

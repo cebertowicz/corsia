@@ -233,7 +233,8 @@ def _place_draft(thread_id: str, draft_id: str, asked) -> str:
                 return ""
             source = ask_place.Source(agent_thread_id=thread_id, project_id=(owner["project_id"] or None) if owner else None)
             line = ask_place.asker_due(db, user_id, f"draft:{draft_id}", due=asked.due,
-                                       clear_due=asked.clear, asker_id=thread_id, source=source)
+                                       clear_due=asked.clear, asker_id=thread_id, source=source,
+                                       reader=thread_id)
     finally:
         db.close()
     ask_place.notify(user_id)

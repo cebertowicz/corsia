@@ -163,7 +163,7 @@ async def test_a_persons_stop_on_that_turn_still_ends_it(thread, drained, monkey
     app_loop.capture(asyncio.get_running_loop())
     app_loop.begin_shutdown()
 
-    receipt = await _stop_exact_turn({"id": "user-1"}, THREAD, None, None, _running_turn(), log=logger)
+    receipt = await _stop_exact_turn({"id": "user-1"}, THREAD, _running_turn(), log=logger)
     release.set()
     await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), _HANG_GUARD_SECONDS)
     await drain()

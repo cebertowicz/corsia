@@ -177,10 +177,8 @@ class RenderedOwner:
             self.commands.append(tuple(args))
             if tuple(args) == ("get", "cdp-url"):
                 return _raw({"cdpUrl": "ws://browser.test/devtools/browser/1"})
-            if tuple(args) == ("get", "title"):
-                return _raw({"title": "Current"})
-            assert tuple(args) == ("get", "url")
-            return _raw({"url": "https://example.test/current"})
+            assert args[0] == "eval"
+            return _raw({"result": "https://example.test 1.5"})
 
         return await browser_cdp.page_endpoint(run)
 
@@ -210,7 +208,10 @@ async def test_relay_delivers_click_shortcut_text_then_enter_in_order_on_one_cdp
 
     owner = RenderedOwner()
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
-    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda _endpoint, _expected_url, _title: "ws://page.test/current")
+    monkeypatch.setattr(browser_pane.browser_cdp, "page_targets", lambda _endpoint: [
+        {"url": "https://example.test/current", "webSocketDebuggerUrl": "ws://page.test/current"}])
+    monkeypatch.setattr(browser_pane.browser_cdp, "ran_script",
+                        lambda _tab, _name, ready, _listening: asyncio.sleep(0, ready.set() or True))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_mouse_event", recorder("mouse"))
     monkeypatch.setattr(browser_pane.browser_cdp, "dispatch_key_event", recorder("key"))
     monkeypatch.setattr(browser_pane.browser_page_metadata, "watch_page_metadata", no_metadata)
@@ -251,13 +252,16 @@ async def test_a_pane_resolves_its_page_target_once_through_the_agent_commands_r
     calls = []
     owner = RenderedOwner()
     monkeypatch.setattr(browser_pane.PROCESS_OWNER, "browser_sessions", lambda: owner)
-    monkeypatch.setattr(browser_pane.browser_cdp, "_page_endpoint", lambda endpoint, expected_url, title: calls.append((endpoint, expected_url, title)) or "ws://page.test/current")
+    monkeypatch.setattr(browser_pane.browser_cdp, "page_targets", lambda endpoint: calls.append(endpoint) or [
+        {"url": "https://example.test/current", "webSocketDebuggerUrl": "ws://page.test/current"}])
+    monkeypatch.setattr(browser_pane.browser_cdp, "ran_script",
+                        lambda _tab, _name, ready, _listening: asyncio.sleep(0, ready.set() or True))
     browser_pane.clear_page_endpoint("thread-1", "pane-1")
     try:
         assert await browser_pane._page_endpoint("thread-1", "pane-1", "failed") == "ws://page.test/current"
         assert await browser_pane._page_endpoint("thread-1", "pane-1", "failed") == "ws://page.test/current"
-        assert owner.commands == [("get", "cdp-url"), ("get", "url"), ("get", "title")]
-        assert calls == [("ws://browser.test/devtools/browser/1", "https://example.test/current", "Current")]
+        assert [command[0] for command in owner.commands] == ["get", "eval"]
+        assert calls == ["ws://browser.test/devtools/browser/1"]
     finally:
         browser_pane.clear_page_endpoint("thread-1", "pane-1")
 

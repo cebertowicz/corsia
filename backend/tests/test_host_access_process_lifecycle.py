@@ -380,8 +380,6 @@ async def test_retirement_pass_after_turn_end_is_not_a_stop_failure(
 
     stopped = await asyncio.wait_for(stop_runtime.stop_runtimes(
         sid,
-        state._active_turns.get(sid),
-        state._active_llm_tasks.get(sid),
         identity.turn_id,
         lambda *_args, **_kwargs: None,
         log=log,

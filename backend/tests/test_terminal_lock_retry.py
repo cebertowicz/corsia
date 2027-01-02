@@ -239,8 +239,7 @@ async def test_native_stop_during_terminal_backoff_settles_once_the_lock_clears(
         cancel_event.set()
         await lock.refused(3)  # the terminal is in backoff with the lock held
         stop = asyncio.create_task(stop_runtimes(
-            "thread-1", state._active_turns.get("thread-1"),
-            state._active_llm_tasks.get("thread-1"), turn_id, None,
+            "thread-1", turn_id, None,
         ))
         await lock.refused(6)
         assert not stop.done() and not turn_task.done()

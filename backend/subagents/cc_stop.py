@@ -137,7 +137,11 @@ async def _stop_exact(
         # so wait for that holder, then re-resolve under the lock.
         if lock is None or not lock.locked():
             return False
-    elif identity.turn_id != expected_turn_id or not registered.turn_active:
+    elif identity.turn_id != expected_turn_id:
+        return False
+    elif not registered.turn_active:
+        if registered.turn_terminal is None:  # not active yet: its start sends nothing once told
+            registered.checkpoint_wait_scope.request_stop()
         return False
     else:
         halted_live = await _halt_stop_live(

@@ -9,8 +9,8 @@ import re
 
 import pytest
 
-from doc_feedback_helpers import add_comment, seed_document, seed_thread
-from doceditor import comment_recipients, feedback_batches
+from doc_feedback_helpers import add_comment, deliver_person_comment, seed_document, seed_thread
+from doceditor import comment_recipients
 from doceditor.writer_line_text import SINCE_LIMIT, wake_text
 from infra.database import get_db
 from tools.documents import DocCommentsListTool
@@ -46,13 +46,13 @@ def _person_threads(db, artifact_id: str, count: int) -> list[str]:
         db.execute("UPDATE doc_comments SET body=? WHERE id=?", ("prior " * 140, root["id"]))
         db.commit()
         roots.append(root["id"])
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     for root_id in roots:
         reply, feedback = add_comment(
             db, artifact_id, author_kind="user", author_id=None, author="Person", parent_id=root_id)
         comment_recipients.save_tags(db, reply, ["owner"])
         db.commit()
-    feedback_batches.deliver_person_comment(db, feedback["batch_ids"], artifact_id)
+    deliver_person_comment(db, feedback["batch_ids"], artifact_id)
     return roots
 
 

@@ -12,8 +12,7 @@ person's acknowledgement never stops replies reaching them.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
+from doceditor.feedback_batch_core import utc_now
 from doceditor.feedback_state import USER_AUTHOR_ID
 
 PERSON = USER_AUTHOR_ID
@@ -30,7 +29,7 @@ def record(db, root_id: str, actor_id: str, name: str, acknowledged: bool) -> bo
         cursor = db.execute(
             """INSERT INTO doc_comment_acks(root_id,actor_id,actor_name,acked_at) VALUES (?,?,?,?)
                ON CONFLICT(root_id,actor_id) DO NOTHING""",
-            (root_id, actor_id, name, datetime.now(timezone.utc).isoformat()),
+            (root_id, actor_id, name, utc_now()),
         )
         feedback_answered.mark_thread(db, root_id, actor_id)
     else:

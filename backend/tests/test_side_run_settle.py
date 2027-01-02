@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_feedback_helpers import add_person_comment, feedback_nodes
+from doc_feedback_helpers import add_person_comment, deliver_person_comment, feedback_nodes
 from doceditor import feedback_batch_edits, feedback_batches, page_claims
 from infra.database import get_db, write_transaction
 from page_claim_helpers import person_reply, side_run_page
@@ -55,7 +55,7 @@ def _person_edit(db, artifact_id: str) -> str:
             author_id=feedback_batches.USER_AUTHOR_ID, actor_display="Sam",
             path=Path("/workspace/shared/Design.md"), before=b"old\n", after=b"new\n",
         )
-    feedback_batches.deliver_person_comment(db, [batch_id], artifact_id)
+    deliver_person_comment(db, [batch_id], artifact_id)
     return batch_id
 
 
