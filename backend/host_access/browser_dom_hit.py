@@ -1,15 +1,16 @@
 """Where an agent's target is on a page and what a hit test finds there, shared by the page and frame write paths."""
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
 from host_access import browser_cli
-from host_access.browser_cdp import RunCommand, protocol_int
+from host_access.browser_cdp import RunCommand, data_field, protocol_int
 from host_access.browser_cdp_box import border_rect
 from host_access.browser_cdp_frames import PAGE_CHECK_FAILED, Session, world_name
-from host_access.browser_session_state import BrowserSessionError
+from host_access.browser_session_state import BrowserSessionError, nothing_sent
 
 # A page that is still moving (a smooth scroll that scrollintoview started and did not wait for)
 # is re-read at this interval, for at most this many reads, until a hit test holds. Each read also
@@ -82,6 +83,8 @@ async def read_box(run: RunCommand, selector: str) -> dict | None:
 
 
 _HOLD_OPTIONS = ("select", "datalist")
+_UNREAD_TARGET = ("That target couldn't be read, so nothing was filled. The page may have changed since your snapshot. "
+                  "Take a new snapshot and use its refs.")
 
 
 class _Options(HTMLParser):
@@ -97,12 +100,24 @@ class _Options(HTMLParser):
         self.inside -= tag in _HOLD_OPTIONS
 
 
-def holds_options(markup: str) -> bool:
+def own_options(markup: str) -> bool:
     """Whether the element with this markup inside it is a dropdown with at least one option."""
     options = _Options()
     options.feed(markup)
     options.close()
     return options.own
+
+
+async def holds_options(run: RunCommand, selector: str) -> bool:
+    """Whether the target is a dropdown with options, told by the markup inside it; one that can't be read is an error.
+
+    That markup can be what an editor holds, so it is never returned or logged.
+    """
+    with nothing_sent():
+        markup = data_field(await run(("get", "html", selector), 10), "html")
+        if markup is None:
+            raise BrowserSessionError(_UNREAD_TARGET)
+    return await asyncio.to_thread(own_options, markup)  # a long document takes seconds
 
 
 async def page_viewport(cdp: Session) -> dict:

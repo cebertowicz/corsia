@@ -278,6 +278,24 @@ async def test_a_fill_on_a_dropdown_in_a_saved_sign_in_session_is_refused_before
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer, says", [
+    (browser_cli.CommandResult(1, '{"success": false, "error": "Element not found"}', ""), "so nothing was filled"),
+    (browser_cli.CommandResult(1, "", "", timed_out=True), "busy with an earlier command"),
+], ids=["failed", "no answer in time"])
+async def test_a_fill_whose_target_cant_be_read_is_never_sent(monkeypatch, answer, says):
+    driver = Driver(monkeypatch)
+
+    async def run(_runtime, args, **_kwargs):
+        driver.ran.append(tuple(args))
+        return answer, False
+
+    driver.owner._run_admitted = run
+    with pytest.raises(BrowserSessionError, match=says) as failed:
+        await driver.go(("fill", "#size", "Large"))
+    assert (driver.ran, failed.value.may_have_run) == ([("get", "html", "#size")], False)
+
+
+@pytest.mark.asyncio
 async def test_an_upload_attaches_on_the_checked_page_and_returns_its_address(monkeypatch):
     attached = []
 

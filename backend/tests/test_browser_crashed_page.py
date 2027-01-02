@@ -140,7 +140,7 @@ async def test_a_crash_before_or_during_a_check_fails_it(chrome, asked, framed, 
 
 
 async def _command(args, _timeout):
-    data = {"box": {"x": 0, "y": 0, "width": 10, "height": 10}}.get(args[1])
+    data = {"box": {"x": 0, "y": 0, "width": 10, "height": 10}, "html": {"html": ""}}.get(args[1])
     return CommandResult(0, json.dumps({"data": data}), "")
 
 
@@ -150,7 +150,6 @@ CHECKS = {
     "the pane's fields": lambda: browser_text_fields.probe_fields("ws://page.test", 800, 600),
     "a click": lambda: browser_dom_write.shared_action(_command, "ws://page.test", ("click", "#go")),
     "the node a ref names": lambda: browser_dom_write.target_node(_command, "ws://page.test", "#go"),
-    "whether a fill's target is a dropdown": lambda: browser_dom_write.is_dropdown(_command, "ws://page.test", "#go"),
     "an upload": lambda: browser_upload.attach(_command, "ws://page.test", "#file", ["/made-up"], 5, "thread"),
     "a page opened fresh": lambda: browser_history.reopen_fresh("ws://page.test"),
 }
@@ -165,9 +164,10 @@ async def test_every_other_check_of_a_crashed_page_fails(chrome, check):
 
 
 @pytest.mark.asyncio
-async def test_a_crashed_page_names_no_document(chrome):
+async def test_a_crashed_page_names_no_document_and_no_dropdown(chrome):
     chrome((None, None))
     assert await _ends(browser_fill_marks._page("ws://page.test")) is None
+    assert await _ends(browser_dom_write.is_dropdown(_command, "ws://page.test", "#go")) is False
 
 
 @pytest.mark.asyncio

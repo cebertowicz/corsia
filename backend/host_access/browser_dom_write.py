@@ -6,14 +6,15 @@ import json
 import re
 from typing import Callable, Sequence
 
-from host_access import browser_cdp_frames, browser_cli, browser_dom_hit
-from host_access.browser_cdp import CdpClient, RunCommand, data_field, protocol_int
+from host_access import browser_cdp_frames, browser_dom_hit
+from host_access.browser_cdp import CdpClient, RunCommand, protocol_int
 from host_access.browser_cdp_box import Rect, border_rect
 from host_access.browser_cdp_frames import Session
 from host_access.browser_dom_frames import FrameWalk, locate_in_frames, moved, shifted, walk_frames
 from host_access.browser_dom_hit import (
     Located, box_matches as _box_matches, cover_tag as _cover, in_viewport as _in_viewport,
-    is_empty as _is_empty, isolated_context as _isolated_context, node_for_box as _node_for_box,
+    is_empty as _is_empty, isolated_context as _isolated_context, node_at_centre as _node_at_centre,
+    node_for_box as _node_for_box,
     remote_object_id as _object_id, page_viewport as _viewport, read_box as _box,
 )
 from host_access.browser_session_state import BrowserSessionError, PageCrashed, nothing_sent
@@ -147,28 +148,32 @@ async def locate_target(run: RunCommand, page: CdpClient, selector: str, *, by_l
 
 
 async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
-    """Whether an agent's ref or CSS selector names a native <select>, found the way a write finds its target.
+    """Whether an agent's ref or CSS selector names a native <select>.
 
-    Unless that finds a <select>, the target is told by what agent-browser says it holds: only a dropdown holds options
-    of its own. It may not be found (covered, still moving, no box), and a ref is matched by its box alone, which a
-    cover of the same size shares. It reads no value, and a page that has crashed fails the check.
+    What the target holds tells, wherever it is on the page. Without options there is no choice to lose, and the hit
+    test only tells an empty dropdown from a field: one it can't hit-test is not reported as a dropdown.
     """
-    async with CdpClient(endpoint) as page:
+    if await browser_dom_hit.holds_options(run, selector):
+        return True
+    box = await _box(run, selector)
+    if box is None or _is_empty(box):
+        return False
+    async with CdpClient(endpoint) as cdp:
         try:
-            await browser_cdp_frames.hear_crash(page)
-            found = (await _locate(run, page, selector))[0]
-            if found is not None:
-                described = await found.cdp.call("DOM.describeNode", backendNodeId=found.node)
-                if described.get("node", {}).get("nodeName") == "SELECT":
-                    return True
-        except PageCrashed:
-            raise
+            await browser_cdp_frames.hear_crash(cdp)
+            if not _in_viewport(await _viewport(cdp), box):
+                # With no pane open nobody sees the scroll, and the native fill scrolls its target the same way.
+                await run(("scrollintoview", selector), 10)
+                box = await _box(run, selector)
+                if box is None or _is_empty(box):
+                    return False
+            node = await _node_at_centre(cdp, box)
+            if not node or not await _box_matches(cdp, node, box):
+                return False
+            name = (await cdp.call("DOM.describeNode", backendNodeId=node)).get("node", {}).get("nodeName")
         except BrowserSessionError:
-            pass  # The page couldn't be hit-tested, which says nothing about what the target is.
-    held = await run(("get", "html", selector), 10)
-    if held.timed_out:
-        raise BrowserSessionError(browser_cli.BROWSER_BUSY)
-    return browser_dom_hit.holds_options(data_field(held, "html") or "")
+            return False
+    return name == "SELECT"
 
 
 async def _locate(run: RunCommand, page: CdpClient, selector: str, *, by_line: bool = False, limited: bool = True,
