@@ -70,7 +70,7 @@ def test_public_pane_shapes(args):
     ['set', 'credentials', 'u', 'p'], ['open', 'https://example.com', '--headers', '{}'],
     ['cookies'], ['get', 'cdp-url'], ['unknown'], ['plugins', 'add', 'x'],
     ['fill', '#a', '--headers'], ['fill', '#a', '-p'], ['fill', '#a', '-v'],
-    ['fill', '#a', '-q'], ['eval', 'document.cookie'],
+    ['fill', '#a', '-q'], ['eval', '--stdin'],
     ['screenshot', '--full'], ['screenshot', '--full', '--headers'],
     ['screenshot', '--full', '/tmp/a.png', 'x'], ['screenshot', '--headers', '/tmp/a.png'],
     ['upload', '-p', '/tmp/a.pdf'], ['upload', '@e1', 'a.pdf'], ['upload', '@e1'], ['upload', '@e1', '--headers'],
@@ -79,7 +79,7 @@ def test_public_pane_shapes(args):
 ])
 async def test_saved_public_path_refuses_other_shapes(synthetic_browser, monkeypatch, args):
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
-    with pytest.raises(Exception, match='unavailable in a browser session|not available to agents|verified local Chrome/CDP mode'):
+    with pytest.raises(Exception, match="unavailable in a browser session|This script didn't run|not available to agents|verified local Chrome/CDP mode"):
         await synthetic_browser.owner.run('a', args)
     assert not synthetic_browser.calls
     await synthetic_browser.owner.shutdown()

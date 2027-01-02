@@ -157,7 +157,7 @@ async def test_a_fallback_session_keeps_a_saved_sign_ins_limits_for_its_whole_li
     assert await browser_chrome_choice.for_new_session(fake.owner) is False
     ran = len(fake.calls)
     with pytest.raises(cleanup.BrowserSessionError) as refused:
-        await fake.owner.run("a", ["eval", "document.title"])
+        await fake.owner.run("a", ["eval", "--stdin"])
     assert str(refused.value) == browser_agent_verbs.EVAL_REFUSAL and len(fake.calls) == ran
     assert await fake.owner.run("a", ["press", "Enter"]) == browser_agent_verbs.ACKNOWLEDGED
     await fake.owner.shutdown()

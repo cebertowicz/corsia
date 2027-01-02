@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Sequence
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_editable_text, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
+from host_access import browser_agent_verbs, browser_editable_text, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_script_review, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError, nothing_sent
 from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
@@ -146,6 +146,7 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
             args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
         await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
         browser_grant_cleanup.require_unfenced(runtime, pane=pane)
+        reviewed = runtime.record.saved_sign_in and await browser_script_review.admit(args, runtime.record, allowed=not (pane or trusted_navigation or _script_config(config)))
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()
@@ -157,9 +158,9 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
             # Decided here because a saved fill may have held the lock, and set the limit, while this command waited.
             if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
                 upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
-                if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
+                if (scripted := _script_config(config)) or not (trusted_navigation or reviewed and not browser_saved_fills.saved_fill_session(thread_id, runtime.record.session) or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
                     raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
-        rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url)
+        rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url, blank=reviewed)
         if (show_window or pane) and not rendered.startswith("Error:"):
             # A connected pane already shows the page, so only an agent's share reveals it.
             await _share(runtime, thread_id, reveal=not pane)
@@ -192,7 +193,7 @@ async def _start_again(owner: Any, runtime: Any, *, lease_id: str | None, show_w
 
 
 async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[str],
-                      lease_id: str | None, timeout: float, pane: bool, open_url: str | None = None) -> str:
+                      lease_id: str | None, timeout: float, pane: bool, open_url: str | None = None, *, blank: bool = False) -> str:
     command = partial(_command, owner, runtime, lease_id)
     opening_unlaunched_session = args[0] == "open" and runtime.record.binding is None
     guarded = not pane and not opening_unlaunched_session
@@ -216,6 +217,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
             timeout = await browser_editable_text.time_for_read(thread_id, command, endpoint, args, timeout) if access.filled_field_visit else timeout
             # In a saved-fill session a screenshot first reads the page's snapshot, so a page showing a saved value isn't shot.
             await browser_saved_fills.refuse_screenshot_showing_value(thread_id, runtime.record.session, args, command, timeout)
+        secrets = await browser_script_review.secrets_before(endpoint, reviewed=blank)
     # A command the guard let through marks against a saved-login fill; capture marks each document typing passes through.
     async with (browser_fill_marks.agent_command(thread_id, runtime.record.session, endpoint, agents, run=command, before=before, navigation=open_url is not None and args[0] == "eval", profile=runtime.record.site_profile) as finished,
                 await browser_login_capture.agent_writes(thread_id, endpoint, agents, runtime.record.site_profile, before) as writes):
@@ -258,7 +260,7 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if access.saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, access.note)
         result = hidden
-    rendered = owner._model_result(result, runtime.record)
+    rendered = (await browser_script_review.rendered(endpoint, result, secrets, lambda shown: owner._model_result(shown, runtime.record)) if secrets is not None else owner._model_result(result, runtime.record))
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)
     if args[0] == "upload":

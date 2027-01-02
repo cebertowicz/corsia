@@ -92,8 +92,10 @@ path, without the new backend-owned Chrome process or reserved CDP attachment.
 
 The command path refuses `cookies`, `state`, `storage`, `auth`, `profiles`,
 `network har|requests`, `stream`, `dashboard`, `connect`, `get cdp-url` and the
-`--state` / `--profile` flags. Saved-profile
-sessions also refuse agent-authored scripts, script-taking flags and extensions;
+`--state` / `--profile` flags. A saved-profile session runs an agent's `eval` script only
+after an AI model has read it and judged that it can't reach a password, card or sign-in
+token, and refuses every script once CORSIA starts to fill in a saved login or saved item
+there. It also refuses scripts passed in any other way, script-taking flags and extensions;
 ephemeral sessions retain scripted extraction. When an installed Chrome fails its
 signature check, the private download stands in for it on a throwaway profile, and
 that session keeps the saved-profile session's limits. Native tools select the saved
