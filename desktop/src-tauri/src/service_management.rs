@@ -565,6 +565,36 @@ pub fn ensure_registered_from_app(
 #[cfg(not(target_os = "macos"))]
 pub fn open_login_items() {}
 
+/// Whether launchd reports a process for this app's job.
+pub(crate) fn job_running() -> bool {
+    crate::release_proof::launchd_pid(&job_target(service_label())).is_some()
+}
+
+/// `launchctl kickstart` without `-k`: starts the loaded job, never kills a running one.
+pub(crate) fn kickstart_job() -> Result<(), String> {
+    let status = Command::new("/bin/launchctl")
+        .args(["kickstart", &job_target(service_label())])
+        .status()
+        .map_err(|error| format!("could not run launchctl kickstart: {error}"))?;
+    if status.success() { Ok(()) } else { Err(format!("launchctl kickstart exited {status}")) }
+}
+
+/// Waits for the registered service, and first starts it if launchd shows no process for it. A launcher refusal exits 0
+/// and `KeepAlive` leaves it stopped, so a wait alone would never start it again, and would read the reason the earlier
+/// start left. If that request failed and the service never answered, the request's error is the answer: no launcher may
+/// have run, so no log is sure to be about this start.
+pub(crate) fn start_and_wait(
+    running: bool,
+    start: impl FnOnce() -> Result<(), String>,
+    wait: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let asked = if running { Ok(()) } else { start() };
+    if let Err(error) = &asked {
+        log::error!("the stopped service could not be started: {error}");
+    }
+    wait().map_err(|failure| asked.err().unwrap_or(failure))
+}
+
 #[cfg(target_os = "macos")]
 pub fn command_from_environment() -> Option<i32> {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
@@ -1038,5 +1068,34 @@ mod tests {
 
         assert_eq!(exit, Some(0));
         assert_eq!(manager.registrations.get(), 1);
+    }
+
+    #[test]
+    fn an_ordinary_start_starts_a_stopped_service_and_only_a_stopped_one() {
+        let failed = |text: &str| Err::<(), String>(text.into());
+        for (running, start, wait, answer) in [
+            (false, Ok(()), Ok(()), Ok(())),
+            (true, Ok(()), Ok(()), Ok(())),
+            (false, Ok(()), failed("refused"), failed("refused")),
+            (true, Ok(()), failed("refused"), failed("refused")),
+            // A failed request never hides a service that answers, and is the cause when none does.
+            (false, failed("no such job"), Ok(()), Ok(())),
+            (false, failed("no such job"), failed("an older reason"), failed("no such job")),
+        ] {
+            let steps = std::cell::RefCell::new(Vec::new());
+            let step = |name: &'static str, result: Result<(), String>| {
+                steps.borrow_mut().push(name);
+                result
+            };
+            assert_eq!(super::start_and_wait(running, || step("start", start), || step("wait", wait)), answer);
+            assert_eq!(*steps.borrow(), if running { vec!["wait"] } else { vec!["start", "wait"] });
+        }
+        let ordinary = include_str!("lib.rs").split("fn start_service_in<").nth(1).unwrap();
+        let ordinary = &ordinary[..ordinary.find("\n}\n").unwrap()];
+        assert!(ordinary.contains("service_management::start_and_wait("));
+        assert_eq!(ordinary.matches("wait_for_service(").count(), 1);
+        // Update recovery starts the job through the same command, so it must never kill a running one.
+        let source = include_str!("service_management.rs").split("#[cfg(test)]").next().unwrap();
+        assert!(source.contains("[\"kickstart\", &job_target(") && !source.contains("\"-k\""));
     }
 }

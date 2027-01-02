@@ -636,6 +636,7 @@ fn bundled_resource_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<
 
 fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
     let log = service_log_path(app_dir)?;
+    let start_log = app_paths::service_start_log_path(app_paths::home_for_app_dir(app_dir)?);
     let state = app_paths::state_dir_for(app_dir)?;
     let progress = state.join("runtime").join("startup-progress.json");
     let database_bytes = std::fs::metadata(state.join("corsia.db")).map_or(0, |metadata| metadata.len());
@@ -648,7 +649,7 @@ fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
         startup_ceiling(database_bytes),
         Some(ProgressWatch { file: &progress, stall: STARTUP_STALL }),
     )
-    .map_err(|failure| failure.to_string())
+    .map_err(|failure| failure.with_start_log(&start_log).to_string())
 }
 
 fn startup_ceiling(database_bytes: u64) -> Duration {
@@ -1005,7 +1006,11 @@ fn start_service_in<R: tauri::Runtime>(
 
     match register_or_report_status(port)? {
         service_management::ServiceStatus::Enabled => {
-            wait_for_service(port, &app_dir)?;
+            service_management::start_and_wait(
+                service_management::job_running(),
+                service_management::kickstart_job,
+                || wait_for_service(port, &app_dir),
+            )?;
             local_service_ready(app, service, port)
         }
         service_management::ServiceStatus::RequiresApproval => Ok(ServiceStartup::RequiresApproval),

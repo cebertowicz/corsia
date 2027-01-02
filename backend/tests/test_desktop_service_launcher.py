@@ -9,6 +9,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,10 @@ def _launch(
     return (logs_dir(state, home=home or _home(state)) / "service.log").read_text()
 
 
+def _startup_line(log: str) -> str:
+    return next(line for line in log.splitlines() if line.startswith("CORSIA bundled backend startup: "))
+
+
 def _service_file(state: Path, content: str | dict) -> None:
     """Write service.json where the app shell does: the app folder, not state."""
     app_dir = _app_dir(state)
@@ -129,7 +134,7 @@ def test_launcher_defaults_state_to_the_app_folder_child_and_exports_no_override
 
     log = _launch(launcher, app_dir / "state", home=_home(state), state_override=False)
 
-    assert f"state_dir={app_dir / 'state'} " in log.splitlines()[0]
+    assert f"state_dir={app_dir / 'state'} " in log
     assert "CORSIA_WORKSPACE=/w" in log
     # The backend derives the same root itself; the rule lives in one place.
     assert "CORSIA_STATE_DIR=unset" in log
@@ -254,7 +259,7 @@ def test_launcher_exports_the_workspace_from_service_json(tmp_path):
     log = _launch(launcher, state, "--host", "127.0.0.1")
 
     assert "CORSIA_WORKSPACE=/Users/someone/corsia" in log
-    assert log.splitlines()[0].endswith(
+    assert _startup_line(log).endswith(
         "port=47895 workspace=/Users/someone/corsia generation=1.2.3+456"
     )
     assert "BACKEND_PORT=47895" in log
@@ -285,7 +290,7 @@ def test_launcher_without_service_json_leaves_the_workspace_to_the_backend(tmp_p
     log = _launch(launcher, tmp_path / "state", "--port", "18788")
 
     assert "CORSIA_WORKSPACE=unset" in log
-    assert log.splitlines()[0].endswith("workspace=unset generation=1.2.3+456")
+    assert _startup_line(log).endswith("workspace=unset generation=1.2.3+456")
 
 
 def test_launcher_parses_service_json_and_never_executes_it(tmp_path):
@@ -330,7 +335,7 @@ def test_launcher_ignores_and_logs_unknown_keys_without_their_values(tmp_path):
         assert f"ignoring unsupported key {key}" in log
     assert "sk-secret-value" not in log
     assert "/evil" not in log and "/elsewhere" not in log
-    assert f"state_dir={state} " in log.splitlines()[0]
+    assert f"state_dir={state} " in log
     assert "CORSIA_WORKSPACE=/w" in log
 
 
@@ -621,6 +626,8 @@ def test_launcher_logs_reader_crash_with_explicit_state(tmp_path):
     log = _launch(launcher, state)
 
     assert "service.json could not be read" in log
+    # The reader's own error is kept, not only the launcher's summary of it.
+    assert "RuntimeError: reader crashed" in log
     assert f"CORSIA_STATE_DIR={state}" in log
     assert "ARGS=-X gil=0 -m uvicorn" in log
 
@@ -633,7 +640,7 @@ def test_launcher_accepts_empty_service_file_without_unreadable_note(tmp_path):
 
     log = _launch(launcher, default_state, home=_home(state), state_override=False)
 
-    assert f"state_dir={default_state} " in log.splitlines()[0]
+    assert f"state_dir={default_state} " in log
     assert "ARGS=-X gil=0 -m uvicorn" in log
     assert "could not be read" not in log
 
@@ -669,3 +676,258 @@ def test_launcher_ignores_invalid_values(tmp_path):
     assert "CORSIA_WORKSPACE=unset" in log
     assert "BACKEND_PORT=unset" in log
     assert "invalid workspace value" in log and "invalid port value" in log
+
+
+# The part of a start before service.log: service-start.log in the app log folder.
+
+_REFUSED = "CORSIA bundled backend refused to start: "
+_BEGAN = "CORSIA bundled backend: start began"
+
+
+def _start_log(state: Path) -> Path:
+    return _home(state) / "Library" / "Logs" / "CORSIA" / "service-start.log"
+
+
+def _service_log(state: Path) -> Path:
+    from infra.log_files import logs_dir
+
+    return logs_dir(state, home=_home(state)) / "service.log"
+
+
+def _environment(launcher: Path, state: Path) -> dict[str, str]:
+    return {"PATH": "/usr/bin:/bin", "HOME": str(_home(state)),
+            "CORSIA_TEST_LAUNCHCTL": str(launcher.parent / "launchctl")}
+
+
+def _run_bare(launcher: Path, state: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(launcher)], env={**_environment(launcher, state), **env},
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+def _refusal(launcher: Path, state: Path, kind: str) -> str:
+    """Arrange one of the three early refusals and return the reason it must keep."""
+    if kind == "moving":
+        _service_file(state, {"workspace": "/w"})
+        (_app_dir(state) / "state-move.json").write_text("{}")
+        return "the app is moving its data folder"
+    if kind == "damaged":
+        _service_file(state, "{not json")
+    else:
+        _service_file(state, {"state_dir": str(state)})
+        _crash_first_service_file_import(launcher)
+    return "so no other state folder was opened"
+
+
+@pytest.mark.parametrize("kind", ["moving", "damaged", "crashed"])
+def test_launcher_keeps_the_reason_for_an_early_refusal(tmp_path, kind):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    reason = _refusal(launcher, state, kind)
+    _start_log(state).parent.mkdir(parents=True)
+    _start_log(state).write_text(_REFUSED + "an older start\n")
+
+    result = _run_bare(launcher, state)
+
+    assert result.returncode == 0
+    kept = _start_log(state).read_text()
+    last = kept.splitlines()[-1]
+    assert last.startswith(_REFUSED) and reason in last
+    assert last == result.stderr.splitlines()[-1]
+    assert "an older start" not in kept
+    assert ("RuntimeError: reader crashed" in kept) is (kind == "crashed")
+
+
+def test_launcher_marks_the_new_start_after_an_older_refusal(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _refusal(launcher, state, "moving")
+    assert _run_bare(launcher, state).returncode == 0
+    (_app_dir(state) / "state-move.json").unlink()
+    _service_log(state).parent.mkdir(parents=True)
+    _service_log(state).write_text(_REFUSED + "an older start\n")
+
+    log = _launch(launcher, state)
+
+    assert not _start_log(state).exists()
+    # The refusal before this start is kept, and the new start's line follows it.
+    assert log.splitlines()[1:4] == [
+        "CORSIA bundled backend: the start before this one said:",
+        _REFUSED + "the app is moving its data folder",
+        _BEGAN,
+    ]
+    assert log.count("the start before this one said") == 1
+
+
+def test_launcher_says_nothing_of_an_earlier_start_that_left_nothing(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _start_log(state).parent.mkdir(parents=True)
+    _start_log(state).touch()
+
+    assert _launch(launcher, state).splitlines()[0] == _BEGAN
+
+
+def test_launcher_early_exit_leaves_an_empty_start_log(tmp_path):
+    contents = tmp_path / "CORSIA.app" / "Contents"
+    launcher = _bundle_with_recording_python(contents)
+    state = tmp_path / "state"
+    _start_log(state).parent.mkdir(parents=True)
+    _start_log(state).write_text(_REFUSED + "an older start\n")
+    (contents / "Info.plist").unlink()
+
+    assert _run_bare(launcher, state).returncode == 1
+    assert _start_log(state).read_text() == ""
+
+
+def test_launcher_second_start_while_the_first_is_still_going(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, {})
+    reading, release = tmp_path / "reading", tmp_path / "release"
+    module = launcher.parent.parent / "backend" / "infra" / "service_file.py"
+    module.write_text(module.read_text().replace(
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n"
+        "import pathlib as _p, time as _t\n"
+        f"_p.Path({str(reading)!r}).touch()\n"
+        f"while not _p.Path({str(release)!r}).exists(): _t.sleep(0.02)\n",
+        1,
+    ))
+    first = subprocess.Popen(
+        [str(launcher)],
+        env={**_environment(launcher, state), "CORSIA_STATE_DIR": str(state)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not reading.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        (_app_dir(state) / "state-move.json").write_text("{}")
+        second = _run_bare(launcher, state)
+        assert _start_log(state).read_text() == second.stderr
+    finally:
+        release.touch()
+        first.wait(timeout=30)
+
+    assert first.returncode == 0
+    lines = _service_log(state).read_text().splitlines()
+    assert not _start_log(state).exists()
+    assert lines.index(_REFUSED + "the app is moving its data folder") < lines.index(_BEGAN)
+
+
+@pytest.mark.parametrize("blocked", ["closed-folder", "closed-file-in-closed-folder", "directory", "not-a-folder"])
+@pytest.mark.parametrize("kind", ["moving", "damaged", "good"])
+def test_launcher_start_is_unchanged_when_the_start_log_cannot_be_written(tmp_path, blocked, kind):
+    if blocked == "not-a-folder" and kind == "good" and sys.platform == "darwin":
+        pytest.skip("a good start needs the log folder, with or without the start log")
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    reason = ""
+    if kind == "good":
+        _service_file(state, {"port": 18788})
+    else:
+        reason = _refusal(launcher, state, kind)
+    # The instance's own log stays usable; only the start log is blocked.
+    _service_log(state).parent.mkdir(parents=True)
+    _service_log(state).touch()
+    folder = _start_log(state).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    closed = []
+    if blocked == "directory":
+        _start_log(state).mkdir()
+    elif blocked == "not-a-folder":
+        shutil.rmtree(folder)
+        folder.write_text("a file where the folder belongs")
+    else:
+        if blocked == "closed-file-in-closed-folder":
+            _start_log(state).write_text("")
+            closed.append(_start_log(state))
+            _start_log(state).chmod(0o400)
+        closed.append(folder)
+        folder.chmod(0o500)
+    extra = {"CORSIA_STATE_DIR": str(state)} if kind == "good" else {}
+    try:
+        result = _run_bare(launcher, state, **extra)
+    finally:
+        for path in reversed(closed):
+            path.chmod(0o700)
+
+    assert result.returncode == 0, result.stderr
+    if kind == "good":
+        log = _service_log(state).read_text()
+        assert "ARGS=-X gil=0 -m uvicorn" in log and "BACKEND_PORT=18788" in log
+        assert "could not be read" not in log
+    else:
+        last = result.stderr.splitlines()[-1]
+        assert last.startswith(_REFUSED) and reason in last
+
+
+@pytest.mark.parametrize("closed_folder", [False, True])
+def test_launcher_never_writes_through_a_start_log_symlink(tmp_path, closed_folder):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _refusal(launcher, state, "moving")
+    target = tmp_path / "target"
+    target.write_text("untouched")
+    folder = _start_log(state).parent
+    folder.mkdir(parents=True)
+    _start_log(state).symlink_to(target)
+    if closed_folder:
+        folder.chmod(0o500)
+    try:
+        result = _run_bare(launcher, state)
+    finally:
+        folder.chmod(0o700)
+
+    assert result.returncode == 0
+    assert target.read_text() == "untouched"
+    assert _start_log(state).is_symlink() is closed_folder
+
+
+def test_launcher_refuses_as_before_when_the_start_log_closes_under_it(tmp_path):
+    """The file opens at the top of the start and refuses the write that follows."""
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _service_file(state, "{not json")
+    module = launcher.parent.parent / "backend" / "infra" / "service_file.py"
+    module.write_text(module.read_text().replace(
+        "from __future__ import annotations\n",
+        "from __future__ import annotations\n"
+        f"import os as _os; _os.chmod({str(_start_log(state))!r}, 0o400)\n",
+        1,
+    ))
+
+    result = _run_bare(launcher, state)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines()[-1].startswith(_REFUSED)
+    assert _start_log(state).read_text() == ""
+
+
+def test_launcher_starts_when_the_start_log_cannot_be_read_back(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _start_log(state).parent.mkdir(parents=True)
+    _start_log(state).touch()
+    _start_log(state).chmod(0o200)
+
+    assert "ARGS=-X gil=0 -m uvicorn" in _launch(launcher, state)
+
+
+def test_launcher_refuses_as_before_when_no_file_can_grow(tmp_path):
+    """A full disk, stood in for by a file size limit of zero."""
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _refusal(launcher, state, "moving")
+
+    result = subprocess.run(
+        ["/bin/sh", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$1"', "sh", str(launcher)],
+        env=_environment(launcher, state), capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines()[-1] == _REFUSED + "the app is moving its data folder"
+    assert _start_log(state).read_text() == ""

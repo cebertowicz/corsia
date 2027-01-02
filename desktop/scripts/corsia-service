@@ -11,11 +11,35 @@ bundle="$(CDPATH= cd -- "$contents/.." && pwd -P)"
 # test holds the three equal.
 CORSIA_APP_FOLDER=CORSIA
 app_dir="$HOME/Library/Application Support/$CORSIA_APP_FOLDER"
+# What this start says before service.log is open, which launchd discards, is
+# also kept here, where the app looks first when a start failed. The file starts
+# empty and goes once service.log is open, so if it is still there after a start
+# ended, that start never got that far. What the start before left here goes into
+# service.log with this one's, so its reason can still be read later. Nothing
+# here may stop a start, so under `set -e` every read and write tolerates failure.
+# The carried-over part is the last 4096 bytes, as much as the app reads for a
+# refusal (refusal_line in startup_failure.rs). A refusal is one line; a longer
+# traceback loses its beginning, and its last lines name the error.
+start_log="$HOME/Library/Logs/$CORSIA_APP_FOLDER/service-start.log"
+mkdir -p "${start_log%/*}" 2>/dev/null || true
+[ ! -L "$start_log" ] || rm -f "$start_log" 2>/dev/null || true
+earlier=""
+if [ -f "$start_log" ] && [ ! -L "$start_log" ]; then
+  earlier="$(tail -c 4096 "$start_log" 2>/dev/null || true)"
+fi
+start_record=/dev/null
+if [ ! -L "$start_log" ] && true 2>/dev/null >"$start_log"; then
+  start_record="$start_log"
+fi
+refused_early() {
+  printf '%s\n' "$1" >&2
+  printf '%s\n' "$1" 2>/dev/null >>"$start_record" || true
+}
 # The app is moving the data folder: a start now could recreate an empty folder
 # at the old path between the rename and the service.json rewrite. The app
 # starts the service itself once the move is done.
 if [ -e "$app_dir/state-move.json" ]; then
-  printf 'CORSIA bundled backend refused to start: the app is moving its data folder\n' >&2
+  refused_early 'CORSIA bundled backend refused to start: the app is moving its data folder'
   exit 0
 fi
 # Resolve the state root after parsing service.json below, so an adopted
@@ -60,7 +84,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from infra.service_file import service_file_lines
 print("\n".join(service_file_lines(Path(sys.argv[2]))))
-' "$resources/backend" "$app_dir/service.json" 2>/dev/null)"; then
+' "$resources/backend" "$app_dir/service.json" 2>>"$start_record")"; then
     config_notes="error=service.json could not be read"
   fi
   file_workspace=""
@@ -83,7 +107,7 @@ EOF_NOTES
   # A damaged service.json or state_dir is refused, never replaced by the default
   # root: that would open a different, empty state root beside the adopted data.
   if [ -z "${CORSIA_STATE_DIR:-}" ] && [ -n "$config_error" ]; then
-    printf 'CORSIA bundled backend refused to start: %s, so no other state folder was opened\n' "$config_error" >&2
+    refused_early "CORSIA bundled backend refused to start: $config_error, so no other state folder was opened"
     exit 0
   fi
   if [ -z "${CORSIA_STATE_DIR:-}" ] && [ -n "$service_file_state_dir" ]; then
@@ -144,6 +168,14 @@ if [ "$service_port" != "unknown" ]; then
 fi
 [ ! -L "$LOGS_DIR/service.log" ] || rm -f "$LOGS_DIR/service.log" || exit 1
 exec >>"$LOGS_DIR/service.log" 2>&1
+# service.log takes over. The line after the copies keeps an older refusal from
+# ending the log if this start says nothing more.
+[ -z "$earlier" ] || printf 'CORSIA bundled backend: the start before this one said:\n%s\n' "$earlier" || true
+if [ -f "$start_log" ] && [ ! -L "$start_log" ]; then
+  cat "$start_log" 2>/dev/null || true
+fi
+printf 'CORSIA bundled backend: start began\n' || true
+rm -f "$start_log" 2>/dev/null || true
 # Refuse to compete with a different CORSIA job. A deliberate refusal exits
 # successfully so KeepAlive does not turn PK4 into a respawn loop.
 launchctl_command="${CORSIA_TEST_LAUNCHCTL:-launchctl}"
