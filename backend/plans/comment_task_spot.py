@@ -22,7 +22,9 @@ retired registration owns through a revision only, so a task that was accepted
 with none gives nothing there. An ask to review the document is not the task's
 work, so a send-back never moves it on.
 A task inside a workflow run lands after the run, so the run's steps keep their
-order. With no owning task in the plan, the task goes in as its own item right
+order. Finished work takes no new child, so when the owning task's parent is
+finished the task lands after that parent instead, up to the first level that is
+still open. With no owning task in the plan, the task goes in as its own item right
 after the top-level item the recipient is working in now; with no current task
 either, it goes last. Nothing here writes.
 """
@@ -159,11 +161,18 @@ def owner_outside_runs(db, plan_id: str, artifact_id: str):
     return None if owner is None else _outside_runs(db, owner)
 
 
-def _outside_runs(db, node):
-    """Climb out of workflow runs: a run's steps are its own sequence."""
+def _outside_runs(db, node, *, finished: bool = False):
+    """Climb out of workflow runs: a run's steps are its own sequence.
+
+    With ``finished``, climb out of finished parents too: they take no new child
+    (``plans.node_creation``).
+    """
     while node["parent_id"] is not None:
         parent = db.execute("SELECT * FROM plan_nodes WHERE id=?", (node["parent_id"],)).fetchone()
-        if parent is None or parent["workflow_ref"] is None:
+        if parent is None:
+            break
+        settled = finished and parent["state"] in node_states._TERMINAL_STATES
+        if parent["workflow_ref"] is None and not settled:
             break
         node = parent
     return node
@@ -207,7 +216,8 @@ def spot(db, plan_id: str, artifact_id: str, *, person: bool) -> tuple[bool, str
     open children (the position ``plans.node_creation`` takes), or last there
     when it is None.
     """
-    owner = owner_outside_runs(db, plan_id, artifact_id) or _current_item(db, plan_id)
+    owner = owning_node(db, plan_id, artifact_id)
+    owner = _current_item(db, plan_id) if owner is None else _outside_runs(db, owner, finished=True)
     if owner is None:
         return False, None, None
     # Beside its owner, as the owner's next sibling.
