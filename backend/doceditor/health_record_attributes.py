@@ -1,5 +1,13 @@
 """Allowlisted fields for document health outcome events."""
 
+#: Events about the whole install, so their rows name no project and no agent.
+INSTALL_WIDE_EVENTS = frozenset({
+    "document.file_cleanup.started",
+    "document.file_cleanup.start_stopped",
+    "document.file_cleanup.needed",
+    "document.file_cleanup.attempted",
+})
+
 
 def attributes(id_attr, enum_attr, numeric_attr, count_attr):
     return {
