@@ -148,11 +148,13 @@ async def locate_target(run: RunCommand, page: CdpClient, selector: str, *, by_l
 
 
 async def is_dropdown(run: RunCommand, endpoint: str, selector: str) -> bool:
-    """Whether an agent's ref or CSS selector names a native <select>, read through the DOM domain only.
+    """Whether an agent's ref or CSS selector names a native <select>.
 
-    It runs no page script and reads no value. A target it can't hit-test (no box, covered, or still off
-    screen after a scroll) is not reported as a dropdown, and neither is one it couldn't check.
+    What the target holds tells, wherever it is on the page. Without options there is no choice to lose, and the hit
+    test only tells an empty dropdown from a field: one it can't hit-test is not reported as a dropdown.
     """
+    if await browser_dom_hit.holds_options(run, selector):
+        return True
     box = await _box(run, selector)
     if box is None or _is_empty(box):
         return False

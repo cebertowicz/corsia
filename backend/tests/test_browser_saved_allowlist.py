@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from host_access import browser_launch, browser_session_commands as commands, browser_session_launch as launch, browser_upload
+from host_access import browser_dom_write, browser_launch, browser_session_commands as commands, browser_session_launch as launch, browser_upload
 from tests.browser_process_fixture import synthetic_browser  # noqa: F401
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
 
@@ -121,6 +121,7 @@ def _pin_cli_0_31_2(synthetic_browser, monkeypatch):
 
 @pytest.mark.parametrize('text', ['-1', '-example', 'javascript: documentation'])
 async def test_saved_fill_preserves_ordinary_text(synthetic_browser, monkeypatch, text):
+    monkeypatch.setattr(browser_dom_write, 'is_dropdown', AsyncMock(return_value=False))
     _pin_cli_0_31_2(synthetic_browser, monkeypatch)
     await synthetic_browser.owner.run('a', ['open', 'about:blank'])
     await synthetic_browser.owner.run('a', ['fill', '#a', text])
@@ -140,7 +141,6 @@ async def test_saved_fill_refuses_text_a_global_flag_could_read(synthetic_browse
 
 async def test_saved_fill_on_a_dropdown_is_refused_before_the_page_changes(synthetic_browser, monkeypatch):
     """A native fill would clear the dropdown's choice and report it filled; select is not a saved shape."""
-    from host_access import browser_dom_write
     _pin_cli_0_31_2(synthetic_browser, monkeypatch)
     checked = []
     async def dropdown(_run, _endpoint, selector):
@@ -156,6 +156,7 @@ async def test_saved_fill_on_a_dropdown_is_refused_before_the_page_changes(synth
 
 
 async def test_older_cli_keeps_conservative_dash_guard(synthetic_browser, monkeypatch):
+    monkeypatch.setattr(browser_dom_write, 'is_dropdown', AsyncMock(return_value=False))
     monkeypatch.setattr(browser_launch, '_owner_key', lambda _: 'owner')
     await synthetic_browser.owner.run('a', ['open', 'about:blank'])
     await synthetic_browser.owner.run('a', ['fill', '#a', 'javascript: documentation'])

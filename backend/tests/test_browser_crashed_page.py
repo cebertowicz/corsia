@@ -140,7 +140,7 @@ async def test_a_crash_before_or_during_a_check_fails_it(chrome, asked, framed, 
 
 
 async def _command(args, _timeout):
-    data = {"box": {"x": 0, "y": 0, "width": 10, "height": 10}}.get(args[1])
+    data = {"box": {"x": 0, "y": 0, "width": 10, "height": 10}, "html": {"html": ""}}.get(args[1])
     return CommandResult(0, json.dumps({"data": data}), "")
 
 
