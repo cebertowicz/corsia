@@ -32,7 +32,9 @@ from infra.worktree_reaper_scan import Candidate, idle_since, newest_tree_mtime
 
 # The one short idle clock, a full day. A published worktree with no open PR
 # leaves once idle this long. So does a worktree whose owning worker is gone,
-# uncommitted and unpublished work included; its branch outlives the tree.
+# uncommitted and unpublished work included; its branch outlives the tree. A clean
+# merged worktree leaves a full day after its merge or its newest change, whichever
+# is later, even while its owner's turn runs.
 # No reading yet: needs how long a gone owner's worktree is still returned to.
 SHORT_IDLE_THRESHOLD_SECONDS = 86400
 
@@ -215,6 +217,29 @@ def status_at(ctx: CheckContext, candidate: Candidate, path: Path, merged: bool)
     return status_skip_reason(path, git_env, merged=merged, generated=ctx.generated)
 
 
+def changed_within_a_day(ctx: CheckContext, path: Path, *, moved: bool = False) -> str | None:
+    """Return why the newest change in the tree at ``path`` still keeps it, or None."""
+    newest = newest_tree_mtime(path, moved=moved)
+    if newest is None:
+        return "unreadable"
+    return "recent" if ctx.now - newest < SHORT_IDLE_THRESHOLD_SECONDS else None
+
+
+def _merged_skip_reason(
+    ctx: CheckContext, entry: WorktreeEntry | None, path: Path,
+) -> str | None:
+    """Return what keeps a clean merged worktree whose day is up by Git's own files."""
+    reason = changed_within_a_day(ctx, path)
+    if reason:
+        return reason
+    prs = ctx.open_pr_branches()
+    if prs is None:
+        return "pr_state_unknown"
+    if entry and (entry.branch or "").removeprefix("refs/heads/") in prs:
+        return "open_pr"
+    return ctx.probe.skip_reason(path)
+
+
 def _status_reason(ctx: CheckContext, candidate: Candidate, merged: bool) -> str | None:
     try:
         return status_at(ctx, candidate, candidate.path, merged)
@@ -263,16 +288,26 @@ def _status_verdict(
     return RemovalVerdict.DIRTY
 
 
+def _is_recent(
+    ctx: CheckContext, entry: WorktreeEntry | None, idle: float, merged_at: float | None,
+    threshold_seconds: float, short_threshold_seconds: float | None,
+) -> bool:
+    """Return whether the clock still protects a worktree: file times only when it merged."""
+    if merged_at is not None:
+        return ctx.now - max(idle, merged_at) < SHORT_IDLE_THRESHOLD_SECONDS
+    return ctx.is_recent(entry, idle, threshold_seconds, short_threshold_seconds)
+
+
 def candidate_verdict(
     ctx: CheckContext, candidate: Candidate, threshold_seconds: float,
-    *, merged: bool = False, short_threshold_seconds: float | None = None,
+    *, merged_at: float | None = None, short_threshold_seconds: float | None = None,
 ) -> str | RemovalVerdict | None:
     """Return a skip reason or removal verdict.
 
-    Merged clean worktrees retain their immediate removal path. Uncommitted
-    edits and files never added to Git require the long idle clock even there.
-    The owner's running turn is checked on the merged path too: such a
-    worktree is kept and the later idle pass reaps it once the owner is idle.
+    ``merged_at`` is when the worktree's PR merged, None when it did not. A clean
+    merged worktree leaves a full day after the later of the merge and the newest
+    change in it, whether or not its owner has a running turn. Uncommitted edits
+    and files never added to Git require the long idle clock even there.
     """
     reason = _entry_reason(candidate.entry)
     if reason:
@@ -284,16 +319,18 @@ def candidate_verdict(
     gone = ctx.gone_owner_verdict(candidate, candidate.idle_since)
     if gone is not None:
         return gone
-    if not merged and ctx.is_recent(
-        candidate.entry, candidate.idle_since, threshold_seconds, short_threshold_seconds,
-    ):
+    if _is_recent(ctx, candidate.entry, candidate.idle_since, merged_at,
+                  threshold_seconds, short_threshold_seconds):
         return "recent"
     verdict = _status_verdict(
-        ctx, candidate.entry, candidate.path, _status_reason(ctx, candidate, merged),
+        ctx, candidate.entry, candidate.path,
+        _status_reason(ctx, candidate, merged_at is not None),
         candidate.idle_since, threshold_seconds,
     )
     if isinstance(verdict, str):
         return verdict
+    if verdict is None and merged_at is not None:
+        return _merged_skip_reason(ctx, candidate.entry, candidate.path)
     return (ctx.probe.skip_reason(candidate.path)
             or ctx.thread_skip_reason(candidate.owner_thread)
             or verdict)
@@ -304,18 +341,17 @@ def recheck_before_removal(
     candidate: Candidate,
     threshold_seconds: float,
     expected_head: str | None = None,
-    *, merged: bool = False, short_threshold_seconds: float | None = None,
+    *, merged_at: float | None = None, short_threshold_seconds: float | None = None,
 ) -> str | RemovalVerdict | None:
     """Repeat every check against live state just before acting.
 
     A pass can run for minutes after the first check, so nothing cached is
     trusted here: registration, locks, the idle clock, the worktree status,
     live processes and running turns are all read again, under the same
-    ``merged`` rules as the first check, which exempt only the idle clock and
-    ignored files. The open-PR set is the exception: the caller re-reads it
-    just before taking the repo lock, so a slow ``gh`` call never holds that
-    lock. ``expected_head`` (the merged PR's
-    head, or the head recorded at merge time) must still contain the
+    ``merged_at`` rules as the first check. The open-PR set is the exception: a
+    slow ``gh`` call never holds the repo lock, so this uses the set the pass
+    already read, which the caller re-reads before removing uncommitted work.
+    ``expected_head`` (the head recorded at merge time) must still contain the
     worktree's current HEAD.
     """
     try:
@@ -336,7 +372,7 @@ def recheck_before_removal(
     gone = ctx.gone_owner_verdict(candidate, idle, fresh=True)
     if gone is not None:
         return gone
-    if not merged and ctx.is_recent(entry, idle, threshold_seconds, short_threshold_seconds):
+    if _is_recent(ctx, entry, idle, merged_at, threshold_seconds, short_threshold_seconds):
         return "recent"
     if expected_head is not None:
         head = entry.head if entry else None
@@ -346,12 +382,14 @@ def recheck_before_removal(
         except ReaperGitError:
             return "status_error"
     verdict = _status_verdict(
-        ctx, entry, candidate.path, _status_reason(ctx, candidate, merged), idle,
-        threshold_seconds,
+        ctx, entry, candidate.path, _status_reason(ctx, candidate, merged_at is not None),
+        idle, threshold_seconds,
     )
     if isinstance(verdict, str):
         return verdict
     ctx.probe.refresh()
+    if verdict is None and merged_at is not None:
+        return _merged_skip_reason(ctx, entry, candidate.path)
     return (ctx.probe.skip_reason(candidate.path)
             or ctx.thread_skip_reason(candidate.owner_thread, fresh=True)
             or verdict)

@@ -30,6 +30,7 @@ from infra.worktree_reaper_checks import (
     CheckContext,
     RemovalVerdict,
     candidate_verdict,
+    changed_within_a_day,
     recheck_before_removal,
     status_at,
 )
@@ -37,7 +38,7 @@ from infra.worktree_reaper_orphans import orphan_skip_reason
 from infra.worktree_reaper_probe import ProcessProbe, ReaperGitError, generated_trees
 from infra.worktree_reaper_remove import quarantine_entries, remove_orphan, remove_worktree, sweep_quarantine
 from infra.worktree_reaper_scan import Candidate, Orphan, scan_repo
-from infra.worktree_reaper_store import forget_pr_terminal, pr_terminal_heads, remember_pr_terminal
+from infra.worktree_reaper_store import MergedRecord, forget_pr_terminal, pr_terminal_records
 
 # No reading yet: needs how long worktrees sit idle before their owner returns to them.
 IDLE_THRESHOLD_SECONDS = 7 * 86400
@@ -133,20 +134,24 @@ def emit_report(report: RepoReport) -> None:
 
 def _remove_candidate(
     repo: Path, report: RepoReport, ctx: CheckContext, candidate: Candidate,
-    idle_days: float, expected_head: str | None, merged: bool,
+    idle_days: float, merge: MergedRecord | None,
 ) -> bool:
     """Recheck and remove one candidate under the repo lock; False on repo_busy."""
     owner = candidate.owner_thread
     try:
         with repo_lock(repo):
             verdict = recheck_before_removal(
-                ctx, candidate, IDLE_THRESHOLD_SECONDS, expected_head, merged=merged,
+                ctx, candidate, IDLE_THRESHOLD_SECONDS, merge.head if merge else None,
+                merged_at=merge.merged_at if merge else None,
                 short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS,
             )
             def clear(quarantined: Path) -> str | None:
                 if verdict in (RemovalVerdict.DISCARD, RemovalVerdict.DIRTY):
                     return None
-                return status_at(ctx, candidate, quarantined, merged)
+                reason = status_at(ctx, candidate, quarantined, merge is not None)
+                if reason or merge is None:
+                    return reason
+                return changed_within_a_day(ctx, quarantined, moved=True)
 
             outcome = verdict if isinstance(verdict, str) else remove_worktree(
                 repo, candidate.path, candidate.name, clear)
@@ -206,7 +211,7 @@ def _skip_unchecked(report: RepoReport, rest: list[Candidate], now: float, reaso
 
 def _walk_candidates(
     repo: Path, report: RepoReport, ctx: CheckContext, mode: str,
-    pr_sha: str | None, deferred: dict[str, str], selected: list[Candidate],
+    merges: dict[str, MergedRecord], selected: list[Candidate],
 ) -> None:
     """Judge and remove candidates in idle order, rechecking under the lock."""
     unchecked = list(selected)
@@ -214,27 +219,26 @@ def _walk_candidates(
         candidate = unchecked.pop(0)
         idle_days = _idle_days(candidate.idle_since, ctx.now)
         head = candidate.entry.head if candidate.entry else None
-        recorded_head = deferred.get(str(candidate.path))
-        if mode == "idle" and recorded_head is not None and recorded_head != head:
+        merge = merges.get(str(candidate.path))
+        if merge is not None and merge.head != head:
+            # Worked on since its merge: the ordinary idle rule has it from here.
             forget_pr_terminal(candidate.path)
-            deferred.pop(str(candidate.path))
-        merged = mode == "pr_terminal" or (head is not None and recorded_head == head)
-        expected_head = pr_sha if mode == "pr_terminal" else deferred.get(str(candidate.path))
+            merge = None
+            if mode == "pr_terminal":
+                report.skip(candidate.name, candidate.owner_thread, "ahead_of_pr", idle_days)
+                continue
         verdict = candidate_verdict(
-            ctx, candidate, IDLE_THRESHOLD_SECONDS, merged=merged,
+            ctx, candidate, IDLE_THRESHOLD_SECONDS,
+            merged_at=merge.merged_at if merge else None,
             short_threshold_seconds=SHORT_IDLE_THRESHOLD_SECONDS,
         )
-        if isinstance(verdict, str) and mode == "pr_terminal" and head is not None:
-            # Blocked at merge time (a live process, a Git lock, uncommitted
-            # edits): the nightly pass retries it under the same merged rules.
-            remember_pr_terminal(candidate.path, head)
         if isinstance(verdict, str):
             report.skip(candidate.name, candidate.owner_thread, verdict, idle_days)
             continue
         if verdict is RemovalVerdict.DIRTY:
             # Re-read open PRs outside the lock for the pre-removal recheck.
             ctx.open_pr_branches(fresh=True)
-        if not _remove_candidate(repo, report, ctx, candidate, idle_days, expected_head, merged):
+        if not _remove_candidate(repo, report, ctx, candidate, idle_days, merge):
             _skip_unchecked(report, unchecked, ctx.now, "repo_busy")
             return
 
@@ -245,15 +249,13 @@ def reap(
     mode: str,
     candidates: list[Path] | None = None,
     probe: ProcessProbe | None = None,
-    pr_sha: str | None = None,
 ) -> RepoReport:
     """Reap one repository once, every eligible worktree in it. ``mode`` is
     ``idle`` or ``pr_terminal``.
 
-    ``candidates`` restricts the pass to those worktree paths (the PR hook's
-    mapped worktree), and ``pr_sha`` is the merged head that the worktree's
-    HEAD must still be contained in at removal time. The idle pass also
-    sweeps quarantine and orphans. Every report lists what is still quarantined.
+    ``candidates`` restricts the pass to those worktree paths (at a merge, every
+    worktree recorded as merged). The idle pass also sweeps quarantine and
+    orphans. Every report lists what is still quarantined.
     """
     started = time.monotonic()
     repo = policy.path.resolve(strict=False)
@@ -268,8 +270,7 @@ def reap(
     selected = [item for item in found if candidates is None or item.path in wanted]
     selected.sort(key=lambda item: item.idle_since)
     report.scanned = len(selected)
-    deferred = pr_terminal_heads()
-    _walk_candidates(repo, report, ctx, mode, pr_sha, deferred, selected)
+    _walk_candidates(repo, report, ctx, mode, pr_terminal_records(), selected)
     if mode == "idle":
         report.quarantine_removed = sweep_quarantine(repo)
     if mode == "idle":

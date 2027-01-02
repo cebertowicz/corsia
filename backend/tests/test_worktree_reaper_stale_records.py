@@ -93,7 +93,7 @@ def test_idle_reaper_forgets_a_record_whose_head_advanced(repo: Path) -> None:
     first = reap(_policy(repo), mode="idle", probe=FakeProbe())
 
     assert {item.name: item.reason for item in first.skips} == {"mine": "recent"}
-    assert worktree_reaper_store.pr_terminal_heads() == {}
+    assert worktree_reaper_store.pr_terminal_records() == {}
     assert worktree.is_dir()
 
     _age(repo, worktree, 8 * DAY)

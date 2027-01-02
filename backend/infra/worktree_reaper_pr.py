@@ -20,10 +20,12 @@ from infra.project_repo_policy import RepoPolicy, list_registered_repo_policies
 from infra.worktree_reaper import RepoReport, emit_report, failed_report, reap
 from infra.worktree_reaper_probe import (
     ReaperGitError,
+    WorktreeEntry,
     is_ancestor,
     list_worktrees,
     origin_full_name,
 )
+from infra.worktree_reaper_store import pr_terminal_records, remember_pr_terminal
 from tools.sandbox_config import repo_worktree_root
 
 
@@ -41,7 +43,7 @@ def _policy_for(full_name: str, policies: list[RepoPolicy]) -> RepoPolicy | None
 
 def _mapped_worktree(
     repo: Path, branch: str, pr_sha: str, report: RepoReport,
-) -> Path | None:
+) -> WorktreeEntry | None:
     matches = [
         entry for entry in list_worktrees(repo)
         if entry.branch == f"refs/heads/{branch}"
@@ -53,13 +55,18 @@ def _mapped_worktree(
     if entry.head is None or not is_ancestor(repo, entry.head, pr_sha):
         report.skip(entry.path.name, None, "ahead_of_pr")
         return None
-    return entry.path
+    return entry
 
 
 def reap_merged_pr(
     payload: dict[str, Any], *, policies: list[RepoPolicy] | None = None,
 ) -> RepoReport:
-    """Reap the worktree mapped to one merged PR, if it is safe to."""
+    """Record the worktree mapped to one merged PR, then reap every recorded one whose day is up.
+
+    The pass covers the repository's earlier merges too, so a worktree whose day is up
+    can leave at a later merge instead of waiting for the night. A merge that maps to
+    no worktree starts no pass.
+    """
     repository = payload.get("repository") or {}
     pr = payload.get("pull_request") or {}
     head = pr.get("head") or {}
@@ -80,9 +87,10 @@ def reap_merged_pr(
     repo = policy.path.resolve(strict=False)
     report.repo = str(repo)
     worktree = _mapped_worktree(repo, branch, pr_sha, report)
-    if worktree is None:
+    if worktree is None or worktree.head is None:
         return report
-    return reap(policy, mode="pr_terminal", candidates=[worktree], pr_sha=pr_sha)
+    remember_pr_terminal(worktree.path, worktree.head)
+    return reap(policy, mode="pr_terminal", candidates=[Path(path) for path in pr_terminal_records()])
 
 
 def _reap_merged_pr_safely(payload: dict[str, Any]) -> None:

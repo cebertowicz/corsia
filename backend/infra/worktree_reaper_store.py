@@ -1,11 +1,10 @@
-"""Worktrees whose PR merged inside the grace period, for the nightly pass.
+"""Worktrees whose PR merged, with the head and time of the merge.
 
-The PR hook defers a worktree that changed in the last 30 minutes. The
-nightly pass then reaps it once idle for an hour, but only while its HEAD is
-still the one recorded at merge time; anything newer falls back to the normal
-seven-day threshold. The record lives under the state root, so a backend
-restart does not forget it; a missing or unreadable record only means the
-longer threshold applies.
+The PR hook records a worktree here. Every later pass, at a merge or at night,
+removes it once a full day has gone by, but only while its HEAD is still the one
+recorded; anything newer falls back to the ordinary idle rule. The record lives
+under the state root, so a backend restart does not forget it; a missing or
+unreadable record only means the ordinary idle rule applies.
 """
 
 from __future__ import annotations
@@ -15,12 +14,18 @@ import os
 from pathlib import Path
 import threading
 import time
+from typing import NamedTuple
 
 from loguru import logger
 
 from infra.fs_durability import write_atomic
 
 _LOCK = threading.Lock()
+
+
+class MergedRecord(NamedTuple):
+    head: str
+    merged_at: float
 
 
 def _store_path() -> Path:
@@ -45,14 +50,20 @@ def _write(data: dict[str, dict[str, object]]) -> None:
 
 
 def remember_pr_terminal(worktree: Path, head: str) -> None:
-    """Record that ``worktree`` at ``head`` belongs to a merged PR."""
+    """Record that ``worktree`` at ``head`` belongs to a PR that merged just now.
+
+    A repeated event for the same head keeps the first time.
+    """
     with _LOCK:
         data = _read()
+        known = data.get(str(worktree))
+        if isinstance(known, dict) and known.get("head") == head:
+            return
         data[str(worktree)] = {"head": head, "recorded_at": time.time()}
         try:
             _write(data)
         except OSError as exc:
-            logger.warning("worktree_reaper: could not record deferral: {}", exc)
+            logger.warning("worktree_reaper: could not record merged worktree: {}", exc)
 
 
 def forget_pr_terminal(worktree: Path) -> None:
@@ -64,15 +75,18 @@ def forget_pr_terminal(worktree: Path) -> None:
         try:
             _write(data)
         except OSError as exc:
-            logger.warning("worktree_reaper: could not clear deferral: {}", exc)
+            logger.warning("worktree_reaper: could not clear merged worktree: {}", exc)
 
 
-def pr_terminal_heads() -> dict[str, str]:
-    """Return recorded worktree paths mapped to their merge-time HEAD."""
+def pr_terminal_records() -> dict[str, MergedRecord]:
+    """Return recorded worktree paths mapped to their merge; a damaged record is left out."""
     with _LOCK:
         data = _read()
-    return {
-        key: str(value["head"])
-        for key, value in data.items()
-        if isinstance(value, dict) and isinstance(value.get("head"), str)
-    }
+    records: dict[str, MergedRecord] = {}
+    for key, value in data.items():
+        if not isinstance(value, dict):
+            continue
+        head, merged_at = value.get("head"), value.get("recorded_at")
+        if isinstance(head, str) and isinstance(merged_at, (int, float)):
+            records[key] = MergedRecord(head, float(merged_at))
+    return records
