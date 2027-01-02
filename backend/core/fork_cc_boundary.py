@@ -14,36 +14,6 @@ from core.fork_capture import warm_capture_refused
 from history.types import DurableBoundaryMessage as ClaudeTranscriptBoundary
 
 
-
-def cc_tool_boundary_prefix_bytes(
-    transcript: bytes,
-    tool_call_id: str,
-    boundary: ClaudeTranscriptBoundary,
-    *,
-    provider_session_id: str | None = None,
-) -> int | None:
-    """Return a prefix whose final semantic record is the durable through row."""
-    if (
-        not transcript
-        or not isinstance(tool_call_id, str)
-        or not tool_call_id
-        or not isinstance(boundary, ClaudeTranscriptBoundary)
-        or boundary.role not in {"assistant", "tool", "user"}
-        or not isinstance(boundary.content, str)
-        or (boundary.role == "tool" and not boundary.tool_call_id)
-    ):
-        return None
-    from io import BytesIO
-
-    prefix_bytes = tool_prefix_from_stream(
-        BytesIO(transcript),
-        tool_call_id,
-        boundary,
-        provider_session_id,
-    )
-    return None if isinstance(prefix_bytes, str) else prefix_bytes
-
-
 def _prefix_bytes_from_path(
     transcript_path: str,
     tool_call_id: str,

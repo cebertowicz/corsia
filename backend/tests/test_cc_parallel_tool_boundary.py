@@ -8,10 +8,12 @@ cut must hold for that shape whatever order the result lines were written in.
 from __future__ import annotations
 
 import json
+from io import BytesIO
 
 import pytest
 
 from core import fork_cc_boundary as boundary
+from core.fork_cc_boundary_records import tool_prefix_from_stream
 
 
 def _lines(*records: dict) -> bytes:
@@ -60,8 +62,8 @@ def _durable_boundary(calls: tuple[str, ...], last_saved: str):
 def test_single_call_boundary_cuts_before_the_current_step() -> None:
     prefix, transcript = _transcript(("toolu-a",), ("toolu-a",))
 
-    assert boundary.cc_tool_boundary_prefix_bytes(
-        transcript, "toolu-current", _durable_boundary(("toolu-a",), "toolu-a"),
+    assert tool_prefix_from_stream(
+        BytesIO(transcript), "toolu-current", _durable_boundary(("toolu-a",), "toolu-a"),
     ) == len(prefix)
 
 
@@ -79,8 +81,8 @@ def test_parallel_batch_boundary_cuts_whatever_the_result_line_order(
     calls = ("toolu-a", "toolu-b", "toolu-c")
     prefix, transcript = _transcript(calls, written)
 
-    assert boundary.cc_tool_boundary_prefix_bytes(
-        transcript, "toolu-current", _durable_boundary(calls, last_saved),
+    assert tool_prefix_from_stream(
+        BytesIO(transcript), "toolu-current", _durable_boundary(calls, last_saved),
     ) == len(prefix)
 
 
@@ -88,9 +90,9 @@ def test_parallel_batch_missing_a_result_is_not_a_boundary() -> None:
     calls = ("toolu-a", "toolu-b", "toolu-c")
     _prefix, transcript = _transcript(calls, ("toolu-c", "toolu-a"))
 
-    assert boundary.cc_tool_boundary_prefix_bytes(
-        transcript, "toolu-current", _durable_boundary(calls, "toolu-a"),
-    ) is None
+    assert tool_prefix_from_stream(
+        BytesIO(transcript), "toolu-current", _durable_boundary(calls, "toolu-a"),
+    ) == "group_unproved:tool"
 
 
 def test_parallel_batch_followed_by_other_input_is_not_its_boundary() -> None:
@@ -102,17 +104,16 @@ def test_parallel_batch_followed_by_other_input_is_not_its_boundary() -> None:
         "msg-current", {"type": "tool_use", "id": "toolu-current", "name": "mcp__corsia__x"},
     )
 
-    assert boundary.cc_tool_boundary_prefix_bytes(
-        prefix + _lines(steer, current),
+    assert tool_prefix_from_stream(
+        BytesIO(prefix + _lines(steer, current)),
         "toolu-current",
         _durable_boundary(calls, "toolu-b"),
-    ) is None
+    ) == "not_through_boundary:tool"
 
 
 def test_calls_saved_line_by_line_are_one_step_in_the_agent_s_last_send(isolated_db) -> None:
     """The rows the live save path writes for one parallel message prove the cut in Claude's own file."""
     import sqlite3
-    from io import BytesIO
 
     from core import fork_last_send
     from core.fork_cc_boundary_records import boundary_prefix_cut

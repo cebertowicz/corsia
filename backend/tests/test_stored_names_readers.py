@@ -205,7 +205,7 @@ def _boundary():
 
 
 def test_a_transcript_written_by_this_build_matches_warm() -> None:
-    from core.fork_cc_boundary_records import boundary_prefix_from_stream
+    from core.fork_cc_boundary_records import boundary_prefix_cut
     from subagents.cc_transcript_projection import _assistant_message_id, _stable_uuid
 
     transcript = _transcript(NEW)
@@ -215,7 +215,7 @@ def test_a_transcript_written_by_this_build_matches_warm() -> None:
     assert _assistant_message_id(row_uuid).encode() in transcript
     assert _assistant_message_id(row_uuid).startswith(f"msg_{NEW}_")
 
-    assert boundary_prefix_from_stream(BytesIO(transcript), _boundary(), _SESSION) == len(transcript)
+    assert boundary_prefix_cut(BytesIO(transcript), _boundary(), _SESSION) == len(transcript)
 
 
 @pytest.mark.asyncio

@@ -345,22 +345,15 @@ def _same_step_results(record: dict, boundary: ClaudeTranscriptBoundary) -> bool
     return bool(results) and results <= set(boundary.tool_call_ids)
 
 
-def boundary_prefix_from_stream(
-    stream,
-    boundary: ClaudeTranscriptBoundary,
-    provider_session_id: str | None,
-) -> int | None:
-    """Cut after one exact boundary group and its non-semantic bookkeeping."""
-    cut = boundary_prefix_cut(stream, boundary, provider_session_id)
-    return cut if isinstance(cut, int) else None
-
-
 def boundary_prefix_cut(
     stream,
     boundary: ClaudeTranscriptBoundary,
     provider_session_id: str | None,
 ) -> int | str:
-    """Like ``boundary_prefix_from_stream``, naming the failed check."""
+    """Cut after one exact boundary group and its non-semantic bookkeeping.
+
+    Returns the prefix length, or the name of the failed check.
+    """
     matched_key = None
     matches = 0
     offset = 0

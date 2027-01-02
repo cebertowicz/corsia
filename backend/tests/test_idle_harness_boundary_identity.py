@@ -399,7 +399,7 @@ def test_codex_boundary_with_an_item_id_is_never_proven_by_the_row_id() -> None:
 
 def test_reconstructed_transcript_still_proves_an_id_carrying_row_by_row_uuid() -> None:
     """After a cold resume or harness switch CORSIA wrote the transcript itself."""
-    from core.fork_cc_boundary_records import boundary_prefix_from_stream
+    from core.fork_cc_boundary_records import boundary_prefix_cut
     from history.types import DurableBoundaryMessage
     from subagents.cc_transcript_projection import _assistant_message_id, _stable_uuid
 
@@ -418,7 +418,7 @@ def test_reconstructed_transcript_still_proves_an_id_carrying_row_by_row_uuid() 
         provider_message_id="msg_031585a640abb93a016ab17415255487d0a456247b78a06556",
     )
 
-    assert boundary_prefix_from_stream(
+    assert boundary_prefix_cut(
         BytesIO(transcript), boundary, "resumed-session",
     ) == len(transcript)
 
