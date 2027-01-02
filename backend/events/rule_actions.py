@@ -23,10 +23,16 @@ class RuleRefused(ValueError):
     """A request the writer limits or the rule shape refuse; the text says why."""
 
 
-def check_script(db: sqlite3.Connection, writer: str, script_id: Any, extra: Mapping[str, Any]) -> str:
+def check_script(
+    db: sqlite3.Connection, writer: str, script_id: Any, extra: Mapping[str, Any], *, scope: str,
+) -> str:
     """The script a ``run_script`` rule may run: one of its writer's own active script
-    schedules, or one waiting for the person's approval, which runs nothing until then.
+    schedules, or one waiting for the person's approval, which runs nothing until then,
+    registered in ``scope``, the rule's own. A script runs with the access of the scope it
+    was registered in, so one its writer registered elsewhere is refused.
     ``extra`` are the fields that belong to other actions, all refused."""
+    from automation.public import rule_scope
+
     given = sorted(name for name, value in extra.items() if value is not None)
     if given:
         raise RuleRefused(f"A run_script rule takes no {' or '.join(given)}: it runs your script, "
@@ -34,7 +40,8 @@ def check_script(db: sqlite3.Connection, writer: str, script_id: Any, extra: Map
     if not isinstance(script_id, str) or not script_id:
         raise RuleRefused("run_script needs script_id, the id automation_list shows for one of your "
                           "script schedules.")
-    row = db.execute("SELECT thread_id, state, json_extract(payload_json, '$.authentication.state') AS approval "
+    row = db.execute("SELECT thread_id, state, scope_id, "
+                     "json_extract(payload_json, '$.authentication.state') AS approval "
                      "FROM automation_schedules WHERE id=? AND kind='script'", (script_id,)).fetchone()
     if row is None or row["thread_id"] != writer:
         raise RuleRefused(f"{script_id} isn't one of your script schedules; automation_list shows "
@@ -42,6 +49,11 @@ def check_script(db: sqlite3.Connection, writer: str, script_id: Any, extra: Map
     if row["state"] != "active" and not (row["state"] == "paused" and row["approval"] == "pending"):
         raise RuleRefused(f"Your script schedule {script_id} is {row['state']}; register the script "
                           "again with automation_schedule and use the new id.")
+    registered_in = rule_scope(row["scope_id"])
+    if registered_in != scope:
+        raise RuleRefused(f"Your script schedule {script_id} was registered in {registered_in}, and this "
+                          f"rule is in {scope}; a rule runs only a script registered in its own scope. "
+                          "Register the script again with automation_schedule and use the new id.")
     return script_id
 
 
