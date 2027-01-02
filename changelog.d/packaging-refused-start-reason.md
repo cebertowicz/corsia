@@ -1,1 +1,1 @@
-- When CORSIA's background service refuses to start on a Mac, the app now says why, and no longer shows the reason from an earlier start.
+- If CORSIA's background service on a Mac refuses to start because the app is moving its data or a settings file can't be read, the app now says so. It no longer shows the reason from an earlier start instead.

@@ -14,11 +14,16 @@ app_dir="$HOME/Library/Application Support/$CORSIA_APP_FOLDER"
 # What this start says before service.log is open, which launchd discards, is
 # also kept here, where the app looks first when a start failed. The file starts
 # empty and goes once service.log is open, so if it is still there after a start
-# ended, that start never got that far. Nothing here may stop a start, so under
-# `set -e` every write tolerates failure.
+# ended, that start never got that far. What the start before left here goes into
+# service.log with this one's, so its reason can still be read later. Nothing
+# here may stop a start, so under `set -e` every read and write tolerates failure.
 start_log="$HOME/Library/Logs/$CORSIA_APP_FOLDER/service-start.log"
 mkdir -p "${start_log%/*}" 2>/dev/null || true
 [ ! -L "$start_log" ] || rm -f "$start_log" 2>/dev/null || true
+earlier=""
+if [ -f "$start_log" ] && [ ! -L "$start_log" ]; then
+  earlier="$(tail -c 4096 "$start_log" 2>/dev/null || true)"
+fi
 start_record=/dev/null
 if [ ! -L "$start_log" ] && true 2>/dev/null >"$start_log"; then
   start_record="$start_log"
@@ -160,8 +165,9 @@ if [ "$service_port" != "unknown" ]; then
 fi
 [ ! -L "$LOGS_DIR/service.log" ] || rm -f "$LOGS_DIR/service.log" || exit 1
 exec >>"$LOGS_DIR/service.log" 2>&1
-# service.log takes over. The line after the copy keeps an older refusal from
+# service.log takes over. The line after the copies keeps an older refusal from
 # ending the log if this start says nothing more.
+[ -z "$earlier" ] || printf 'CORSIA bundled backend: the start before this one said:\n%s\n' "$earlier" || true
 if [ -f "$start_log" ] && [ ! -L "$start_log" ]; then
   cat "$start_log" 2>/dev/null || true
 fi

@@ -751,8 +751,22 @@ def test_launcher_marks_the_new_start_after_an_older_refusal(tmp_path):
     log = _launch(launcher, state)
 
     assert not _start_log(state).exists()
-    # The new start's line follows the older refusal, before anything else it says.
-    assert log.splitlines()[1] == _BEGAN
+    # The refusal before this start is kept, and the new start's line follows it.
+    assert log.splitlines()[1:4] == [
+        "CORSIA bundled backend: the start before this one said:",
+        _REFUSED + "the app is moving its data folder",
+        _BEGAN,
+    ]
+    assert log.count("the start before this one said") == 1
+
+
+def test_launcher_says_nothing_of_an_earlier_start_that_left_nothing(tmp_path):
+    launcher = _bundle_with_recording_python(tmp_path / "CORSIA.app" / "Contents")
+    state = tmp_path / "state"
+    _start_log(state).parent.mkdir(parents=True)
+    _start_log(state).touch()
+
+    assert _launch(launcher, state).splitlines()[0] == _BEGAN
 
 
 def test_launcher_early_exit_leaves_an_empty_start_log(tmp_path):
