@@ -1,0 +1,1 @@
+- When a file can't be attached in the shared browser because of a failure of CORSIA's own, a short reference you can quote is shown below the message.

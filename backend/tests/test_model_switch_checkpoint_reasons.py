@@ -28,7 +28,6 @@ def _context(**overrides):
         project_id=None,
         source_runtime_context_epoch=1,
         destructive_version=(1, 1, 1),
-        source_active_turn_id=None,
     )
     values.update(overrides)
     return model_prepare._PreparationContext(**values)

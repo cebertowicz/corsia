@@ -1,0 +1,1 @@
+- Stopping a chat just as it starts now says "Turn stopped". Since v0.5.7 it could say "That turn had already finished", although your Stop is what ended it. An agent that stopped another agent at that moment could also be told the stop had failed, and an agent stopped for passing its workflow's time limit could be reported as stopped with no mention of the limit.

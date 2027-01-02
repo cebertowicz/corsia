@@ -87,17 +87,17 @@ def test_idle_reaper_forgets_a_record_whose_head_advanced(repo: Path) -> None:
     (worktree / "later.txt").write_text("new work\n")
     _git(worktree, "add", "later.txt")
     _git(worktree, "commit", "-q", "-m", "after merge")
-    worktree_reaper_store.remember_pr_terminal(worktree, recorded_head)
+    worktree_reaper_store.remember_pr_terminal(worktree, recorded_head, time.time())
 
     _age(repo, worktree, 2 * 3600)
-    first = reap(_policy(repo), mode="idle", probe=FakeProbe())
+    first = reap(_policy(repo), probe=FakeProbe())
 
     assert {item.name: item.reason for item in first.skips} == {"mine": "recent"}
-    assert worktree_reaper_store.pr_terminal_heads() == {}
+    assert worktree_reaper_store.pr_terminal_records() == {}
     assert worktree.is_dir()
 
     _age(repo, worktree, 8 * DAY)
-    second = reap(_policy(repo), mode="idle", probe=FakeProbe())
+    second = reap(_policy(repo), probe=FakeProbe())
 
     assert second.removed == 1
     assert not worktree.exists()

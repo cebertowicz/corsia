@@ -46,6 +46,7 @@
 	import AdaptiveDrawer from '$lib/components/ui/AdaptiveDrawer.svelte';
 	import Popover from '$lib/components/ui/Popover.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
+	import ErrorReference from '$lib/components/ui/ErrorReference.svelte';
 	import { attachPaneFiles, BrowserPaneApiError } from '$lib/api/browser';
 	import { splitEnd } from '$lib/stores/savedLogins';
 	import { isMobile } from '$lib/stores/viewport';
@@ -77,6 +78,8 @@
 	let closing = $state(false);
 	let uploading = $state(false);
 	let error = $state<string | null>(null);
+	// What finds a failure of CORSIA's own in its log, when the error is one.
+	let reference = $state<string>();
 	// The server says the field stopped waiting: pressing Choose file again would only fail, so it goes.
 	let gone = $state(false);
 	const site = $derived(chooser.domain ?? 'this page');
@@ -123,11 +126,13 @@
 		if (!files.length) return cancelled();
 		uploading = true;
 		error = null;
+		reference = undefined;
 		try {
 			await attachPaneFiles(threadId, chooser.id, files);
 		} catch (failure) {
 			gone = failure instanceof BrowserPaneApiError && failure.status === 409;
 			error = failure instanceof BrowserPaneApiError ? failure.message : offline(label, files.length);
+			reference = failure instanceof BrowserPaneApiError ? failure.reference : undefined;
 			surface = true;
 		} finally {
 			uploading = false;
@@ -152,7 +157,7 @@
 			{#if hint}<p class="hint">{hint}</p>{/if}
 			<div class="actions"><Button variant="primary" loading={uploading} bind:el={chooseButton} onclick={choose}>{label}</Button></div>
 		{/if}
-		{#if error}<p class="error" role="alert" tabindex="-1" bind:this={errorLine}>{error}</p>{/if}
+		{#if error}<div><p class="error" role="alert" tabindex="-1" bind:this={errorLine}>{error}</p><ErrorReference {reference} /></div>{/if}
 	</div>
 {/snippet}
 

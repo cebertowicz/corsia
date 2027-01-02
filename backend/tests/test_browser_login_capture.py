@@ -646,7 +646,6 @@ async def test_a_login_in_a_frame_is_offered_under_the_frames_origin_and_kept_wh
     (("select", "@e1", "a"), True), (("eval", "1"), True), (("upload", "@e1", "/tmp/f"), True),
     (("paste",), True), (("insert-text", "x"), True), (("keyboard", "type", "x"), True),
     (("find", "label", "Email", "fill", "x"), True), (("wait", "--fn", "x"), True),
-    (("batch", "snapshot", "fill @e1 x"), True), (("batch", "--bail", "click @e1", "get url"), False),
     (("click", "@e1"), False), (("dblclick", "@e1"), False), (("hover", "@e1"), False), (("scroll", "down"), False),
     (("scrollintoview", "@e1"), False), (("get", "url"), False), (("snapshot", "-i"), False),
     (("open", "https://example.com"), False), (("back",), False), (("reload",), False), (("wait", "500"), False),
@@ -688,26 +687,8 @@ async def test_rule7_session_end_clears_marks_and_an_unreadable_page_marks_every
     assert holder.calls == [("drop_offer", KEY)]
 
 
-@pytest.mark.parametrize(("args", "switches"), [
-    (("batch", "tab 2", "fill @e1 x"), True), (("batch", "--bail", "fill @e1 x", "tab new"), True),
-    (("batch", "click @e1", "fill @e2 x", "click @e3"), False), (("tab", "2"), False), (("batch", "'unclosed"), True),
-])
-def test_rule7_which_batches_switch_tabs(args, switches):
-    assert capture.switches_tab(args) is switches
-
-
-@pytest.mark.asyncio
-async def test_rule7_a_typing_batch_that_switches_tabs_marks_every_document(monkeypatch, holder):
-    page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
-    await agent_typed(args=("batch", "tab 2", "fill @e1 x"))
-    page.loader = "doc-7"
-    open_step(monkeypatch, visit="doc-7")
-    await settled_submit(THREAD, KEY, "ws://page")
-    assert holder.calls == []
-
-
 def _agent_path(monkeypatch, page: FakePage, *loads: str, run=None, answer="{}"):
-    """The real agent command path; the run loads `loads` in turn, as a batch's clicks or opens would, and gives `answer`.
+    """The real agent command path; the run loads `loads` in turn, as a command whose page moves on would, and gives `answer`.
 
     `finished` records, when the held pane restarts, which documents were marked by then.
     """
@@ -776,23 +757,24 @@ async def test_rule7_only_a_command_that_can_type_marks_its_document(monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["click @e1", "open https://accounts.example.com/next"])
-async def test_rule7_a_batch_that_loads_a_document_then_types_marks_the_new_document(monkeypatch, holder, first):
+@pytest.mark.parametrize("first", [("click", "@e1"), ("open", "https://accounts.example.com/next")])
+async def test_rule7_a_command_that_loads_a_document_then_a_type_marks_the_new_document(monkeypatch, holder, first):
     page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
     agent, finish = _agent_path(monkeypatch, page, "doc-2")
-    assert await agent(("batch", first, "fill @e2 agent-value")) == "ok"
+    assert await agent(first) == "ok"
+    assert await agent(("fill", "@e2", "agent-value")) == "ok"
     # Marked before the held pane restarts, so no person submit can be read on an unmarked doc-2.
-    assert "doc-2" in finish[0]
+    assert "doc-2" in finish[-1]
     assert not await person_offered_on(monkeypatch, holder, page, "doc-2")
     assert await person_offered_on(monkeypatch, holder, page, "doc-3")
 
 
 @pytest.mark.asyncio
-async def test_rule7_every_document_a_batch_passes_through_is_marked_and_no_other(monkeypatch, holder):
+async def test_rule7_every_document_a_type_passes_through_is_marked_and_no_other(monkeypatch, holder):
     page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
-    # click, fill, click: the agent's value sits in doc-2, which back would restore from the cache.
+    # The page moves on twice while the command types: its value can sit in doc-2, which back would restore from the cache.
     agent, _finish = _agent_path(monkeypatch, page, "doc-2", "doc-3")
-    assert await agent(("batch", "click @e1", "fill @e2 agent-value", "click @e3")) == "ok"
+    assert await agent(("fill", "@e2", "agent-value")) == "ok"
     for loader in ("doc-1", "doc-2", "doc-3"):
         assert not await person_offered_on(monkeypatch, holder, page, loader)
     # The two-page sign-in: the person's password page after the agent's username page still offers.
@@ -800,15 +782,15 @@ async def test_rule7_every_document_a_batch_passes_through_is_marked_and_no_othe
 
 
 @pytest.mark.asyncio
-async def test_rule7_a_batch_that_opens_a_popup_then_types_marks_every_document(monkeypatch, holder):
+async def test_rule7_a_page_that_opens_while_a_type_runs_marks_every_document(monkeypatch, holder):
     page = use_page(monkeypatch, FakePage(fields={7: ("top", MARKER, "person")}))
 
-    async def click_opens_popup():
-        # agent-browser moves to the popup, so the fill lands in a document this page's watch never sees.
+    async def opens_a_page():
+        # A page opens while the command runs, so the rest of it can land in a document this page's watch never sees.
         page.pages.add("page-2")
 
-    agent, finish = _agent_path(monkeypatch, page, run=click_opens_popup)
-    assert await agent(("batch", "click @e1", "fill @e2 agent-value")) == "ok"
+    agent, finish = _agent_path(monkeypatch, page, run=opens_a_page)
+    assert await agent(("fill", "@e1", "x")) == "ok"
     assert capture._ANY_DOCUMENT in finish[0]
     assert not await person_offered_on(monkeypatch, holder, page, "popup-doc")
 
@@ -923,7 +905,7 @@ async def test_rule7_a_watch_that_breaks_mid_command_marks_every_document(monkey
         page.navigate("doc-2")
 
     agent, finish = _agent_path(monkeypatch, page, run=break_watch)
-    assert await agent(("batch", "click @e1", "fill @e2 agent-value")) == "ok"
+    assert await agent(("fill", "@e1", "x")) == "ok"
     assert capture._ANY_DOCUMENT in finish[0]
     assert not await person_offered_on(monkeypatch, holder, page, "doc-5")
 

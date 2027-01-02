@@ -1,0 +1,1 @@
+- An agent's measure of the nightly file cleanup, such as nights that failed, now counts them, so its alert can reach the agent. Before, it never counted anything. (Checked by tests; not tried on an installed app.)

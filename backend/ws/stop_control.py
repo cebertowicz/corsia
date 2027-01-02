@@ -118,10 +118,10 @@ async def _stop_receipt(
     sid: str,
     turn_id: str,
     status: str | None,
-    runtime_stopped: bool,
+    ended_for_stop: bool,
 ) -> StopReceipt:
-    """Classify a Stop whose commit found the exact Turn already ended."""
-    if not runtime_stopped:
+    """Classify a Stop whose commit found the exact Turn already ended, for this Stop or before it."""
+    if not ended_for_stop:
         classified = await _classify_stop_target(user, sid, turn_id)
         if classified is not None:
             return classified
@@ -196,7 +196,7 @@ async def _stop_exact_turn(
     broadcast = state.owner_broadcast(user["id"])
     # Before any runtime is asked: a runtime may commit the cancel first, and its terminal must
     # know what stopped this Turn, and so must a start that has not bound a runtime yet.
-    mark_stop(turn_id, cause)
+    stop = mark_stop(turn_id, cause)
     runtime_stop = asyncio.create_task(stop_runtimes(
         sid, turn_id, broadcast, log=log, cause=cause,
     ))
@@ -210,7 +210,8 @@ async def _stop_exact_turn(
     )
     if applied is None:  # Ended first, or its runtime owner committed it; nothing more to write.
         clear_stop(turn_id)  # It may have ended before the mark, so its own ending left it.
-        return await _stop_receipt(user, sid, turn_id, status, runtime_stopped)
+        # A start that found the mark ends its Turn with no runtime bound to say so.
+        return await _stop_receipt(user, sid, turn_id, status, runtime_stopped or stop.saved_by_turn)
     identity, settlement, inputs = applied
     state.turn_buffers.clear(sid, identity)
     try:

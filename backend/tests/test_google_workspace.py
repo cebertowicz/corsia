@@ -87,6 +87,19 @@ async def test_mail_auth_and_unpreviewable_commands_never_reach_google(tool, mon
     assert fake.real_runs() == []
 
 
+@pytest.mark.parametrize("args", [
+    ["generate-skills"],
+    ["generate-skills", "--dry-run"],
+    ["--dry-run", "generate-skills"],
+])
+async def test_a_command_the_preview_cannot_check_never_calls_gws(tool, monkeypatch, args):
+    fake = use(monkeypatch, FakeGws(recorded("drive_list")))
+    result = await tool.execute(args=args)
+    assert fake.calls == []
+    assert result == gws_messages.NO_PREVIEW
+    assert result.failed
+
+
 async def test_archiving_mail_runs_the_same_command_signed_in(tool, monkeypatch):
     fake = use(monkeypatch, FakeGws(recorded("gmail_batch_modify_archive_read"), {"gmail users messages": ""}))
     params, body = {"userId": "me"}, {"ids": ["M1", "M2"], "removeLabelIds": ["UNREAD", "INBOX"]}
@@ -154,7 +167,7 @@ async def test_a_workspace_file_is_uploaded_through_the_upload_argument(tool, wo
 
 async def test_text_that_only_mentions_a_file_word_is_sent(tool, monkeypatch):
     fake = use(monkeypatch, FakeGws(recorded("docs_insert"), '{"documentId": "D1"}'))
-    for text in ("see +upload", "run +push", "use --dir or -o"):
+    for text in ("see +upload", "run +push", "use --dir or -o", "run generate-skills"):
         args = ["docs", "+write", "--document", "D1", "--text", text]
         assert await tool.execute(args=args) == '{"documentId": "D1"}'
         assert fake.real_runs()[-1] == args
