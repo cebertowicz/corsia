@@ -1,0 +1,1 @@
+- File searches on a machine without ripgrep showed only the matching lines, even when surrounding lines were asked for. They now show the surrounding lines too, laid out like other searches.
