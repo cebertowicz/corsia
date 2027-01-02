@@ -47,7 +47,7 @@ def _is_local_ip(host: str) -> bool:
     return any(candidate.is_loopback or candidate.is_unspecified for candidate in (address, mapped) if candidate)
 
 
-def _this_computer_hosts() -> frozenset[str]:
+def this_computer_hosts() -> frozenset[str]:
     """This computer's names and interface addresses, lowercase, IPv6 without brackets or zone."""
     hosts = {"localhost", local_hostname(), socket.gethostname().rstrip(".").lower()}
     for entries in psutil.net_if_addrs().values():
@@ -83,4 +83,4 @@ def is_own_site(site: str, *, db: sqlite3.Connection | None = None) -> bool:
     host = (parts.hostname or "").rstrip(".")
     if (parts.port or 443) not in _serving_ports():
         return False
-    return host.endswith(".localhost") or _is_local_ip(host) or host in _this_computer_hosts()
+    return host.endswith(".localhost") or _is_local_ip(host) or host in this_computer_hosts()

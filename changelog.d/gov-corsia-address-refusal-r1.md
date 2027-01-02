@@ -1,0 +1,1 @@
+- The shared browser doesn't open addresses that could lead to CORSIA itself, because agents use that browser too. If you type one there, the pane says why. On a Mac, links that lead there normally don't open either. Other sites, and any other CORSIA you run for testing, open normally.
