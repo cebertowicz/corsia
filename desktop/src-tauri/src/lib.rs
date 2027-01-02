@@ -1006,7 +1006,11 @@ fn start_service_in<R: tauri::Runtime>(
 
     match register_or_report_status(port)? {
         service_management::ServiceStatus::Enabled => {
-            update_recovery::start_and_wait(&update_recovery::SystemRecovery { port, app_dir: &app_dir })?;
+            service_management::start_and_wait(
+                service_management::job_running(),
+                service_management::kickstart_job,
+                || wait_for_service(port, &app_dir),
+            )?;
             local_service_ready(app, service, port)
         }
         service_management::ServiceStatus::RequiresApproval => Ok(ServiceStartup::RequiresApproval),
