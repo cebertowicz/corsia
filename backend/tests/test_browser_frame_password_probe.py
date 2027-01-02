@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from host_access import browser_cdp, browser_cdp_batch, browser_control, browser_cdp_frames, browser_steps, browser_step_lifecycle as lifecycle
+from host_access import browser_cdp, browser_control, browser_cdp_frames, browser_steps, browser_step_lifecycle as lifecycle
 from host_access.browser_cdp import PasswordProbe
 from host_access.browser_pane_state import PageProbe
 from host_access.browser_session_state import BrowserSessionError, CdpCallError
@@ -396,7 +396,7 @@ async def test_a_frame_that_goes_while_it_is_asked_fails_the_check():
 
 @pytest.mark.asyncio
 async def test_a_batch_asked_of_a_frame_that_goes_fails_too():
-    client = await _going(browser_cdp_batch.BatchingCdpClient, {"id": 2, "result": {}}, _detached("one"))
+    client = await _going(browser_cdp.CdpClient, {"id": 2, "result": {}}, _detached("one"))
     frame = browser_cdp_frames.FrameSession(client, "one")
     with pytest.raises(BrowserSessionError, match=browser_cdp_frames.PAGE_CHECK_FAILED):
         await asyncio.wait_for(client.call_many(frame.session_id, "DOM.getBoxModel", [{"nodeId": 1}, {"nodeId": 2}]), 1)

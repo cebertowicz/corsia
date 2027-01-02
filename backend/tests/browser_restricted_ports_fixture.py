@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
-from host_access import browser_cdp, browser_ports
+from host_access import browser_cdp, browser_cdp_targets, browser_ports
 from host_access.browser_session_state import BrowserSessionError
 
 _SENTINEL = 'DISPOSABLE_LISTENER_OK'
@@ -216,7 +216,7 @@ async def _matrix(owner, cdp, phase, allowed, restricted):
 async def assert_restricted_routes(endpoint, listeners, *, owner=None):
     """Exercise the same navigation, redirect, fetch, WebSocket and later-popup matrix."""
     restricted, allowed, requests = listeners
-    page_endpoint, _ = await asyncio.to_thread(browser_cdp._page_endpoint, endpoint)
+    page_endpoint = (await asyncio.to_thread(browser_cdp_targets.page_targets, endpoint))[0]["webSocketDebuggerUrl"]
     results = {}
     async with browser_cdp.CdpClient(endpoint) as browser, browser_cdp.CdpClient(page_endpoint) as page:
         results['chrome'] = (await browser.call('Browser.getVersion'))['product']
