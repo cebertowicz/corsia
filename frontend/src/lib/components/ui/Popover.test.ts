@@ -308,25 +308,6 @@ describe('Popover', () => {
 			await vi.waitFor(() => expect(surface.style.clipPath).toBe('inset(100%)'));
 			expect(surface.inert).toBe(true);
 		});
-		it('stays hidden when it is placed again before the browser has taken the focus out of it', async () => {
-			let reading = new DOMRect(520, 100, 20, 20);
-			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);
-			await vi.waitFor(() => expect(surface.style.top).toBe('100px'));
-			const box = surface.appendChild(document.createElement('textarea'));
-			box.focus();
-			reading = new DOMRect(520, 2000, 20, 20);
-			window.dispatchEvent(new Event('wheel'));
-			window.dispatchEvent(new Event('scroll'));
-			expect(document.activeElement).toBe(box);
-			window.dispatchEvent(new Event(ANCHOR_MOVED));
-			await vi.waitFor(() => expect(surface.inert).toBe(true));
-			window.dispatchEvent(new Event(ANCHOR_MOVED));
-			await Promise.resolve();
-			expect(surface.inert).toBe(true);
-			reading = new DOMRect(520, 100, 20, 20);
-			window.dispatchEvent(new Event('scroll'));
-			await vi.waitFor(() => expect(surface.inert).toBe(false));
-		});
 		it('keeps the focused editor visible when a viewport resize moves its anchor out of view', async () => {
 			let reading = new DOMRect(520, 100, 20, 20);
 			const surface = mountIn(new DOMRect(500, 0, 900, 700), () => reading);

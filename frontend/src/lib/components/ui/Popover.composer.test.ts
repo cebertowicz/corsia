@@ -123,3 +123,28 @@ describe('a new comment\'s box in a popover, whose field scrolls inside it', () 
 		});
 	});
 });
+
+it('stays hidden when it is placed again before the browser has taken the focus out of it', async () => {
+	let reading = new DOMRect(520, 100, 20, 20);
+	measure(new DOMRect(500, 0, 900, 700));
+	host = document.createElement('div'); document.body.appendChild(host);
+	const bounds = document.createElement('div'); bounds.setAttribute('data-canvas', ''); host.appendChild(bounds);
+	component = mount(Popover, { target: host, props: { anchor: () => reading, bounds, open: true, onClose: vi.fn(), children: (() => {}) as any } });
+	flushSync();
+	const surface = document.body.querySelector<HTMLElement>('.popover')!;
+	await vi.waitFor(() => expect(surface.style.top).toBe('100px'));
+	const box = surface.appendChild(document.createElement('textarea'));
+	box.focus();
+	reading = new DOMRect(520, 2000, 20, 20);
+	window.dispatchEvent(new Event('wheel'));
+	window.dispatchEvent(new Event('scroll'));
+	expect(document.activeElement).toBe(box);
+	window.dispatchEvent(new Event(ANCHOR_MOVED));
+	await vi.waitFor(() => expect(surface.inert).toBe(true));
+	window.dispatchEvent(new Event(ANCHOR_MOVED));
+	await Promise.resolve();
+	expect(surface.inert).toBe(true);
+	reading = new DOMRect(520, 100, 20, 20);
+	window.dispatchEvent(new Event('scroll'));
+	await vi.waitFor(() => expect(surface.inert).toBe(false));
+});
