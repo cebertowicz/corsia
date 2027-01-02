@@ -110,19 +110,22 @@ function write(key: string, text: string, place?: KeptPlace): void {
 async function post(key: string, text: string, noun: 'comment' | 'reply', send: (inputId: string) => Promise<void>, where?: ChatPress): Promise<boolean> {
 	const kept = keptCommentDrafts.get(key);
 	const press = keptCommentDrafts.claim(key, kept?.body ?? text, kept?.mentionSelection ?? createMentionSelection(text), undefined, where);
-	// Another try of it may have been stored first, and a new box opened or new words typed on the passage since: this answer isn't about those.
+	// Another try of it may have been stored first and new words typed since, or another window may have edited it: this answer is not about those.
 	const settled = () => { const now = keptCommentDrafts.get(key); return now ? now.clientId !== press.clientId : !awaiting.has(key); };
 	awaiting.add(key);
 	status[key] = { posting: true };
+	const shown = status[key];
+	// Set aside, the answer still ends the posting state this press showed, unless a later press shows its own.
+	const setAside = () => { if (status[key] === shown) { awaiting.delete(key); delete status[key]; } return false; };
 	try {
 		await send(press.clientId);
-		if (settled()) return false;
+		if (settled()) return setAside();
 		awaiting.delete(key);
 		keptCommentDrafts.forget(key);
 		delete status[key];
 		return true;
 	} catch (failure) {
-		if (settled()) return false;
+		if (settled()) return setAside();
 		const passes = unsentOutcome(failure) === 'retry';
 		if (passes && keptCommentDrafts.get(key)?.send) {
 			delete status[key];
