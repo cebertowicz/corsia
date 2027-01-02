@@ -10,7 +10,7 @@ from typing import Any, Mapping
 from core.agent_kpi_operands import Event, timestamp
 from core.measurement_scope import MeasurementScope, scope_cte
 from infra.measure_registry import workflow_for_file
-from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS
+from infra.outcome_event_attributes import ATTRIBUTE_ALLOWLISTS, INSTALL_WIDE_EVENTS
 from tools.workflow_owners import thread_workflow_owners
 
 
@@ -108,9 +108,16 @@ def bounded_names(db: sqlite3.Connection, names: AbstractSet[str], lookback: Abs
 def _scope_ok(row: sqlite3.Row, attrs: dict[str, Any], definition: dict[str, Any] | None,
               workers: set[str], project: str | None, user_threads: set[str],
               repositories: set[str]) -> bool:
-    """The one scope test facts() applies, shared with the history walk."""
+    """The one scope test facts() applies, shared with the history walk.
+
+    A row of an install-wide event (``INSTALL_WIDE_EVENTS``) that names no project and no agent is
+    kept for every reader: the event belongs to the whole install. A row of one of those names
+    that does name a project or an agent follows the ordinary rule, unchanged.
+    """
     if definition is not None:
         return row["agent_thread_id"] in workers and row["project_id"] == project
+    if row["event_name"] in INSTALL_WIDE_EVENTS and not row["project_id"] and not row["agent_thread_id"]:
+        return True
     if row["event_name"].startswith("github."):
         return str(attrs.get("repo", "")).lower() in repositories
     return project is not None and row["project_id"] == project and row["agent_thread_id"] in user_threads
@@ -178,13 +185,15 @@ def history_events(db: sqlite3.Connection, owner: str, project: str | None, name
     each name's rows oldest first, on (event_name, ts), and stops at the first one ``_scope_ok``
     keeps: the same rule facts() applies, applied to the rows themselves, with no scope restated
     in SQL. A name with no in-scope row older than ``before`` reads every older row of that name,
-    never more than the whole-name read it replaces; a name that can match nothing is not read.
+    never more than the whole-name read it replaces; a name that can match nothing is not read,
+    except an install-wide name, whose unnamed rows are in scope for every reader.
     """
     workers, user_threads = _owner_scope(db, owner)
     cut = before.astimezone(timezone.utc).isoformat()
     result = []
     for name in sorted(names & bounded):
-        if not (repositories if name.startswith("github.") else project is not None and user_threads):
+        if name not in INSTALL_WIDE_EVENTS and not (
+                repositories if name.startswith("github.") else project is not None and user_threads):
             continue
         for row in db.execute(_SELECT.format(" AND ts<?") + " ORDER BY ts", (name, cut)):
             attrs = json.loads(row["attributes"])
