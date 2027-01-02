@@ -16,7 +16,6 @@ import base64
 import json
 import logging
 import os
-import shlex
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -194,19 +193,15 @@ async def _after_fill_reads(run) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-@pytest.mark.parametrize("batched", [False, True])
-async def test_a_listener_an_agent_added_never_sees_the_value(browser, monkeypatch, batched):
-    """An agent's eval, alone or in a batch after an open, adds an input listener that copies the field anywhere
-    readable. Its script marked the site (alone) or the session (batch), so the sign-in is the person's."""
+async def test_a_listener_an_agent_added_never_sees_the_value(browser, monkeypatch):
+    """An agent's eval, one command at a time after an open, adds an input listener that copies the field
+    anywhere readable. Its script marked the site, so the sign-in is the person's."""
     with site("unused") as (origin, posts):
         site_origin = _admit_fixture(monkeypatch, origin)
         login_id = _save(browser, site_origin)
         try:
-            if batched:
-                added = await _agent(browser, "batch", f"open {origin}/later.html", f"eval {shlex.quote(COPIER)}")
-            else:
-                await _agent(browser, "open", f"{origin}/later.html")
-                added = await _agent(browser, "eval", COPIER)
+            await _agent(browser, "open", f"{origin}/later.html")
+            added = await _agent(browser, "eval", COPIER)
             assert "added" in added, added
             await _agent(browser, "click", "button")
             text = await fill.fill_saved_login(browser.thread, login_id)

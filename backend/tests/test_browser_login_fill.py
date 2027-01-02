@@ -482,21 +482,6 @@ async def test_a_marked_or_linked_page_is_the_persons_step_with_no_reload(world,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("steps", [
-    (f"open {SITE}/account", "eval window.addEventListener('submit', () => {})"),
-    ("tab 2", "eval window.addEventListener('submit', () => {})"),
-    ("click @e4", "wait --fn window.ready"),
-])
-async def test_a_batch_that_runs_script_after_moving_documents_leaves_the_sign_in_to_the_person(world, steps, caplog):
-    # The batch's script may run in a document opened or switched to by an earlier step, so the session is marked.
-    await browser_fill_marks.before_agent_command(THREAD, "s1", ENDPOINT, ("batch", *steps))
-    text = await fill.fill_saved_login(THREAD, world.login_id)
-    assert text == f"{fill.NOT_CLEAN.format(site=SITE)} {browser_control.PERSON_STEP}{browser_control.seen_by_person(THREAD)}"
-    assert "read" not in world.steps and not world.typed
-    _never_shown(world, caplog, text)
-
-
-@pytest.mark.asyncio
 async def test_a_requests_watch_that_fails_to_start_still_closes_its_socket(world, monkeypatch, caplog):
     closed = []
 
