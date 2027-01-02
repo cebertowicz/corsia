@@ -12,11 +12,12 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi import FastAPI
+from held_shell import END_WITH_TEST
 
 ROUTE = "/api/settings/network-servers"
 PORT = 5218
 # Takes a moment to end when asked, and ends the way a crash does.
-SLOW_TO_STOP = ["/bin/sh", "-c", "trap 'sleep 0.4; exit 1' TERM; while :; do sleep 0.05; done"]
+SLOW_TO_STOP = ["/bin/sh", "-c", f"trap 'sleep 0.4; exit 1' TERM; while :; do {END_WITH_TEST}; sleep 0.05; done"]
 
 
 class Starting:

@@ -7,6 +7,8 @@ import time
 
 import pytest
 
+from held_shell import END_WITH_TEST
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.integration
@@ -96,11 +98,11 @@ def test_fd_mutex_excludes_a_second_process(tmp_path: Path) -> None:
             "/bin/bash",
             "-c",
             _LOCK_PREAMBLE
-            + """
+            + f"""
 exec 9> "$MUTEX"
 acquire_fd_mutex 9
 touch "$READY"
-while [ ! -e "$RELEASE" ]; do sleep 0.05; done
+while [ ! -e "$RELEASE" ]; do {END_WITH_TEST}; sleep 0.05; done
 """,
         ],
         cwd=REPO_ROOT,

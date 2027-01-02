@@ -13,6 +13,7 @@ from typing import Any
 
 from core.skill_scanning import WantedSkills
 from core.skill_validation import validate_skill_file
+from core.skill_workflow_validation import declares_workflow
 from core.skills_registry import resolve_effective_skills
 from core.workspace_layout import thread_tray_owners
 from infra import config
@@ -28,11 +29,9 @@ def workflow_owners(
         thread_id=thread_id, project_id=project_id, workspace=config.WORKSPACE, db=db, wanted=wanted)
     owners: dict[str, WorkflowOwner] = {}
     for skill in resolution.included:
-        data = skill.corsia.get("workflow") if isinstance(skill.corsia, dict) else None
-        if not isinstance(data, dict) or not (
-            isinstance(data.get("steps"), list) or "result" in data or "worker" in data
-        ):
+        if not declares_workflow(skill.corsia):
             continue
+        data = skill.corsia["workflow"]
         name = skill.name
         key = data.get("owner")
         key = str(key) if key not in (None, "") else None

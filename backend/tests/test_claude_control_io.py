@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from held_shell import END_WITH_TEST
 from types import SimpleNamespace
 
 
@@ -45,7 +46,7 @@ def _barrier_harness(tmp_path, name: str, body: str) -> tuple[str, Path]:
     ready = tmp_path / f"{name}-ready"
     binary = _control_harness(
         tmp_path, name,
-        f"{body}\necho $$ > '{ready}'\nwhile :; do sleep 0.01; done",
+        f"{body}\necho $$ > '{ready}'\nwhile :; do {END_WITH_TEST}; sleep 0.01; done",
     )
     return binary, ready
 

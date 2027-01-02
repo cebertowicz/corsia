@@ -88,7 +88,6 @@ def _read_owned_model_switch_thread(
     thread_id: str,
     *,
     user_id: str | None,
-    allow_active_turn: bool,
 ):
     row = db.execute(
         "SELECT s.user_id,s.model,s.project_id,s.runtime_context_epoch,"
@@ -109,11 +108,11 @@ def _read_owned_model_switch_thread(
     active_turn_id = (
         str(row["active_turn_id"]) if row["active_turn_id"] is not None else None
     )
-    if active_turn_id is not None and not allow_active_turn:
+    if active_turn_id is not None:
         raise ModelSwitchSequencingRequired(
             f"model switch blocked by active Turn {active_turn_id}"
         )
-    return row, active_turn_id
+    return row
 
 
 def _resolve_model_switch_targets(
@@ -144,7 +143,6 @@ def _read_model_switch_start(
     destination_model: str,
     *,
     user_id: str | None,
-    allow_active_turn: bool = False,
 ) -> tuple[
     str | None,
     str,
@@ -153,7 +151,6 @@ def _read_model_switch_start(
     str | None,
     int,
     tuple[int, int, int],
-    str | None,
 ]:
     """Read the owned source/destination identities before any runtime action."""
     from infra.database import get_db
@@ -161,11 +158,10 @@ def _read_model_switch_start(
     db = get_db()
     try:
         db.execute("BEGIN")
-        row, active_turn_id = _read_owned_model_switch_thread(
+        row = _read_owned_model_switch_thread(
             db,
             thread_id,
             user_id=user_id,
-            allow_active_turn=allow_active_turn,
         )
         boundary_version = destructive_boundary_version(db, thread_id)
         source_selected_model = str(row["model"] or "").strip() or None
@@ -185,7 +181,6 @@ def _read_model_switch_start(
                 row["project_id"],
                 int(row["runtime_context_epoch"]),
                 boundary_version,
-                active_turn_id,
             )
         source_target, destination_target = _resolve_model_switch_targets(
             db,
@@ -200,7 +195,6 @@ def _read_model_switch_start(
             row["project_id"],
             int(row["runtime_context_epoch"]),
             boundary_version,
-            active_turn_id,
         )
     finally:
         if db.in_transaction:
@@ -235,7 +229,6 @@ def _validate_model_switch_candidate_boundary(
     source_selected_model: str | None,
     project_id: str | None,
     expected_version: tuple[int, int, int],
-    allow_active_turn: bool,
 ) -> None:
     row = db.execute(
         "SELECT user_id,model,project_id,history_epoch FROM threads WHERE id = ?",
@@ -255,11 +248,7 @@ def _validate_model_switch_candidate_boundary(
         raise ModelSwitchConflict("model switch history epoch changed during preparation")
     if row["project_id"] != project_id:
         raise ModelSwitchConflict("model switch project scope changed during preparation")
-    boundary_clear = _model_switch_boundary_is_clear(db, thread_id, expected_version)
-    if boundary_clear or (
-        allow_active_turn
-        and destructive_boundary_version(db, thread_id) == expected_version
-    ):
+    if _model_switch_boundary_is_clear(db, thread_id, expected_version):
         return
     active = db.execute(
         "SELECT 1 FROM active_turns "
@@ -283,7 +272,6 @@ def _read_model_switch_candidates(
     expected_version: tuple[int, int, int],
     destination_model: str,
     destination_target: Any,
-    allow_active_turn: bool = False,
     max_items: int | None = None,
 ):
     from core.context_replay import read_replay_candidates
@@ -299,7 +287,6 @@ def _read_model_switch_candidates(
             source_selected_model=source_selected_model,
             project_id=project_id,
             expected_version=expected_version,
-            allow_active_turn=allow_active_turn,
         )
         current_target = _current_switch_destination(
             db, destination_model, destination_target,

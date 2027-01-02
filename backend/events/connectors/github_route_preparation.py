@@ -54,7 +54,7 @@ class PreparedRoute:
     details: dict[str, Any] | None = None
     chip: str | None = None
     notice: str | None = None
-    reap_payload: dict[str, Any] | None = None
+    merged_payload: dict[str, Any] | None = None
     rule_plan: Any = None  # agent-written rules riding the routed delivery
 
 
@@ -122,7 +122,7 @@ def _prepare_route(
         )
         return
     if identity is not None and router._record_source_facts_db(internal_event, identity, payload):
-        prepared.reap_payload = payload
+        prepared.merged_payload = payload
     rule_only_label = label_wakes_nobody(internal_event, payload)
     suppressed = None if rule_only_label else router._self_authored_result(internal_event, payload)
     if suppressed is not None:
@@ -248,8 +248,8 @@ async def prepare_route_ordered(
         finally:
             # Source facts may have committed even when later preparation fails.
             # Scheduling is loop-owned and occurs once before delivery or cancellation.
-            if unit.prepared.reap_payload is not None:
-                router.schedule_merged_pr_reap(unit.prepared.reap_payload)
+            if unit.prepared.merged_payload is not None:
+                router.schedule_merged_pr_record(unit.prepared.merged_payload)
         if cancellation is not None:
             # Consume the result/error only after the exact worker has finished.
             try:

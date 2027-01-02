@@ -11,6 +11,7 @@ from events.movement_report import MalformedMovementReport, deliver_movement_rep
 from events.platform import DEAD_LETTERED, DUPLICATE
 from infra.conductor import set_project_conductor
 from infra.database import get_db
+from infra.outcome_events import record_outcome_event
 from infra.measure_registry import WorkflowOwner
 from jobs.kpi_moves import normal_range
 from tests.event_routing_helpers import mk_thread
@@ -187,6 +188,32 @@ def test_a_plain_thread_that_is_not_a_promoted_agent_is_woken(seeded):
     db.execute("UPDATE threads SET agent_enabled=0, agent_status=NULL WHERE id='owner'")
     db.commit()
     db.close()
+    assert job.run_daily(now=NOW) == ["agent:owner:2026-01-20"]
+    assert _wakes("owner") == 1
+
+
+def test_an_install_wide_cleanup_kpi_wakes_its_owner(isolated_db, monkeypatch, tmp_path):
+    """A KPI counting failed cleanup attempts on an event whose rows name no project and no agent
+    reads its count, so the daily pass wakes the agent that declared it."""
+    monkeypatch.setattr("api.measurement_agent_kpis._repositories", lambda db, project: set())
+    monkeypatch.setattr("core.agent_kpi_read.thread_workflow_owners",
+                        lambda owner, db: {"demo": WorkflowOwner(tmp_path, "owner")})
+    db = get_db()
+    db.execute("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','P','t','t')")
+    _seed_thread(db, "owner", project_id="p", agent=True)
+    definition(db, tmp_path, "kpi", "cleanup_failed", {
+        "title": "Cleanup failures", "unit": "count", "better": "lower", "formula": "count",
+        "min_n": 1, "review": 0, "target": 0, "alert": "wake", "settle_days": 1,
+        "num": {"event": "document.file_cleanup.attempted", "where": {"result": ["failed"]}}})
+    result = record_outcome_event(
+        db, dedupe_key="cleanup:1", event_name="document.file_cleanup.attempted",
+        source="corsia", provenance="instrumented", ts="2026-01-13T05:00:00+00:00",
+        attributes={"result": "failed", "attempt": 1})
+    assert result.inserted
+    db.commit()
+    db.close()
+    conductor = mk_thread("conductor")
+    assert set_project_conductor("p", conductor)
     assert job.run_daily(now=NOW) == ["agent:owner:2026-01-20"]
     assert _wakes("owner") == 1
 

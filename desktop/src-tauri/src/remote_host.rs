@@ -13,12 +13,11 @@ pub(crate) enum RemoteHost {
     Scoped { address: Ipv6Addr, scope_id: u32 },
 }
 
-/// Parse a typed pairing address: a bare host uses the separately supplied
-/// port, or the historic default when no port was supplied.
-pub(crate) fn parse_pairing_address(input: &str, legacy_port: u16) -> Result<(String, u16), String> {
+/// Parse a typed pairing address: a bare host, no scheme and no port.
+pub(crate) fn pairing_host(input: &str) -> Result<String, String> {
     let input = input.trim();
     RemoteHost::parse(input)?;
-    Ok((input.into(), legacy_port))
+    Ok(input.into())
 }
 
 /// Parse an `https://host[:port]` address. It is endpoint-only: credentials,
@@ -154,10 +153,10 @@ mod tests {
 
     #[test]
     fn pairing_address_accepts_only_bare_hosts() {
-        assert_eq!(parse_pairing_address("studio.local", 47901), Ok(("studio.local".into(), 47901)));
+        assert_eq!(pairing_host("studio.local"), Ok("studio.local".into()));
         assert_eq!(parse_https_address("https://[2001:db8::1]:8443"), Ok(("2001:db8::1".into(), 8443)));
         for invalid in ["HTTP://outside.example", "https://outside.example", "https://outside.example:47901", "https://", "outside.example:443", "ftp://outside.example"] {
-            assert!(parse_pairing_address(invalid, 47901).is_err(), "{invalid}");
+            assert!(pairing_host(invalid).is_err(), "{invalid}");
         }
         assert!(parse_https_address("studio.local").is_err(), "an outside route is always an https URL");
     }

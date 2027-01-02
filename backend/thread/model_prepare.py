@@ -48,7 +48,6 @@ class _PreparationContext:
     project_id: str | None
     source_runtime_context_epoch: int
     destructive_version: tuple[int, int, int]
-    source_active_turn_id: str | None
     input_proof: ModelSwitchInputProof | None = None
 
     def build(
@@ -79,7 +78,6 @@ class _PreparationContext:
             sealed_boundary=sealed_boundary,
             destructive_version=self.destructive_version,
             transcript_version=transcript_version,
-            source_active_turn_id=self.source_active_turn_id,
             projection_mode=projection_mode,
             projection_proof=projection_proof,
             destination_fit_ledger=destination_fit_ledger,
@@ -209,7 +207,6 @@ async def _read_preparation_context(
     destination_model: str,
     *,
     user_id: str | None,
-    allow_active_turn: bool,
 ) -> _PreparationContext | None:
     from infra.db_async import run_in_db
 
@@ -220,7 +217,6 @@ async def _read_preparation_context(
             thread_id,
             destination_model,
             user_id=user_id,
-            allow_active_turn=allow_active_turn,
         )
         generation = _advance_model_switch_generation(thread_id)
     (
@@ -231,7 +227,6 @@ async def _read_preparation_context(
         project_id,
         source_runtime_context_epoch,
         destructive_version,
-        source_active_turn_id,
     ) = start
     if source_selected_model == destination_model:
         return None
@@ -253,7 +248,6 @@ async def _read_preparation_context(
         project_id=project_id,
         source_runtime_context_epoch=source_runtime_context_epoch,
         destructive_version=destructive_version,
-        source_active_turn_id=source_active_turn_id,
     )
 
 
@@ -322,7 +316,6 @@ async def prepare_model_switch(
     user_id: str | None,
     render_destination: ModelSwitchRenderer | None = None,
     allow_live_same_harness: bool = True,
-    allow_active_turn: bool = False,
 ) -> ModelSwitchPreparation | None:
     """Prepare only an already-valid destination without starting paid work."""
     destination_model = str(destination_model or "").strip()
@@ -333,7 +326,6 @@ async def prepare_model_switch(
         thread_id,
         destination_model,
         user_id=user_id,
-        allow_active_turn=allow_active_turn,
     )
     if context is None:
         return None
@@ -349,7 +341,6 @@ async def prepare_model_switch(
         expected_version=context.destructive_version,
         destination_model=context.destination_model,
         destination_target=context.destination_target,
-        allow_active_turn=allow_active_turn,
     )
     # A catalog refresh may have moved the window since the start read; fit uses this one.
     context = replace(context, destination_target=destination_target)
@@ -370,7 +361,7 @@ async def prepare_model_switch(
                 source_model=context.source_model, project_id=context.project_id,
                 expected_version=context.destructive_version,
                 destination_model=context.destination_model, destination_target=context.destination_target,
-                allow_active_turn=allow_active_turn, max_items=length,
+                max_items=length,
             )
         context = replace(context, destination_target=destination_target, input_proof=input_proof)
         try:

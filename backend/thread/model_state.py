@@ -80,7 +80,6 @@ class ModelSwitchPreparation:
     sealed_boundary: Any
     destructive_version: tuple[int, int, int]
     transcript_version: tuple[int, int, int, int]
-    source_active_turn_id: str | None
     projection_mode: str
     projection_proof: ModelSwitchProjectionProof
     destination_fit_ledger: Any

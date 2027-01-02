@@ -21,7 +21,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
-use service_management::service_label;
+use service_management::{job_target, service_label};
 use source_lifecycle::{Bundled, SourceLifecycle};
 use tauri::{ipc::CapabilityBuilder, Manager};
 
@@ -639,7 +639,7 @@ fn wait_for_service(port: u16, app_dir: &Path) -> Result<(), String> {
     let state = app_paths::state_dir_for(app_dir)?;
     let progress = state.join("runtime").join("startup-progress.json");
     let database_bytes = std::fs::metadata(state.join("corsia.db")).map_or(0, |metadata| metadata.len());
-    let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label());
+    let target = job_target(service_label());
     wait_for_startup(
         port,
         Some(&log),
@@ -1462,6 +1462,9 @@ enum RemoteTarget {
     Address { host: String, port: Option<u16> },
 }
 
+/// The pairing port used when a typed address carries none.
+const DEFAULT_PAIRING_PORT: u16 = 47_901;
+
 #[derive(Serialize)]
 struct RemoteNames {
     names: Vec<String>,
@@ -1560,9 +1563,8 @@ async fn pair_remote<R: tauri::Runtime>(target: RemoteTarget, code: &str, app: &
     let locator = match target {
         RemoteTarget::DnsSd { instance } => remote_config::Locator::DnsSd { instance },
         RemoteTarget::Address { host, port } => {
-            let (host, parsed_port) = remote_host::parse_pairing_address(&host, port.unwrap_or(47_901))
-                .map_err(|_| "invalid remote address")?;
-            remote_config::Locator::Address { host, port: parsed_port }
+            let host = remote_host::pairing_host(&host).map_err(|_| "invalid remote address")?;
+            remote_config::Locator::Address { host, port: port.unwrap_or(DEFAULT_PAIRING_PORT) }
         },
     };
     let (host, port) = match &locator {
@@ -1716,7 +1718,6 @@ fn show_disconnected_startup<R: tauri::Runtime>(
 #[tauri::command]
 async fn disconnect_remote(
     app: tauri::AppHandle,
-    _service: tauri::State<'_, AppServiceState>,
     remote: tauri::State<'_, RemoteRuntime>,
     webview: tauri::Webview,
 ) -> Result<ServiceStartup, String> {
@@ -2209,7 +2210,6 @@ fn update_lock_is_free(state_dir: &Path) -> bool {
 #[tauri::command]
 async fn read_startup_progress(
     app: tauri::AppHandle,
-    _service: tauri::State<'_, AppServiceState>,
     webview: tauri::Webview,
 ) -> Result<Option<ProgressReading>, String> {
     let on_update_page = webview.url().is_ok_and(|url| is_shell_update_page(url.as_str()));
@@ -2220,7 +2220,7 @@ async fn read_startup_progress(
         let local_session = session_dir.is_some();
         let app_dir = session_dir.unwrap_or(default_app_dir(&reading).map_err(|_| "could not read startup progress")?);
         let state = app_paths::state_dir_for(&app_dir).map_err(|_| "could not read startup progress")?;
-        let target = format!("gui/{}/{}", unsafe { libc::geteuid() }, service_label());
+        let target = job_target(service_label());
         let pid = release_proof::launchd_pid(&target);
         let progress = current_startup_progress(&state.join("runtime").join("startup-progress.json"), pid);
         let ready_url = if on_update_page && local_session {
@@ -2501,8 +2501,6 @@ pub fn run() {
             finish_setup_window,
         ])
         .on_page_load(|webview, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) && is_shell_origin(payload.url().as_str()) {
-            }
             // Inject the drag handler on every page load. Idempotent —
             // the script self-guards via __corsia_drag_handler_installed
             // so multiple injections don't double-bind.

@@ -27,13 +27,23 @@ SCRIPT_REQUESTS = [
 @pytest.mark.parametrize("args", SCRIPT_REQUESTS)
 async def test_saved_sessions_refuse_script_requests(synthetic_browser, monkeypatch, args):
     monkeypatch.setattr(browser_launch, "_owner_key", lambda _: "owner")
-    message = "unavailable in a browser session|Browser navigation requires"
+    message = ("one at a time, not as a batch" if args[0] == "batch"
+               else "unavailable in a browser session|Browser navigation requires")
     if sys.platform == "linux" and args == ["open", "about:blank", "--args=--load-extension=extension"]:
         message = "Remove browser launch arguments from the command"
     with pytest.raises(BrowserSessionError, match=message):
         await synthetic_browser.owner.run("a", args)
     assert synthetic_browser.calls == []
     assert 'saved sign-in' in commands._SCRIPT_REFUSAL
+    await synthetic_browser.owner.shutdown()
+
+
+async def test_batch_is_refused_before_anything_runs(synthetic_browser, monkeypatch):
+    monkeypatch.setattr(browser_launch, "_owner_key", lambda _: "owner")
+    for args in (["batch", "click @e1", "snapshot"], ["batch", "--bail", "get url"]):
+        with pytest.raises(BrowserSessionError, match="one at a time, not as a batch"):
+            await synthetic_browser.owner.run("a", args)
+    assert synthetic_browser.calls == []
     await synthetic_browser.owner.shutdown()
 
 

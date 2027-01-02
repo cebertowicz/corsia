@@ -1,7 +1,6 @@
 """The shared pane URL policy at the native command boundary."""
 from __future__ import annotations
 
-import shlex
 from collections.abc import Sequence
 
 from host_access.browser_session_state import BrowserSessionError
@@ -50,23 +49,10 @@ def _positions(args: Sequence[str]) -> list[int]:
 
 
 def normalize_command(args: Sequence[str]) -> tuple[str, ...]:
-    """Normalize every URL operand, including commands nested in native batch strings."""
+    """Normalize every URL operand."""
     result = list(args)
     if args[0].startswith("-"):
         raise BrowserSessionError("Browser commands must start with their command name; " + URL_REFUSAL)
-    if args[0] == "batch":
-        for position in range(1, len(args)):
-            if args[position] == "--bail":
-                continue
-            try:
-                nested = shlex.split(args[position])
-            except ValueError as exc:
-                raise BrowserSessionError("Browser batch command has invalid quoting") from exc
-            if nested:
-                normalized = normalize_command(nested)
-                if tuple(nested) != normalized:
-                    result[position] = shlex.join(normalized)
-        return tuple(result)
     for position in _positions(tuple(args)):
         result[position] = normalize_url(args[position])
     return tuple(result)

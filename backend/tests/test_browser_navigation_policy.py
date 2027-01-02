@@ -16,7 +16,6 @@ NAVIGATIONS = [
     ('record', 'start', 'fixture.webm', '{url}'),
     ('record', 'restart', 'fixture.webm', '{url}'),
     ('vitals', '{url}'), ('web-vitals', '--json', '{url}'), ('pushstate', '{url}'),
-    ('batch', 'open {url}'), ('batch', 'tab new --label fixture {url}'),
 ]
 
 

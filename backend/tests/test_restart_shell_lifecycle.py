@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from held_shell import END_WITH_TEST
 from service_script_fixtures import (  # noqa: F401
     REPO_ROOT,
     isolated_launch_agents_dir,
@@ -628,8 +629,8 @@ def test_signal_after_teardown_began_keeps_the_hold(
     process = _owned_lifecycle(
         tmp_path,
         isolated_launch_agents_dir,
-        """
-launchctl_bootout_wait() { : > "$REACHED"; while :; do sleep 1; done; }
+        f"""
+launchctl_bootout_wait() {{ : > "$REACHED"; while :; do {END_WITH_TEST}; sleep 1; done; }}
 run_owned_restart_lifecycle service_restart
 """,
         active=0,

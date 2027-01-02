@@ -164,10 +164,6 @@ pub(crate) struct SystemRecovery<'a> {
     pub(crate) app_dir: &'a Path,
 }
 
-fn job_target() -> String {
-    format!("gui/{}/{}", unsafe { libc::geteuid() }, service_management::service_label())
-}
-
 impl RecoveryHost for SystemRecovery<'_> {
     fn installed_generation(&self, bundle: &Path) -> Option<String> {
         crate::bundle_generation(bundle)
@@ -178,12 +174,14 @@ impl RecoveryHost for SystemRecovery<'_> {
     }
 
     fn running(&self) -> bool {
-        crate::release_proof::launchd_pid(&job_target()).is_some()
+        let target = service_management::job_target(service_management::service_label());
+        crate::release_proof::launchd_pid(&target).is_some()
     }
 
     fn kickstart(&self) -> Result<(), String> {
+        let target = service_management::job_target(service_management::service_label());
         let status = Command::new("/bin/launchctl")
-            .args(["kickstart", &job_target()])
+            .args(["kickstart", &target])
             .status()
             .map_err(|error| format!("could not run launchctl kickstart: {error}"))?;
         if status.success() { Ok(()) } else { Err(format!("launchctl kickstart exited {status}")) }

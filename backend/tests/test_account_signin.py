@@ -25,6 +25,7 @@ import pytest
 from connections import account_controls, account_login_wait, account_signin, harness_models
 from connections.account_receipts import account_receipt, receipt_is_current
 from connections.vendor_accounts import get_account, set_account_state
+from held_shell import END_WITH_TEST
 from test_claude_catalog_usage_ownership import (  # noqa: F401
     _report,
     _seed_old_account,
@@ -94,7 +95,7 @@ case "$*" in
   *login*)
     echo "vendor output with a link nobody may see"
     echo "vendor error text nobody may see" >&2
-    while [ -n "$LOGIN_HOLD" ] && [ ! -f "$LOGIN_HOLD" ]; do sleep 0.05; done
+    while [ -n "$LOGIN_HOLD" ] && [ ! -f "$LOGIN_HOLD" ]; do __END_WITH_TEST__; sleep 0.05; done
     [ -n "$LOGIN_FAIL" ] && exit 1
     if [ ! -f "$CODEX_HOME/auth.json" ] && [ -z "$NO_AUTH" ]; then
       printf '{"tokens":{"account_id":"%s","id_token":"__TOKEN__"}}' "$CODEX_HOME" > "$CODEX_HOME/auth.json"
@@ -105,7 +106,7 @@ case "$*" in
     rm -f "$CODEX_HOME/signed"; exit 0;;
 esac
 exit 3
-""".replace("__TOKEN__", _unsigned({"https://api.openai.com/auth": {"chatgpt_user_id": "synthetic-user"}}))
+""".replace("__TOKEN__", _unsigned({"https://api.openai.com/auth": {"chatgpt_user_id": "synthetic-user"}})).replace("__END_WITH_TEST__", END_WITH_TEST)
 
 
 # The signed-in and signed-out reports carry exactly the key sets the owner's
@@ -130,17 +131,17 @@ case "$*" in
   "auth login")
     echo "vendor output with a link nobody may see"
     echo "vendor error text nobody may see" >&2
-    while [ -n "$LOGIN_HOLD" ] && [ ! -f "$LOGIN_HOLD" ]; do sleep 0.05; done
+    while [ -n "$LOGIN_HOLD" ] && [ ! -f "$LOGIN_HOLD" ]; do __END_WITH_TEST__; sleep 0.05; done
     [ -n "$LOGIN_FAIL" ] && exit 1
     touch "$CLAUDE_CONFIG_DIR/signed"
-    while [ -n "$LOGIN_LINGER" ] && [ ! -f "$LOGIN_LINGER" ]; do sleep 0.05; done
+    while [ -n "$LOGIN_LINGER" ] && [ ! -f "$LOGIN_LINGER" ]; do __END_WITH_TEST__; sleep 0.05; done
     exit 0;;
   "auth logout")
     [ -n "$LOGOUT_FAIL" ] && exit 1
     rm -f "$CLAUDE_CONFIG_DIR/signed"; exit 0;;
 esac
 exit 3
-"""
+""".replace("__END_WITH_TEST__", END_WITH_TEST)
 
 
 _SIGNED_IN_KEYS = {"analyticsDisabled", "apiProvider", "authMethod", "configDirectory", "email", "loggedIn",
