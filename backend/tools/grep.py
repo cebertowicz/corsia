@@ -281,7 +281,7 @@ class GrepTool(Tool):
                         )
                     if output_mode != "content" and len(counts) >= max_results:
                         break
-                    if output_mode == "content" and len(results) >= max_results:
+                    if output_mode == "content" and content_result_count >= max_results:
                         break
 
         return _render_reviewed(pattern, output_mode, max_results, counts, results, safe, self.OUTPUT_CHAR_CAP)

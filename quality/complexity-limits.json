@@ -644,7 +644,7 @@
     "backend/tools/glob_walk.py::_select": 18,
     "backend/tools/google_email.py::EmailDraftTool._save": 27,
     "backend/tools/grep.py::GrepTool._search_python": 19,
-    "backend/tools/grep.py::GrepTool._search_reviewed.process": 15,
+    "backend/tools/grep.py::GrepTool._search_reviewed.process": 7,
     "backend/tools/grep_ripgrep.py::search_ripgrep": 17,
     "backend/tools/host_access_gate.py::_permit_from_review": 16,
     "backend/tools/host_access_gate.py::authorize_host_action": 17,

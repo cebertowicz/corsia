@@ -272,9 +272,8 @@ async def test_the_cap_counts_context_lines_but_not_separators(workspace, monkey
     assert output == f"{name}:1:hit\n{name}-2-x\n--\n{name}-4-z"
 
 
-# The reviewed search is left out: it stops between files on a count that includes separators.
 @pytest.mark.asyncio
-@pytest.mark.parametrize("search", ["ripgrep", "python"])
+@pytest.mark.parametrize("search", _SEARCHES)
 async def test_the_cap_spans_files(workspace, monkeypatch, search):
     for name in "abc":
         _write(workspace, f"many/{name}.txt", "hit\nx\n")
