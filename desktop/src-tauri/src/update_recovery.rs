@@ -45,7 +45,7 @@ pub(crate) enum RecoveryAnswer {
     NotStarted,
 }
 
-/// What a recovery start reads and does outside this module; tests replace it, so they never reach launchd.
+/// What a recovery start, or the ordinary start's wait, reads and does outside this module; tests replace it, so they never reach launchd.
 pub(crate) trait RecoveryHost {
     /// The generation of the app installed at `bundle`, read from disk now.
     fn installed_generation(&self, bundle: &Path) -> Option<String>;
@@ -158,6 +158,18 @@ where
     }
 }
 
+/// The ordinary start's wait, which first starts the registered service if launchd shows no process for it. A launcher
+/// refusal exits 0 and `KeepAlive` leaves it stopped, so a wait alone would never start it again, and would read the
+/// reason the earlier start left. If that request failed and the service never answered, the request's error is the
+/// answer: no launcher may have run, so no log is sure to be about this start.
+pub(crate) fn start_and_wait(host: &impl RecoveryHost) -> Result<(), String> {
+    let asked = if host.running() { Ok(()) } else { host.kickstart() };
+    if let Err(error) = &asked {
+        log::error!("the stopped service could not be started: {error}");
+    }
+    host.wait_for_startup().map_err(|failure| asked.err().unwrap_or(failure))
+}
+
 /// The real host: this app's agent through ServiceManagement and launchd, and the service's own startup proof.
 pub(crate) struct SystemRecovery<'a> {
     pub(crate) port: u16,
@@ -234,6 +246,7 @@ mod tests {
         status: ServiceStatus,
         details: Result<String, String>,
         running: bool,
+        kickstart: Result<(), String>,
         proof: Result<(), String>,
         kickstarts: Cell<u32>,
         proofs: Cell<u32>,
@@ -249,6 +262,7 @@ mod tests {
             status: ServiceStatus::Enabled,
             details: Ok(agent(&fixture.bundle)),
             running: false,
+            kickstart: Ok(()),
             proof: Ok(()),
             kickstarts: Cell::new(0),
             proofs: Cell::new(0),
@@ -283,7 +297,7 @@ mod tests {
             // An independent opener is refused before the first start effect, not only while its proof runs.
             let busy = app_paths::try_lock_update_in_existing(self.state).unwrap().is_none();
             self.held_at_first_effect.set(Some(busy));
-            Ok(())
+            self.kickstart.clone()
         }
         fn wait_for_startup(&self) -> Result<(), String> {
             self.proofs.set(self.proofs.get() + 1);
@@ -344,6 +358,28 @@ mod tests {
         let host = Spy { running: true, ..spy(&fixture) };
         assert!(matches!(run(RecoveryIntent::Automatic, &shell, &fixture, &host), RecoveryAnswer::Ready { .. }));
         assert_eq!((host.kickstarts.get(), host.proofs.get()), (0, 1));
+    }
+
+    #[test]
+    fn an_ordinary_start_starts_a_stopped_service_and_only_a_stopped_one() {
+        let fixture = fixture();
+        let failed = |text: &str| Err::<(), String>(text.into());
+        for (running, kickstart, proof, answer, kickstarts) in [
+            (false, Ok(()), Ok(()), Ok(()), 1),
+            (true, Ok(()), Ok(()), Ok(()), 0),
+            (false, Ok(()), failed("refused"), failed("refused"), 1),
+            (true, Ok(()), failed("refused"), failed("refused"), 0),
+            // A failed request never hides a service that answers, and is the cause when none does.
+            (false, failed("no such job"), Ok(()), Ok(()), 1),
+            (false, failed("no such job"), failed("an older reason"), failed("no such job"), 1),
+        ] {
+            let host = Spy { running, kickstart, proof, ..spy(&fixture) };
+            assert_eq!(start_and_wait(&host), answer);
+            assert_eq!((host.kickstarts.get(), host.proofs.get()), (kickstarts, 1));
+        }
+        let start = include_str!("lib.rs").split("fn start_service_in<").nth(1).unwrap();
+        let start = &start[..start.find("\n}\n").unwrap()];
+        assert!(start.contains("update_recovery::start_and_wait(") && !start.contains("wait_for_service("));
     }
 
     #[test]

@@ -17,6 +17,9 @@ app_dir="$HOME/Library/Application Support/$CORSIA_APP_FOLDER"
 # ended, that start never got that far. What the start before left here goes into
 # service.log with this one's, so its reason can still be read later. Nothing
 # here may stop a start, so under `set -e` every read and write tolerates failure.
+# The carried-over part is the last 4096 bytes, as much as the app reads for a
+# refusal (refusal_line in startup_failure.rs). A refusal is one line; a longer
+# traceback loses its beginning, and its last lines name the error.
 start_log="$HOME/Library/Logs/$CORSIA_APP_FOLDER/service-start.log"
 mkdir -p "${start_log%/*}" 2>/dev/null || true
 [ ! -L "$start_log" ] || rm -f "$start_log" 2>/dev/null || true
