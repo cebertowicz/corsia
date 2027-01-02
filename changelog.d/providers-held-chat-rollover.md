@@ -1,0 +1,1 @@
+- With account rollover on, a chat you put back on an account that is still at its usage limit now moves on to another ready account, as it did the first time. Before, if the chat had already left that account during the same limit, its messages waited for the limit to reset.
