@@ -7,6 +7,7 @@ import pytest
 
 from api.measurement_corrected_mistakes import list_with_openings
 from core import correction_points_private
+from core.correction_points import correction_list
 from core.measurement_scope import validate_scope
 from core.thread_family import delete_thread_family
 from doceditor.document_scope import scope_bases
@@ -42,7 +43,7 @@ def _task(db, owner: str, title: str = "Write the letter", **more) -> str:
 
 def _listed(db, *about: dict[str, str], name: str = "sorted") -> dict:
     seed.sort(db, seed.message(db, "m1", "agent"), about=about)
-    return list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), name, limit=200, offset=0)
+    return list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), correction_list, name, limit=200, offset=0)
 
 
 def _targets(db, *about: dict[str, str]) -> list:
@@ -52,7 +53,7 @@ def _targets(db, *about: dict[str, str]) -> list:
 
 def _listed_again(db) -> list:
     (item,) = list_with_openings(
-        db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+        db, PERSON, validate_scope(db, PERSON, "all", None), correction_list, "sorted", limit=200, offset=0)["items"]
     return [task["plan_target"] for task in item["about"]]
 
 
@@ -171,7 +172,7 @@ def test_a_task_whose_chat_was_deleted_opens_nothing(db):
 
 def test_each_chat_is_judged_once_for_the_whole_reply(db, monkeypatch):
     judged = []
-    monkeypatch.setattr(correction_points_private, "is_local_only", lambda _db, thread: judged.append(thread) or False)
+    monkeypatch.setattr(correction_points_private, "local_only_threads", lambda _db, threads: judged.extend(threads) or set())
     tasks = [_task(db, "owner"), _task(db, "agent")]
 
     assert None not in _targets(db, *({"task_id": task} for task in tasks))
@@ -210,7 +211,7 @@ def test_a_file_the_agents_chat_may_not_show_is_marked_as_the_document_viewer_wo
     seed.sort(db, subject)
     seed.close(db, subject, outcome="instruction", instruction_file=path)
 
-    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), correction_list, "sorted", limit=200, offset=0)["items"]
     assert item["instruction_file"]["outside_project"] is outside
     refused = False
     try:
@@ -236,7 +237,7 @@ def test_a_subagents_file_is_judged_by_the_project_of_the_chat_it_is_shown_besid
     seed.sort(db, subject)
     seed.close(db, subject, outcome="instruction", instruction_file=path)
 
-    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), correction_list, "sorted", limit=200, offset=0)["items"]
     assert item["instruction_file"]["outside_project"] is outside
 
 
@@ -250,7 +251,7 @@ def test_a_file_replaced_by_a_link_that_loops_does_not_fail_the_list(db, tmp_pat
     seed.close(db, subject, outcome="instruction", instruction_file=path)
     db.execute("DELETE FROM project_inference_policies")  # with a Local only project, its own check reads the file first
 
-    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), "sorted", limit=200, offset=0)["items"]
+    (item,) = list_with_openings(db, PERSON, validate_scope(db, PERSON, "all", None), correction_list, "sorted", limit=200, offset=0)["items"]
     # Outside the project, Python 3.11 can't resolve the loop and later versions can, so only the inside answer is fixed.
     outside = item["instruction_file"].pop("outside_project")
     assert item["instruction_file"] == {"path": path, "name": "letters.md", "private": False}
@@ -265,4 +266,4 @@ def test_rows_that_name_no_task_are_left_as_they_were(db):
     scope = validate_scope(db, PERSON, "all", None)
 
     for name in ("waiting", "sorted", "set_aside"):
-        assert list_with_openings(db, PERSON, scope, name, limit=200, offset=0) == seed.listed(db, name)
+        assert list_with_openings(db, PERSON, scope, correction_list, name, limit=200, offset=0) == seed.listed(db, name)

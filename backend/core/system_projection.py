@@ -70,6 +70,12 @@ def is_system_projection_path(path: Path, workspace: Path) -> bool:
     return (state := _CACHE.get(root)) is not None and any(item.path == relative for item in state.resources)
 
 
+def projected_skill_file(workspace: Path, name: str) -> Path | None:
+    """The projection's file for one System skill as it is on disk now. Never brings the projection up to date."""
+    path = resolve_workspace_root(workspace) / _PROJECTION_DIR / "skills" / name / "SKILL.md"
+    return path if path.is_file() else None
+
+
 def ensure_system_projection(workspace: Path) -> Path | None:
     """Return the verified workspace projection, or ``None`` on any failure."""
     try:

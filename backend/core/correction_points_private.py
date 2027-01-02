@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 
-from core.placement_proposal import is_local_only
+from core.placement_proposal import local_only_threads
 
 
 class LocalOnly:
@@ -22,16 +23,21 @@ class LocalOnly:
         self._projects = cloud_off_project_ids(db=db)
         self._threads: dict[str, bool] = {}
         self._files: dict[str, bool] = {}
-        self._folders: tuple[list[Path], list[tuple[Path, str]]] | None = None
+        self._folders: tuple[list[str], list[tuple[Path, str]]] | None = None
 
     def correction(self, agent_id: str, document_path: str | None) -> bool:
         """Whether a correction is protected: by its agent's chat, or by the document it was made on."""
         return self.thread(agent_id) or (document_path is not None and self.file(document_path))
 
     def thread(self, thread_id: str) -> bool:
-        if thread_id not in self._threads:
-            self._threads[thread_id] = is_local_only(self._db, thread_id)
+        self.judge([thread_id])
         return self._threads[thread_id]
+
+    def judge(self, thread_ids: Iterable[str]) -> None:
+        """Judge many chats in one read, before each is asked about."""
+        if new := set(thread_ids) - self._threads.keys():
+            private = local_only_threads(self._db, new)
+            self._threads |= {thread_id: thread_id in private for thread_id in new}
 
     def file(self, path: str) -> bool:
         """Whether a file, named absolutely or from the workspace, belongs to a Local only project.
@@ -43,21 +49,24 @@ class LocalOnly:
             return False
         if path not in self._files:
             from infra.config import WORKSPACE
-            from registry.shared_principals import project_holding, project_roots
-            from tools.host_path_resolution import contains
+            from registry.shared_principals import project_roots, resolved_project_holding
+            from tools.host_path_resolution import containment_key, key_contains
             from tools.macos_path_names import system_name
             from tools.project_fence import fence_for_project
 
             if self._folders is None:
                 # Resolved here, not per file: each read of a fenced folder's forms goes to disk.
                 self._folders = (
-                    [form for root in fence_for_project(WORKSPACE, self._db, None).roots for form in root.forms],
+                    [containment_key(form) for root in fence_for_project(WORKSPACE, self._db, None).roots for form in root.forms],
                     project_roots(workspace=WORKSPACE, db=self._db))
             fenced, stored = self._folders
-            holding = project_holding(WORKSPACE / path, stored)
+            written = str(WORKSPACE / path)
+            # Twice: before Python 3.13, realpath can answer with a path that still has a link in it.
+            resolved = os.path.realpath(os.path.realpath(written))
+            holding = resolved_project_holding(Path(resolved), stored)
             # As written and as it resolves. By realpath: before Python 3.13 the fence's own lookup raises
             # on a link that loops, and one such file would fail the whole list.
-            places = (Path(os.path.abspath(WORKSPACE / path)), system_name(Path(os.path.realpath(WORKSPACE / path))))
+            places = [containment_key(place) for place in (Path(os.path.abspath(written)), system_name(Path(resolved)))]
             self._files[path] = (holding is not None and holding[1] in self._projects) or any(
-                contains(form, place) for form in fenced for place in places)
+                key_contains(form, place) for form in fenced for place in places)
         return self._files[path]

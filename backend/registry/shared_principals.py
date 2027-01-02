@@ -201,7 +201,11 @@ def require_placed(path: Path, *, workspace: Path, db) -> None:
 def project_holding(path: Path | str, roots: list[tuple[Path, str]]) -> tuple[Path, str] | None:
     """The innermost of ``project_roots`` that contains ``path``."""
     # Path.resolve raises on a link that loops before Python 3.13; realpath answers the same on every version.
-    resolved = Path(os.path.realpath(Path(path).expanduser()))
+    return resolved_project_holding(Path(os.path.realpath(Path(path).expanduser())), roots)
+
+
+def resolved_project_holding(resolved: Path, roots: list[tuple[Path, str]]) -> tuple[Path, str] | None:
+    """``project_holding`` for a path the caller has already resolved; nothing is looked up on disk."""
     holding = [entry for entry in roots if resolved.is_relative_to(entry[0])]
     return max(holding, key=lambda entry: len(entry[0].parts), default=None)
 

@@ -158,6 +158,71 @@ def test_a_local_only_projects_files_and_repository_are_private_with_its_folder_
     assert private() == expected
 
 
+def test_a_link_from_another_project_into_a_local_only_projects_repository_is_followed(db, tmp_path):
+    """Only the project fence knows an attached repository, and it is asked about the path as it resolves."""
+    from core.correction_points_private import LocalOnly
+
+    home, repo = tmp_path / "projects" / "home", tmp_path / "outside" / "app"
+    for folder in (home, tmp_path / "projects" / "sealed", repo / "docs"):
+        folder.mkdir(parents=True)
+    db.execute("INSERT INTO project_repo_policies (project_id,repo_name,repo_path) VALUES ('sealed','app',?)", (str(repo),))
+    (home / "shelf").symlink_to(repo, target_is_directory=True)
+    (home / "plan.md").symlink_to(repo / "docs" / "plan.md")
+
+    private = LocalOnly(db)
+    assert {path: private.file(f"projects/home/{path}") for path in (
+        "shelf/docs/plan.md", "shelf/docs/other.md", "plan.md", "letter.md", "shelf/..")} == {
+        "shelf/docs/plan.md": True, "shelf/docs/other.md": True, "plan.md": True, "letter.md": False, "shelf/..": False}
+
+
+def test_a_path_is_tidied_before_it_is_resolved(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    for name in ("home", "sealed"):
+        (tmp_path / "projects" / name).mkdir(parents=True)
+    loop = tmp_path / "projects" / "sealed" / "loop.md"
+    loop.symlink_to(loop)
+    (tmp_path / "projects" / "home" / "notes.md").symlink_to(loop)
+    assert LocalOnly(db).file("projects/home/notes.md//x.md")
+
+
+def test_a_path_that_goes_up_from_a_looping_link_is_still_followed_through_the_next_link(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    home, sealed = tmp_path / "projects" / "home", tmp_path / "projects" / "sealed"
+    home.mkdir(parents=True)
+    sealed.mkdir()
+    (home / "loop").symlink_to(home / "loop")
+    (home / "shelf").symlink_to(sealed, target_is_directory=True)
+    assert LocalOnly(db).file("projects/home/loop/../shelf/letter.md")
+    assert not LocalOnly(db).file("projects/home/loop/../letter.md")
+
+
+def test_a_plain_path_is_followed_through_a_link_whose_own_target_goes_up(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    home, sealed = tmp_path / "projects" / "home", tmp_path / "projects" / "sealed"
+    home.mkdir(parents=True)
+    sealed.mkdir()
+    (home / "loop").symlink_to(home / "loop")
+    (home / "shelf").symlink_to(sealed, target_is_directory=True)
+    (home / "letter.md").symlink_to("loop/../shelf/letter.md")
+    assert LocalOnly(db).file("projects/home/letter.md")
+
+
+def test_a_folder_that_moves_into_a_local_only_project_during_a_reply_is_followed_for_the_next_file(db, tmp_path):
+    from core.correction_points_private import LocalOnly
+
+    shelf, sealed = tmp_path / "projects" / "home" / "shelf", tmp_path / "projects" / "sealed"
+    shelf.mkdir(parents=True)
+    sealed.mkdir()
+    private = LocalOnly(db)
+    assert not private.file("projects/home/shelf/first.md")
+    shelf.rename(sealed / "shelf")
+    shelf.symlink_to(sealed / "shelf", target_is_directory=True)
+    assert private.file("projects/home/shelf/second.md")
+
+
 def test_the_same_document_is_shown_once_its_project_allows_cloud_models(db, tmp_path):
     letter = seed.document(db, "agent", tmp_path / "projects" / "sealed" / SECRETS["path"], title=SECRETS["title"])
     seed.doc_comment(db, "d1", "agent", letter)

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import stat
 import unicodedata
 from contextlib import closing
 from pathlib import Path
@@ -60,26 +58,6 @@ def _current_projects(repo: Path, db) -> tuple[set[str], str]:
     return names, unresolved_reason(unresolved)
 
 
-def _read_file(repo: Path, path: str) -> bytes | None:
-    parts = path.split("/")
-    fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for part in parts[:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(file_fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("Path must be a regular file with one link.")
-            return handle.read()
-    except FileNotFoundError:
-        return None
-    finally:
-        os.close(fd)
-
-
 def _tracked_file(repo: Path, path: str) -> bool:
     from infra.guidance_git import _git
 
@@ -107,6 +85,7 @@ def _context(thread_id: str):
 
 def _commit(thread_id: str, paths: list[str], message: str) -> str:
     from infra.guidance_git import _acquire, _commit as commit, _git, _locked
+    from infra.guidance_history_paths import read_inside
     from infra.guidance_messages import saver_author
 
     repo, fence, projects, unresolved = _context(thread_id)
@@ -114,7 +93,7 @@ def _commit(thread_id: str, paths: list[str], message: str) -> str:
     with _locked(_acquire(repo)[0]):
         files = {}
         for path in checked:
-            data = _read_file(repo, path)
+            data = read_inside(repo, path)
             if data is None and not _tracked_file(repo, path):
                 raise ValueError(f"Path is not a tracked file: {path}")
             files[path] = data

@@ -432,7 +432,10 @@ _NOT_ASKED = {
         "GET /api/measurement/limits", "GET /api/measurement/models", "GET /api/measurement/series",
         "GET /api/measurement/series/index",
     },
-    "refuses an agent": {"GET /api/measurement/corrected-mistakes/list"},
+    "refuses an agent": {
+        "GET /api/measurement/corrected-mistakes/list", "GET /api/measurement/corrected-mistakes/overview",
+        "GET /api/measurement/corrected-mistakes/trend",
+    },
     "asks about the project itself": {"GET /api/delegation/threads/{thread_id}/status"},
     "starts a chat or sends a message": {
         "POST /api/delegation/threads", "POST /api/delegation/threads/{thread_id}/send", "POST /api/threads",

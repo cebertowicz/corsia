@@ -296,6 +296,11 @@ def parse_zone(name: str) -> ZoneInfo:
         raise ScopeError(422, "timezone must be an IANA timezone") from exc
 
 
+def local_today(zone: ZoneInfo) -> date:
+    """The viewer's date at the request's instant."""
+    return _now().astimezone(zone).date()
+
+
 def local_midnights(days: Iterable[date], zone: ZoneInfo) -> tuple[list[datetime], int]:
     """Each local date's first instant in UTC, and the text precision that tells them apart.
 

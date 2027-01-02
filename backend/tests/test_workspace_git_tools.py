@@ -170,15 +170,17 @@ def test_ignored_and_untracked_deleted_refused(repo):
 
 
 def test_swapped_symlink_is_not_followed(repo, monkeypatch):
+    from infra import guidance_history_paths
+
     path = repo / "projects/own/file.txt"
-    original = workspace_git._read_file
+    original = guidance_history_paths.read_inside
 
     def swap(root, relative):
         path.unlink()
         path.symlink_to(repo / "projects/Café/secret.txt")
         return original(root, relative)
 
-    monkeypatch.setattr(workspace_git, "_read_file", swap)
+    monkeypatch.setattr(guidance_history_paths, "read_inside", swap)
     with pytest.raises(OSError):
         workspace_git._commit("thread", ["projects/own/file.txt"], "message")
 
