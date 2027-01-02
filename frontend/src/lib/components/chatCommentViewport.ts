@@ -1,7 +1,6 @@
 /** Where a commented passage can be seen in the transcript: below the shell header, above the chat composer or a comment sheet. */
-import { restingTop } from '$lib/cm/visible-region';
 import { onSheetMoved } from '$lib/docCommentDrawer';
-import { capSheetAboveText, giveBackRoom, placeAboveSheet, sheetRaised } from '$lib/sheetClearance';
+import { giveBackRoom, keepTextClear } from '$lib/sheetClearance';
 import { readerPlaced } from './messageListScrollControl';
 
 /** The part of the transcript a popover may cover: under the header and above the chat composer. */
@@ -24,18 +23,11 @@ export function transcriptBounds(root: HTMLElement | null): DOMRect | null {
  */
 export function keepAboveSheet(panel: HTMLElement | null, scroller: () => HTMLElement | null, passage: () => DOMRect | null, capText?: () => DOMRect | null): () => void {
 	let held: HTMLElement | null = null;
-	const stop = onSheetMoved(panel, opening => {
-		const el = scroller(), text = passage();
-		if (!panel || !el || !text || sheetRaised(panel)) return;
-		const regionTop = transcriptBounds(el)?.top ?? el.getBoundingClientRect().top;
-		const pressed = capText?.();
-		if (pressed) capSheetAboveText(panel, { height: pressed.height, regionTop });
-		const sheetTop = restingTop(panel);
-		if (sheetTop === null) return;
+	const stop = onSheetMoved(panel, move => {
+		const el = scroller(), pressed = capText?.(), text = pressed ?? passage();
+		if (!panel || !el || !text) return;
 		held = el;
-		const from = el.scrollTop;
-		placeAboveSheet(el, text, { top: regionTop, sheetTop }, opening);
-		if (el.scrollTop !== from) readerPlaced(el);
+		if (keepTextClear(panel, move, el, text, transcriptBounds(el)?.top ?? el.getBoundingClientRect().top, !!pressed)) readerPlaced(el);
 	});
 	return () => { stop(); if (held) giveBackRoom(held); };
 }

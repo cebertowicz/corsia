@@ -19,7 +19,7 @@ const rect = (top: number, height: number) => ({ top, height, bottom: top + heig
  * A real editor holding the table's source, with a drawn table widget (kept out of CodeMirror's own DOM sync) whose rows sit at
  * the given content tops and move with the scroller. `writes` records whether each scroller write ran inside a measure write.
  */
-function editorWithTable(rowTops: number[] | null) {
+function editorWithTable(rowTops: number[] | null, rowHeight = 40) {
 	const view = new EditorView({ state: EditorState.create({ doc: DOC, extensions: [markdown({ extensions: GFM })] }), parent: document.body });
 	// The first parse stops after 20ms of wall time and finishes on a timer these tests never run: under load the table would
 	// not be parsed yet, and the comment would read as plain text.
@@ -47,7 +47,7 @@ function editorWithTable(rowTops: number[] | null) {
 			row.insertCell(0).textContent = 'cell';
 			const farCell = row.insertCell(1);
 			farCell.getBoundingClientRect = () => ({ ...rect(top, 40), left: 300 - wrap.scrollLeft, right: 400 - wrap.scrollLeft });
-			row.getBoundingClientRect = () => rect(top - scrollTop, 40);
+			row.getBoundingClientRect = () => rect(top - scrollTop, rowHeight);
 			rows.push(row);
 		});
 		const drawn = document.createElement('div');
@@ -81,6 +81,20 @@ describe('scrollToRange inside a table', () => {
 		// Posting on a visible row re-focuses it; prose already in the band does not scroll, and neither does a row. The row
 		// below ends exactly on the band's bottom edge, where a centring rule would move it.
 		const { view, dispatch, scrollTop } = editorWithTable([520, 560]);
+		scrollToRange(view, DANA, DANA, 'comment-save');
+		vi.advanceTimersByTime(300);
+		expect(dispatch).not.toHaveBeenCalled();
+		expect(scrollTop()).toBe(0);
+	});
+
+	it.each([
+		['taller than the band, starting below its top', 200, 700],
+		['taller than the band, running through it', -100, 900],
+		['cut by the bottom of the band', 580, 40],
+		['the reader has scrolled past', 20, 40],
+		['the reader has not scrolled down to', 700, 40],
+	])('leaves the page where the reader has it after saving a comment on a row %s', (_where, top, height) => {
+		const { view, dispatch, scrollTop } = editorWithTable([top - 40, top], height);
 		scrollToRange(view, DANA, DANA, 'comment-save');
 		vi.advanceTimersByTime(300);
 		expect(dispatch).not.toHaveBeenCalled();
@@ -124,7 +138,7 @@ describe('scrollToRange inside a table', () => {
 		expect(navigated.rowRect(1).top + 20).toBeCloseTo((BAND.top + BAND.bottom) / 2, 0);
 	});
 
-	it('moves a row that sits behind the sheet of its surface to above the sheet, and keeps one that is above it', () => {
+	it('moves a row behind the sheet of its surface to above the sheet when a draft opens, and never when a comment is saved', () => {
 		const backdrop = document.body.appendChild(document.createElement('div'));
 		backdrop.setAttribute('data-adaptive-drawer', '');
 		const panel = backdrop.appendChild(document.createElement('div'));
@@ -132,15 +146,23 @@ describe('scrollToRange inside a table', () => {
 		Object.defineProperty(panel, 'offsetHeight', { value: 200 });
 		const stop = trackOverlaySheet(document.body, () => panel);
 		const behind = editorWithTable([520, 560]);
-		scrollToRange(behind.view, DANA, DANA, 'comment-save');
+		scrollToRange(behind.view, DANA, DANA, 'draft');
 		vi.advanceTimersByTime(300);
 		// The sheet rests at 400: the row ends above it.
 		expect(behind.rowRect(1).bottom).toBeLessThanOrEqual(BAND.bottom - 200);
 		expect(behind.rowRect(1).top).toBeGreaterThanOrEqual(BAND.top);
-		const above = editorWithTable([200, 240]);
-		scrollToRange(above.view, DANA, DANA, 'comment-save');
+		// Above the sheet, behind it, running under it with its first lines showing, scrolled past, and further down than the pane shows.
+		for (const [top, height] of [[240, 40], [560, 40], [200, 700], [20, 40], [700, 40]]) {
+			const kept = editorWithTable([top - 40, top], height);
+			scrollToRange(kept.view, DANA, DANA, 'comment-save');
+			vi.advanceTimersByTime(300);
+			expect(kept.scrollTop(), `row at ${top}`).toBe(0);
+		}
+		// A draft opening on a row that runs under the sheet still brings the row's start to the top.
+		const draft = editorWithTable([160, 200], 700);
+		scrollToRange(draft.view, DANA, DANA, 'draft');
 		vi.advanceTimersByTime(300);
-		expect(above.scrollTop()).toBe(0);
+		expect(draft.rowRect(1).top).toBe(BAND.top);
 		stop();
 	});
 

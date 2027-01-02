@@ -1,0 +1,1 @@
+- Sending a comment or a reply no longer moves the page. Before, a document could jump when the line you commented on was cut off by the edge of the screen, sat low in a tall table row, or had been scrolled away while you wrote, and on a phone a long reply could shift the document or chat behind it.

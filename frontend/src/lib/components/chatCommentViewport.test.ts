@@ -54,12 +54,12 @@ describe('keepAboveSheet', () => {
 		expect(placed).toHaveBeenCalledTimes(1);
 	});
 
-	it('caps the sheet to leave the pressed text room above it, only when asked to', () => {
+	it('lets the sheet grow only as far as the pressed text where it stands, only when asked to', () => {
 		const { panel, scroller } = setup(300);
 		run(panel, scroller, new DOMRect(0, 200, 200, 20));
 		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe('');
 		run(panel, scroller, new DOMRect(0, 200, 200, 20), () => new DOMRect(0, 200, 200, 20));
-		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe(`${852 - (60 + 16 + 20 + 16)}px`);
+		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe(`${852 - (220 + 16)}px`);
 	});
 
 	it('gives back the room it added below the transcript when the sheet is gone', () => {
@@ -85,7 +85,7 @@ describe('keepAboveSheet', () => {
 		const pressed = new DOMRect(0, 600, 200, 300);
 		const stop = keepAboveSheet(panel, () => scroller, () => pressed, () => pressed);
 		flush();
-		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe('460px');
+		expect(panel.style.getPropertyValue('--drawer-text-cap')).toBe('380px');
 		const placed = scroller.scrollTop;
 		expect(placed).not.toBe(500);
 		liftSheetCap(panel);
@@ -114,7 +114,7 @@ describe('keepAboveSheet', () => {
 		const stop = keepAboveSheet(panel, () => scroller, () => pressed, () => pressed);
 		flush();
 		const cap = panel.style.getPropertyValue('--drawer-text-cap');
-		expect(cap).toBe(`${852 - (60 + 16 + 40 + 16)}px`);
+		expect(cap).toBe(`${852 - (440 + 16)}px`);
 		const still = () => {
 			expect(scroller.scrollTop).toBe(500);
 			expect(scroller.style.paddingBottom).toBe('10px');

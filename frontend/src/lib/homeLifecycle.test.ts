@@ -195,7 +195,7 @@ describe('transcript offset around a focused editor', () => {
 		reply.focus();
 		vi.advanceTimersByTime(10);
 		expect(panel.restoreBottomOffset).not.toHaveBeenCalled();
-		expect(reveal).toHaveBeenCalledWith(false);
+		expect(reveal).toHaveBeenCalledWith({ cause: 'shift' });
 		stop();
 		done();
 	});

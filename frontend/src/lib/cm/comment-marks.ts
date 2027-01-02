@@ -106,10 +106,10 @@ const centreKey = {};
 const STEADY_CHECKS = 2;
 
 /**
- * `quote-tap` leaves a quoted passage at the top of the canvas for the half-height comment sheet. `comment-save` never scrolls a
- * target already in view (a saved comment, a draft, or an opened thread brought out from under the phone sheet).
+ * `quote-tap` leaves a quoted passage at the top of the canvas for the half-height comment sheet. `draft` never scrolls a target
+ * already placed in view. `comment-save` never scrolls: the page stays where the reader has it.
  */
-export type ScrollOrigin = 'navigation' | 'comment-save' | 'quote-tap';
+export type ScrollOrigin = 'navigation' | 'draft' | 'comment-save' | 'quote-tap';
 
 const QUOTE_MARGIN = 8;
 const READER_INPUTS = ['wheel', 'touchstart', 'keydown'] as const;
@@ -184,7 +184,7 @@ export function scrollToRange(view: EditorView, from: number, _to: number, origi
 	const requestedMargin = Number.parseFloat(getComputedStyle(view.dom).getPropertyValue('--comment-jump-margin'));
 	const quoteMargin = Number.isFinite(requestedMargin) && requestedMargin >= 0 ? requestedMargin : QUOTE_MARGIN;
 	const boxOf = (current: EditorView) => boxAt(current, target, widget);
-	if (origin === 'comment-save' && placed(boxOf(view), visibleRegion(view).band, quoteMargin)) return;
+	if (origin === 'comment-save' || (origin === 'draft' && placed(boxOf(view), visibleRegion(view).band, quoteMargin))) return;
 	// With comments in the margin the cards move to the line, so a visible line never makes the document scroll.
 	if (view.dom.closest('.doc')?.querySelector('.canvas-comment-drawer.margin') && placed(boxOf(view), visibleRegion(view).band, quoteMargin)) return;
 	// A drawn widget row is placed with the scroller inside CodeMirror's measure cycle: CodeMirror's own scroll target is the

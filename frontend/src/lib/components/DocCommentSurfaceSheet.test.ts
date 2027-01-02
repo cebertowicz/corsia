@@ -67,17 +67,18 @@ afterEach(() => {
 
 describe('the phone composer sheet over a commented cell', () => {
 	it('asks the editor to keep the draft in view once the sheet is up, and tells it when the keyboard moves it', async () => {
-		const viewport = new EventTarget();
+		const viewport = Object.assign(new EventTarget(), { height: SCREEN, offsetTop: 0 });
 		vi.stubGlobal('visualViewport', viewport);
 		const { onRevealDraft } = openSheet({ kind: 'draft' });
 		const panel = document.querySelector('.drawer-panel')!;
 		expect(panel.classList.contains('compact')).toBe(false);
 		expect(panel.querySelector('.drawer-done')?.textContent).toBe('Close');
 		await vi.waitFor(() => expect(onRevealDraft).toHaveBeenCalledTimes(1));
-		expect(onRevealDraft).toHaveBeenLastCalledWith(true);
+		expect(onRevealDraft).toHaveBeenLastCalledWith({ cause: 'open' });
+		viewport.height = SCREEN - 300;
 		viewport.dispatchEvent(new Event('resize'));
 		await vi.waitFor(() => expect(onRevealDraft).toHaveBeenCalledTimes(2));
-		expect(onRevealDraft).toHaveBeenLastCalledWith(false);
+		expect(onRevealDraft).toHaveBeenLastCalledWith({ cause: 'rise' });
 	});
 
 	it('does nothing where the composer is not a sheet', async () => {
