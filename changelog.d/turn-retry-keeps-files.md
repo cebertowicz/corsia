@@ -1,0 +1,1 @@
+- **Retry sends your files again.** Pressing Retry on a message that had files now sends the files with it, including a message that was only files. Before, the files showed in the chat but the model never got them, and a failed message with only files could not be sent again.

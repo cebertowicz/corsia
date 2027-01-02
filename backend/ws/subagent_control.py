@@ -61,7 +61,6 @@ async def _deliver_subagent_input(
             broadcast_input=False,
             touch_thread_on_insert=True,
             trim_content=False,
-            allow_empty_content=bool(attachments),
             native_mode="delegation",
             human_origin=True,
             on_admitted=receipt.publish_held,

@@ -298,7 +298,6 @@ async def send_thread_input(
     broadcast_input: bool = True,
     touch_thread_on_insert: bool | None = None,
     trim_content: bool = True,
-    allow_empty_content: bool = False,
     ws: Any | None = None,
     requested_model_id: str | None = None,
     target: ExecutionTarget | None = None,
@@ -322,7 +321,7 @@ async def send_thread_input(
         raise SendRejected(500, "Native WebSocket send missing socket context")
     from infra.reply_context import RejectedComments, has_comment_candidates
     comment_candidates = has_comment_candidates((metadata or {}).get("reply_context"))
-    text = _accepted_text(content, trim_content, allow_empty_content, attachments, comment_candidates)
+    text = _accepted_text(content, trim_content, attachments, comment_candidates)
     message_id = input_id or idempotency_key or str(uuid.uuid4())
     admitted_at = utc_now_iso()
     descriptor_attachments = await _bind_image_identity(
@@ -366,17 +365,16 @@ async def send_thread_input(
 def _accepted_text(
     content: str,
     trim_content: bool,
-    allow_empty_content: bool,
     attachments: Any | None,
     comment_candidates: bool = False,
 ) -> str:
     """Normalize the input text and refuse one that carries nothing.
 
     Raises:
-        SendRejected: The input has neither content nor permitted attachments.
+        SendRejected: The input has no text, no attachments and no comments.
     """
     text = content.strip() if trim_content else content
-    if not text and not (allow_empty_content and attachments) and not comment_candidates:
+    if not text and not attachments and not comment_candidates:
         raise SendRejected(400, "Message content is empty")
     return text
 
