@@ -109,7 +109,10 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     is served from its durable row by ``node_history.retired_detail``: an archived
     one, and a sent-back round or a node beneath one (``open_rollup.rollup_open``).
     """
+    from plans import intent_creation, operator_intent
+
     clock = clock or service._now()
+    reader = str(actor.thread_id) if actor.kind == "thread" else None
     durable = db.execute(
         "SELECT * FROM plan_nodes WHERE id=? AND plan_id=?",
         (node_id, str(plan_row["id"])),
@@ -117,21 +120,20 @@ def node_detail(db, plan_row, node_id: str, *, actor, clock: str | None = None) 
     if durable is None:
         raise PlanError(f"node {node_id!r} is not in this plan; read plan_read() for its rows")
     if durable["archived_at"] is not None:
-        return node_history.retired_detail(db, durable, clock=clock)
+        return node_history.retired_detail(db, durable, clock=clock, reader=reader)
     facts = _facts(db, plan_row, actor, clock, detail_id=node_id)
     from plans.withheld_projection import dependencies
 
-    dependencies(facts, recipient=actor.thread_id if actor.kind == "thread" else None,
+    dependencies(facts, recipient=reader,
                  plan_owner=plan_row["owner_id"] if plan_row["owner_kind"] == "thread" else None, db=db)
     node = next((n for n in facts["nodes"] if n["id"] == node_id), None)
     if node is None:
-        return node_history.retired_detail(db, durable, clock=clock)
-    from plans import intent_creation
-
+        return node_history.retired_detail(db, durable, clock=clock, reader=reader)
     return {
         **dict(durable),
-        **intent_creation.detail(db, durable),
+        **intent_creation.detail(db, durable, reader=reader),
         **{key: value for key, value in node.items() if key != "ask_open"},  # the pane's menu alone reads it
+        **operator_intent.read_one(node_id, reader=reader, db=db),
         "ages": _ages(node, clock),
         "execution_time": node["node_cost"]["own"]["execution"],
         "events": node_history.events(db, node_id),

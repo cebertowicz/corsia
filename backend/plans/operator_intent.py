@@ -50,13 +50,12 @@ def owners(node_ids: list[str], *, db) -> dict[str, set[tuple[str, str]]]:
     return found
 
 
-def read(node_ids: list[str], *, db) -> dict[str, dict]:
-    """Resolve worker parents and canonical intent references in one database read."""
-    if not node_ids:
-        return {}
-    rows = db.execute(
+def _rows(node_ids: list[str], *, db) -> list:
+    """Each node's goal and the names beside it, with the plans the goal and the delegating task sit on."""
+    return db.execute(
         f"""{_SOURCES_SQL}
-        SELECT opened.id, source.intent, parent.title AS parent_title,
+        SELECT opened.id, source.intent, source.plan_id AS goal_plan_id,
+               parent.title AS parent_title, parent.plan_id AS parent_plan_id,
                CASE WHEN parent.id IS NULL THEN NULL ELSE COALESCE(owner.title, ?) END AS owner_name,
                CASE WHEN parent.id IS NULL AND opened.workflow_step IS NOT NULL
                     THEN run.title ELSE NULL END AS run_title
@@ -69,16 +68,43 @@ def read(node_ids: list[str], *, db) -> dict[str, dict]:
         LEFT JOIN plan_nodes run ON run.id = opened.parent_id AND run.kind = 'phase' AND run.workflow_ref IS NOT NULL
         """, (json.dumps(node_ids), DEFAULT_THREAD_TITLE),
     ).fetchall()
-    result = {}
-    for row in rows:
-        intent = row["intent"]
-        result[str(row["id"])] = {
-            "intent": intent,
-            "intent_is_person_comment": bool(intent and intent.startswith("User document feedback:")),
-            "intent_parent_title": row["parent_title"],
-            "intent_owner_name": row["owner_name"],
-            "intent_run_title": row["run_title"],
-        }
+
+
+def _shown(row) -> dict:
+    intent = row["intent"]
+    return {
+        "intent": intent,
+        "intent_is_person_comment": bool(intent and intent.startswith("User document feedback:")),
+        "intent_parent_title": row["parent_title"],
+        "intent_owner_name": row["owner_name"],
+        "intent_run_title": row["run_title"],
+    }
+
+
+def read_one(node_id: str, *, reader: str | None, db) -> dict:
+    """``read`` for one node, as the agent ``reader`` may read it; None is a person, who is shown it all.
+
+    The goal and its owner's name are judged by the plan the goal sits on, the delegating
+    task's title by that task's plan. The run's title is always on the node's own plan.
+    """
+    from plans.withheld_projection import for_plan
+
+    row, = _rows([node_id], db=db)
+    shown = _shown(row)
+    if reader is None:
+        return shown
+    for keys, plan_id in ((("intent", "intent_owner_name"), row["goal_plan_id"]),
+                          (("intent_parent_title",), row["parent_plan_id"])):
+        if plan_id is not None:
+            shown.update(for_plan({key: shown[key] for key in keys}, recipient=reader, plan_id=plan_id, db=db))
+    return shown
+
+
+def read(node_ids: list[str], *, db) -> dict[str, dict]:
+    """Resolve worker parents and canonical intent references in one database read."""
+    if not node_ids:
+        return {}
+    result = {str(row["id"]): _shown(row) for row in _rows(node_ids, db=db)}
     if len(result) != len(set(node_ids)):
         raise ValueError("Cannot resolve an operator node's canonical intent")
     return result
