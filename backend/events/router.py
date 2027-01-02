@@ -26,7 +26,7 @@ from events.connectors.github_route_preparation import (
     prepare_route_ordered, settle_routed_delivery, summary_facts,
 )
 from infra.product_events import emit_product_event
-from infra.worktree_reaper_pr import schedule_merged_pr_reap
+from infra.worktree_reaper_pr import schedule_merged_pr_record
 from registry import models as registry_models
 from registry.pr_lifecycle import record_pull_request_ended, record_pull_request_reopened
 
@@ -319,7 +319,7 @@ def _record_source_facts_db(
     identity: Any,
     payload: dict[str, Any],
 ) -> bool:
-    """Persist source facts and report whether the loop must schedule a merged-PR reap."""
+    """Persist source facts and report whether the loop must record a merged PR's worktree."""
     if reopens_artifact(internal_event):
         # The registry clears the recorded close and gives the owner its row back in one write.
         record_pull_request_reopened(identity.integration, identity.type, identity.external_id)
@@ -342,9 +342,9 @@ def _record_source_facts(
     identity: Any,
     payload: dict[str, Any],
 ) -> None:
-    """Persist source facts and schedule a merged-PR reap on the current loop."""
+    """Persist source facts and record a merged PR's worktree for the nightly cleanup."""
     if _record_source_facts_db(internal_event, identity, payload):
-        schedule_merged_pr_reap(payload)
+        schedule_merged_pr_record(payload)
 
 
 def _summarize(

@@ -365,10 +365,10 @@ async def test_drain_cancels_the_first_use_image_check(drained, monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_drain_cancels_the_merged_pr_worktree_reap(drained, monkeypatch) -> None:
-    """The merged-PR reap is the process keeper's task, so shutdown drains it.
+async def test_drain_cancels_the_merged_pr_record(drained, monkeypatch) -> None:
+    """The merged-PR record is the process keeper's task, so shutdown drains it.
 
-    The reap body runs in a worker thread, so the drain cancels its task here and
+    The record's body runs in a worker thread, so the drain cancels its task here and
     the thread is released afterwards to let it finish.
     """
     from infra import worktree_reaper_pr
@@ -378,17 +378,17 @@ async def test_drain_cancels_the_merged_pr_worktree_reap(drained, monkeypatch) -
     def blocking(_payload: dict) -> None:
         release.wait(_HANG_GUARD_SECONDS)
 
-    monkeypatch.setattr(worktree_reaper_pr, "_reap_merged_pr_safely", blocking)
+    monkeypatch.setattr(worktree_reaper_pr, "_record_merged_pr_safely", blocking)
     loop = asyncio.get_running_loop()
     try:
-        worktree_reaper_pr.schedule_merged_pr_reap({})
+        worktree_reaper_pr.schedule_merged_pr_record({})
         await asyncio.sleep(0)
-        reaps = [task for task in background_tasks
-                 if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+        records = [task for task in background_tasks
+                 if task.get_name() == "worktree_reaper_pr:merged_pr_record"
                  and task.get_loop() is loop]
-        assert len(reaps) == 1, f"the merged-PR reap is not kept by the keeper: {reaps}"
+        assert len(records) == 1, f"the merged-PR record is not kept by the keeper: {records}"
         await drain()
-        assert all(task.cancelled() for task in reaps), "the reap survived the drain"
+        assert all(task.cancelled() for task in records), "the record survived the drain"
         assert remaining() == 0
     finally:
         release.set()
