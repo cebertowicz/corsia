@@ -26,6 +26,7 @@ import httpx
 
 from infra.database import write_transaction
 from infra.key_store_servers import resolve_server
+from llm.external_model_list import NotAModelList, read_model_list
 
 # Two endpoints serving one model (a vendor's pay-as-you-go key and its plan key)
 # each keep their own row, qualified by the endpoint.
@@ -140,13 +141,7 @@ async def fetch_external_models(
     async with httpx.AsyncClient(timeout=5.0) as client:
         resp = await client.get(models_probe_url(api_base, dialect=dialect), headers=headers)
         resp.raise_for_status()
-        data = resp.json() or {}
-    listed: dict[str, int | None] = {}
-    for m in (data.get("data") or []):
-        mid = m.get("id") if isinstance(m, dict) else None
-        if isinstance(mid, str) and mid:
-            listed[mid] = reported_window(m)
-    return listed
+    return {m["id"]: reported_window(m) for m in read_model_list(resp)}
 
 
 def _external_discovery_config(
@@ -301,6 +296,11 @@ def _reconcile_external_models(
     return result
 
 
+def _discovery_failure(exc: Exception) -> str:
+    """The stored error; an endpoint that answered did not fail to connect."""
+    return str(exc) if isinstance(exc, NotAModelList) else f"Connection failed: {exc}"
+
+
 async def discover_external_models(server_id: str) -> dict:
     """Discover an external provider's models and upsert catalog rows.
 
@@ -340,7 +340,7 @@ async def discover_external_models(server_id: str) -> dict:
         )
         model_ids = list(windows)
     except Exception as exc:
-        result["error"] = f"Connection failed: {exc}"
+        result["error"] = _discovery_failure(exc)
         await observe_discovery(server, None, exc)
         return await finish_external_discovery(server_id, result, target=target)
 

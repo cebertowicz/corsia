@@ -1,0 +1,1 @@
+- A model server that answered with an unexpected model list could stop the status checks of every server after it, cause an error when turned on, or lose its saved models. It now stays online and keeps its saved models, and the other servers are still checked.

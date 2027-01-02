@@ -6,6 +6,7 @@ the sweep reads and writes exactly what the rest of the sweep loop does.
 
 from __future__ import annotations
 
+import logging
 import time
 
 import httpx
@@ -13,8 +14,20 @@ import httpx
 from infra.db_async import run_in_db
 from infra.key_store_servers import resolve_server
 from llm.external_declared_models import LIST_UNSUPPORTED, declared_model_ids
+from llm.external_model_list import NotAModelList, read_model_list
 from llm.network_endpoints import external_probe_url
 from llm.server_observation import record_reachable, record_unreachable
+
+log = logging.getLogger(__name__)
+
+
+def _listed_ids(server_id: str, resp: httpx.Response) -> set[str]:
+    """The ids in a 200 answer; none, with a warning, when it is not a model list."""
+    try:
+        return {m["id"] for m in read_model_list(resp)}
+    except NotAModelList:
+        log.warning("external server %s answered, but not with a model list", server_id)
+        return set()
 
 
 async def sweep_external(client: httpx.AsyncClient, server: dict) -> None:
@@ -52,10 +65,8 @@ async def sweep_external(client: httpx.AsyncClient, server: dict) -> None:
                 online = True
                 if fastest_latency is None or dt < fastest_latency:
                     fastest_latency = dt
-                for m in ([] if unlisted else (resp.json().get("data") or [])):
-                    mid = m.get("id")
-                    if isinstance(mid, str) and mid:
-                        observed.add(mid)
+                if not unlisted:
+                    observed.update(_listed_ids(sid, resp))
         except (httpx.HTTPError, OSError, ValueError):
             pass
 
