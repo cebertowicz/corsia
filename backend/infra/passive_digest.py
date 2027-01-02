@@ -94,7 +94,7 @@ def build_digest(
         if len(detail_rows) == DETAIL_LIMIT:
             detail_rows.remove(_oldest_spare(detail_rows))
         detail_rows = [*detail_rows, roster_change]
-    if plan_status is not None and all(row["seq"] != plan_status["seq"] for row in detail_rows):
+    if plan_status is not None:  # one already among the rows collapses with itself below
         detail_rows = [*detail_rows, plan_status]
     for row in reversed(detail_rows):
         latest[_collapse_key(row)] = row
