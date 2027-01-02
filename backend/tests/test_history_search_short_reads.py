@@ -73,6 +73,39 @@ def test_the_best_ranked_messages_that_pass_the_filters_are_returned_in_rank_ord
     assert [row["bm25_score"] for row in found] == pytest.approx([row["score"] for row in expected])
 
 
+def _rows_opened(db) -> list[list[int]]:
+    """The message rowids each of a search's row reads opens, filled in as it runs."""
+    reads: list[list[int]] = []
+
+    def note(sql: str) -> None:
+        if "match_rank" in sql:
+            hits = re.search(r"json_each\('(.*?)'\)", sql)
+            assert hits is not None
+            reads.append([hit[0] for hit in json.loads(hits[1])])
+
+    db.set_trace_callback(note)
+    return reads
+
+
+@pytest.mark.parametrize("sender, role", (("human", "user"), ("subagent_result", "user"), ("plan_wake", "system")))
+def test_a_senders_search_opens_only_messages_stored_under_its_role(search_db, sender, role):
+    reads = _rows_opened(search_db)
+
+    search_messages_fts(search_db, "heron", reader=Reader.person(), sender=sender, limit=50)
+
+    assert sorted(sum(reads, [])) == [
+        row[0] for row in search_db.execute("SELECT rowid FROM messages WHERE role=? ORDER BY rowid", (role,))]
+
+
+def test_a_search_for_a_roles_own_name_keeps_its_scores_with_a_sender(search_db):
+    # The index holds the role as text, so this word matches every message of a person.
+    every = search_messages_fts(search_db, "user", reader=Reader.person(), limit=50)
+    persons = search_messages_fts(search_db, "user", reader=Reader.person(), sender="human", limit=50)
+
+    assert len(persons) == MATCHES // 40
+    assert [(row["id"], row["bm25_score"]) for row in persons] == [(row["id"], row["bm25_score"]) for row in every]
+
+
 def test_a_search_stops_reading_messages_once_it_has_enough(search_db):
     statements: list[str] = []
     search_db.set_trace_callback(statements.append)
@@ -86,15 +119,11 @@ def test_a_search_stops_reading_messages_once_it_has_enough(search_db):
 def test_a_search_that_passes_nothing_nears_one_pass_in_stored_order(search_db, monkeypatch, per_sort):
     # At 70 every stretch is sorted in several runs, whose merge has to give the same order.
     monkeypatch.setattr(query_helpers, "_MATCHES_PER_SORT", per_sort)
-    reads: list[list[int]] = []
+    # The sender's own role, so only the message rows can tell that none is from it.
+    search_db.execute("UPDATE messages SET role='system'")
+    search_db.commit()
+    reads = _rows_opened(search_db)
 
-    def note(sql: str) -> None:
-        if "match_rank" in sql:
-            hits = re.search(r"json_each\('(.*?)'\)", sql)
-            assert hits is not None
-            reads.append([hit[0] for hit in json.loads(hits[1])])
-
-    search_db.set_trace_callback(note)
     assert search_messages_fts(search_db, "heron", reader=Reader.person(), sender="plan_wake") == []
 
     # Three stretches of ranks, each as long as all before it: 200, 200 and 400 matches.
@@ -119,10 +148,10 @@ def test_the_write_log_can_be_emptied_between_a_searchs_reads(search_db):
 
     search_db.set_trace_callback(write_and_checkpoint)
     try:
-        found = search_messages_fts(search_db, "heron", reader=Reader.person(), sender="human", limit=50)
+        found = search_messages_fts(search_db, "heron", reader=Reader.person(), sender="assistant", limit=MATCHES)
     finally:
         search_db.set_trace_callback(None)
         other.close()
 
-    assert len(found) == MATCHES // 40
+    assert len(found) == MATCHES - MATCHES // 40
     assert emptied == [True] * 4
