@@ -28,7 +28,7 @@ export async function buildShellUpdate() {
 			logLevel: 'silent',
 			mode: 'production',
 			plugins: [svelte({ configFile: path.join(frontend, 'svelte.config.js'), compilerOptions: { rootDir: frontend, dev: false } })],
-			resolve: { alias: { $lib: path.join(frontend, 'src/lib') }, conditions: ['browser'] },
+			resolve: { alias: { $lib: path.join(frontend, 'src/lib') }, conditions: ['browser', 'production'] },
 			define: { 'process.env.NODE_ENV': '"production"' },
 			build: {
 				write: false,

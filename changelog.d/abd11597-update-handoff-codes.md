@@ -1,0 +1,1 @@
+- If an update is refused and CORSIA then stops answering while the update screen is open, the Mac app now keeps showing that the update failed, with Start CORSIA. Before, it showed "Starting CORSIA…" and nothing about the update.

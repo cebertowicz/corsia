@@ -8,11 +8,11 @@
 	import { agentsSafe } from '$lib/update/model';
 	import { headlineParts } from '$lib/update/versionParts';
 	import { countUp } from '$lib/update/percentCountUp';
-	import { restartToFinishUpdate } from '$lib/update/restartToFinish';
+	import { retryFailedUpdate } from '$lib/update/restartToFinish';
 	import { dismissUpdateScreen, handOverScreen, updateScreenView } from '$lib/update/screenStore';
 	import { currentTheme, encodeHandoff, keepScreenInAddress, keptReturnRoute, moveWindow, returnUrl, SHELL_UPDATE_PAGE } from '$lib/update/shellHandoff';
 	import { launchReadyUrl, startupProgress } from '$lib/update/startupProgress';
-	import { retryUpdate, updateStarting, updateStatus } from '$lib/update/store';
+	import { updateStarting, updateStatus } from '$lib/update/store';
 	import Button from './ui/Button.svelte';
 	import LivingMark from './LivingMark.svelte';
 
@@ -171,7 +171,7 @@
 	}
 
 	function retry(): void {
-		void (view?.failure?.retryAction === 'restart' ? restartToFinishUpdate() : retryUpdate());
+		retryFailedUpdate(view?.failure?.retryAction);
 	}
 
 	function dismiss(): void {

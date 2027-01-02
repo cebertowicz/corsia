@@ -1,8 +1,9 @@
 import { get } from 'svelte/store';
 import { readSystemVersion, restartSystem, waitForSystemRestart } from '$lib/stores/settingsSystemRestart';
+import type { FailureCopy } from './failureCopy';
 import { isFailedOperation } from './model';
 import { markOutcomeSeen } from './outcome';
-import { updateFailureVerdict, updateStarting, updateStatus } from './store';
+import { retryUpdate, updateFailureVerdict, updateStarting, updateStatus } from './store';
 
 /** An update was staged but never restarted: the person's next step is a plain restart, which activates it. */
 export async function restartToFinishUpdate(): Promise<void> {
@@ -18,4 +19,9 @@ export async function restartToFinishUpdate(): Promise<void> {
 	} finally {
 		updateStarting.set(false);
 	}
+}
+
+/** The retry every surface offers: a plain restart when that is the person's next step, another update ask otherwise. */
+export function retryFailedUpdate(action: FailureCopy['retryAction'] | undefined): void {
+	void (action === 'restart' ? restartToFinishUpdate() : retryUpdate());
 }

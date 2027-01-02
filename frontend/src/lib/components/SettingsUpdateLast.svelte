@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
 	import type { FailureCopy } from '$lib/update/failureCopy';
-	import { restartToFinishUpdate } from '$lib/update/restartToFinish';
+	import { retryFailedUpdate } from '$lib/update/restartToFinish';
 	import { headlineParts } from '$lib/update/versionParts';
-	import { retryUpdate, updateStarting } from '$lib/update/store';
+	import { updateStarting } from '$lib/update/store';
 	import type { UpdateFailure } from '$lib/update/model';
 
 	/** The last update that did not install: the cause, what to do, and the raw reason behind Details. */
@@ -16,7 +16,7 @@
 
 	const summary = $derived(failure.summary ? `${failure.summary.replace(/\.$/, '')}.` : null);
 	const hasDetails = $derived(Boolean(summary || failure.detail || failure.log));
-	function retry(): void { void (copy.retryAction === 'restart' ? restartToFinishUpdate() : retryUpdate()); }
+	function retry(): void { retryFailedUpdate(copy.retryAction); }
 </script>
 
 <div class="service-row last-update">

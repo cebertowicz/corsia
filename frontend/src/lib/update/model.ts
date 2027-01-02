@@ -6,25 +6,14 @@
 
 export type UpdatePhase = 'holding' | 'steering' | 'draining' | 'ready' | 'restarting' | 'resuming' | 'verifying';
 export type UpdateOperationStatus = 'in_flight' | 'complete' | 'failed' | 'cancelled' | 'superseded';
-export type UpdateFailureCode =
-	| 'disk_space'
-	| 'fetch_failed'
-	| 'build_failed'
-	| 'launch_failed'
-	| 'update_refused'
-	| 'rolled_back'
-	| 'version_unverified'
-	| 'wrong_version_running'
-	| 'drain_cancelled'
-	| 'drain_failed'
-	| 'update_timed_out'
-	| 'prepare_failed'
-	| 'index_locked'
-	| 'checkout_detached'
-	| 'checkout_dirty'
-	| 'checkout_no_upstream'
-	| 'checkout_diverged'
-	| 'restart_pending';
+/** The one list of failure codes a surface can carry; the type reads from it so no list can fall behind. */
+export const UPDATE_FAILURE_CODES = [
+	'disk_space', 'fetch_failed', 'build_failed', 'launch_failed', 'update_refused', 'rolled_back', 'version_unverified',
+	'wrong_version_running', 'drain_cancelled', 'drain_failed', 'update_timed_out', 'prepare_failed', 'index_locked',
+	'checkout_detached', 'checkout_dirty', 'checkout_no_upstream', 'checkout_diverged', 'restart_pending',
+] as const;
+
+export type UpdateFailureCode = (typeof UPDATE_FAILURE_CODES)[number];
 
 export interface UpdateOperation {
 	operation_id: string;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { UPDATE_FAILURE_CODES } from './model';
 import { encodeHandoff, HANDOFF_MAX_CHARS, parseHandoff, readHandoff, returnUrl, safeReturnRoute, routeToRestore, takeHandoffFromLocation, type ScreenHandoff } from './shellHandoff';
 
 const NOW = 1_800_000_000_000;
@@ -23,6 +24,11 @@ describe('the update screen handoff', () => {
 		const fragment = `#${encodeHandoff(handoff)}`;
 		expect(fragment.length).toBeLessThan(HANDOFF_MAX_CHARS / 2);
 		expect(readHandoff(fragment, NOW)).toEqual(handoff);
+	});
+
+	it.each(UPDATE_FAILURE_CODES)('carries every failure code through a hand-over', (code) => {
+		const handoff = screen({ failure: { code, verdict: false } });
+		expect(readHandoff(`#${encodeHandoff(handoff)}`, NOW)).toEqual(handoff);
 	});
 
 	it.each([
