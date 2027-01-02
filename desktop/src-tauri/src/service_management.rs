@@ -71,14 +71,14 @@ impl LaunchctlReader for SystemLaunchctl {
     }
 
     fn job_details(&self, label: &str) -> Result<String, String> {
-        let target = format!("gui/{}/{}", current_uid(), label);
+        let target = job_target(label);
         launchctl_output(&["print", &target])
     }
 }
 
 #[cfg(unix)]
 fn current_uid() -> u32 {
-    unsafe { libc::getuid() }
+    unsafe { libc::geteuid() }
 }
 
 #[cfg(not(unix))]
@@ -94,6 +94,11 @@ pub(crate) fn service_label() -> &'static str {
     PLIST_NAME
         .strip_suffix(".plist")
         .expect("service plist name has its required suffix")
+}
+
+/// The launchd job target a service label lives under for this user.
+pub(crate) fn job_target(label: &str) -> String {
+    format!("gui/{}/{}", current_uid(), label)
 }
 
 fn normalized(path: &Path) -> PathBuf {
