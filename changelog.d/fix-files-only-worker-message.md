@@ -1,0 +1,1 @@
+- A worker's chat refused files sent with no words; it now accepts them, as the main chat does.

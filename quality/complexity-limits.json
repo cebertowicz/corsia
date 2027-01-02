@@ -690,7 +690,7 @@
     "backend/ws/document_control.py::_operate": 28,
     "backend/ws/presence_control.py::handle_presence": 16,
     "backend/ws/stop_runtime.py::_stop_captured_native": 15,
-    "backend/ws/subagent_control.py::handle_subagent_feed": 15,
+    "backend/ws/subagent_control.py::handle_subagent_feed": 14,
     "benchmarks/focus_open/seed.py::build_rows": 16,
     "scripts/check_system_closure.py::compute": 17,
     "scripts/docs/generate_cli.py::describe_parser": 33,
