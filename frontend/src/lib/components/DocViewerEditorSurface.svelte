@@ -86,7 +86,7 @@
 		highlights: CommentRange[];
 		presence: PresenceRange[];
 		pendingComment?: CommentSelection | null;
-		scrollTo: { from: number; to: number; focus?: boolean; origin: ScrollOrigin } | null;
+		scrollTo: { from: number; to: number; focus?: boolean; origin: ScrollOrigin; commentId?: string } | null;
 		onSave: () => void;
 		/** Saves every pending edit and resolves once the server holds them; false when the save failed. */
 		onFlush?: () => Promise<boolean>;
@@ -166,7 +166,7 @@
 	// The header lines are drawn as a compact block over the editable text (cm/email-header.ts).
 	useEmailHeader(() => editor?.editorView(), () => emailHeader);
 	/** The label a comment on a table's text gets, read from the editor's own syntax tree; undefined while the editor is not up. */
-	export function widgetLabel(from: number | undefined, to: number | undefined, quote: string) { return editor?.widgetLabel(from, to, quote); }
+	export function widgetLabel(from: number | undefined, to: number | undefined, quote: string, insert?: string) { return editor?.widgetLabel(from, to, quote, insert); }
 	export function widgetLabelStamp() { return editor?.widgetLabelStamp(); }
 	export function coveredBySheet(from: number, opening: boolean) { return editor?.coveredBySheet(from, opening); }
 	export function editorView() { return editor?.editorView(); }

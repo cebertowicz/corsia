@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view';
-import { blockRange, cellElement, TABLE, widgetBoxAt, widgetSourceAt } from './widget-blocks';
+import { addedBox, blockRange, cellElement, TABLE, widgetBoxAt, widgetSourceAt } from './widget-blocks';
 import { tableCells } from './widget-cells';
 
 /** A narrow table scrolls horizontally inside its widget; a jump to a cell makes that cell visible as well as its row. */
@@ -28,8 +28,11 @@ export interface WidgetTarget {
 	reveal: (view: EditorView) => void;
 }
 
-/** The widget target for a position, or null outside any table or diagram, which CodeMirror scrolls as usual. */
-export function widgetTarget(view: EditorView, pos: number): WidgetTarget | null {
+/**
+ * The widget target for a position, or null outside any table or diagram, which CodeMirror scrolls as usual. With the comment's `id`, a
+ * suggestion that adds rows there is placed by those rows.
+ */
+export function widgetTarget(view: EditorView, pos: number, id?: string): WidgetTarget | null {
 	const source = widgetSourceAt(view, pos);
-	return source && { start: source.from, box: (current) => widgetBoxAt(current, pos), reveal: (current) => revealWidgetCell(current, pos) };
+	return source && { start: source.from, box: (current) => (id ? addedBox(current.contentDOM, id) : null) ?? widgetBoxAt(current, pos), reveal: (current) => revealWidgetCell(current, pos) };
 }

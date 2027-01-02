@@ -42,6 +42,38 @@ describe('clickAnchor', () => {
 		const tall = clickAnchor(press(line, { detail: 1, clientX: 90, clientY: 205 }), () => new DOMRect(0, 200, 300, 200))!()!;
 		expect([tall.top, tall.height]).toEqual([198, 24]);
 	});
+	it('keeps clear of pressed suggested words, which have no text to measure, and of the whole row they make', () => {
+		document.body.innerHTML = '<table><tbody><tr class="cm-suggestion-added"><td><span class="cm-suggestion-insert" data-insert="Order the new kiln shelves"></span></td></tr><tr><td>Tomas<span class="cm-suggestion-insert" data-insert=" and Dana"></span></td></tr></tbody></table>';
+		const [row] = document.querySelectorAll('tr'), [words, inCell] = document.querySelectorAll<HTMLElement>('span');
+		for (const span of [words, inCell]) span.style.lineHeight = '24px';
+		// An empty element's own range has no boxes; the words it draws from its attribute do.
+		Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+		words.getClientRects = () => [new DOMRect(10, 208, 90, 20), new DOMRect(10, 232, 60, 20)] as unknown as DOMRectList;
+		inCell.getClientRects = () => [new DOMRect(60, 268, 70, 20)] as unknown as DOMRectList;
+		inCell.getBoundingClientRect = () => new DOMRect(60, 268, 70, 20);
+		words.getBoundingClientRect = () => new DOMRect(10, 208, 90, 44);
+		row.getBoundingClientRect = () => new DOMRect(0, 200, 300, 60);
+		const table = () => new DOMRect(0, 100, 300, 400);
+		const added = clickAnchor(press(words, { detail: 1, clientX: 40, clientY: 215 }), table)!()!;
+		expect([added.x, added.top, added.bottom]).toEqual([40, 200, 260]);
+		const within = clickAnchor(press(inCell, { detail: 1, clientX: 90, clientY: 275 }), table)!()!;
+		expect([within.x, within.top, within.bottom]).toEqual([90, 266, 290]);
+		// The row's padding and its empty cells open the card too, with no words under the pointer.
+		const cell = row.cells[0];
+		cell.style.lineHeight = '24px';
+		const padding = clickAnchor(press(cell, { detail: 1, clientX: 200, clientY: 256 }), table)!()!;
+		expect([padding.x, padding.top, padding.bottom]).toEqual([200, 200, 268]);
+		// Three lines of words are kept whole, though the cell's padding makes the row taller than three lines.
+		words.getBoundingClientRect = () => new DOMRect(10, 208, 90, 68);
+		row.getBoundingClientRect = () => new DOMRect(0, 200, 300, 84);
+		const three = clickAnchor(press(words, { detail: 1, clientX: 40, clientY: 215 }), table)!()!;
+		expect([three.top, three.bottom]).toEqual([200, 284]);
+		// A row too tall to keep whole: the pressed line of it.
+		words.getBoundingClientRect = () => new DOMRect(10, 208, 90, 184);
+		row.getBoundingClientRect = () => new DOMRect(0, 200, 300, 200);
+		const tall = clickAnchor(press(words, { detail: 1, clientX: 40, clientY: 240 }), table)!()!;
+		expect([tall.top, tall.bottom]).toEqual([230, 254]);
+	});
 	it('follows its comment’s text as it moves, and hides when the text’s box does', () => {
 		const marker = document.body.appendChild(document.createElement('button'));
 		marker.className = 'cm-comment-marker';

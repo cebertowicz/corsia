@@ -38,6 +38,16 @@ describe('createCellLabels', () => {
 		expect(label(comment)).toBe('The whole table');
 	});
 
+	it('hands over the text an open or rejected insertion adds, and not once it is accepted', () => {
+		const read = vi.fn<Read>(() => 'label'), insertion = { ...comment, insertAfter: true, replacement: '\nmore' };
+		createCellLabels(() => reading(read))(insertion);
+		expect(read).toHaveBeenLastCalledWith(10, 14, 'Dana', '\nmore');
+		createCellLabels(() => reading(read))({ ...insertion, decision: 'rejected' });
+		expect(read).toHaveBeenLastCalledWith(10, 14, 'Dana', '\nmore');
+		createCellLabels(() => reading(read))({ ...insertion, decision: 'accepted' });
+		expect(read).toHaveBeenLastCalledWith(10, 14, 'Dana');
+	});
+
 	it('gives an orphaned comment no label and does not read for it', () => {
 		const read = vi.fn<Read>(() => 'x');
 		expect(createCellLabels(() => reading(read))({ ...comment, orphaned: true })).toBeNull();

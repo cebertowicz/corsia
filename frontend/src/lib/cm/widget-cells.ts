@@ -1,5 +1,6 @@
 import type { EditorState } from '@codemirror/state';
 import { plainQuote } from '$lib/plainQuote';
+import { addedLines } from './widget-added-rows';
 import { codeTextAt, diagramAt, tableAt } from './widget-blocks';
 
 const SNIPPET = 64;
@@ -139,11 +140,28 @@ export function widgetCommentLabel(state: EditorState, from: number | undefined,
 	return tableCellLabel(src, hit[0], quote);
 }
 
+/** Where lines suggested at `at` go, for the card: after a table's row, or below the table. Null when they are not added after a row. */
+function addedLinesLabel(state: EditorState, at: number, insert: string): string | null {
+	const table = tableAt(state, at, at);
+	if (!table) return null;
+	const src = state.sliceDoc(table.from, table.to), lines = addedLines(src, at - table.from, insert);
+	if (!lines) return null;
+	if (lines.last) return lines.rows.length ? 'After the last row' : 'After the table';
+	const first = tableCells(src).find((span) => span.row === lines.after && span.col === 0);
+	const name = first ? snippet(clean(plainQuote(src.slice(first.from, first.to)))) : '';
+	const place = name ? `after “${name}”` : lines.after ? `after row ${lines.after}` : 'after the header row';
+	// The card shows one line of this: what accepting does comes first, so only the row's name can be cut.
+	return lines.splits ? `Splits the table ${place}` : `A${place.slice(1)}`;
+}
+
 /**
  * What a comment's card shows in place of its plain quote: the widget label, or for a range inside a code span's or block's text the
- * quote as written, since code has no inline marks to drop. Null keeps the plain quote.
+ * quote as written, since code has no inline marks to drop. Null keeps the plain quote. `insert` is the text a suggestion adds after the
+ * quote: added after a table's row, it says where it goes, since it changes none of the cells it quotes.
  */
-export function cardQuoteLabel(state: EditorState, from: number | undefined, to: number | undefined, quote: string): string | null {
+export function cardQuoteLabel(state: EditorState, from: number | undefined, to: number | undefined, quote: string, insert?: string): string | null {
+	const place = insert === undefined || to === undefined || to > state.doc.length ? null : addedLinesLabel(state, to, insert);
+	if (place) return place;
 	const label = widgetCommentLabel(state, from, to, quote);
 	if (label !== null || from === undefined || to === undefined || from < 0 || to < from || to > state.doc.length) return label;
 	return codeTextAt(state, from, to) ? `“${quote.trim()}”` : null;

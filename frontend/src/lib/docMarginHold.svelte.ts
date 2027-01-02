@@ -1,6 +1,7 @@
 import { EditorView } from '@codemirror/view';
-import { drawnTableAt, tableRowAtHeight } from '$lib/cm/widget-blocks';
-import { holdPlace, placeTop } from '$lib/documentReadingPlace';
+import { drawnTableAt, tableRowAt, tableRowAtHeight } from '$lib/cm/widget-blocks';
+import { placeTop } from '$lib/documentPlaceAnchor';
+import { holdPlace } from '$lib/documentReadingPlace';
 import { commentRanges } from '$lib/cm/comment-marks';
 
 /**
@@ -39,12 +40,14 @@ function holdSubject(area: HTMLElement | null, now: string): boolean {
 	// by a point on screen; its row counts while any of it shows.
 	const box = view.scrollDOM.getBoundingClientRect();
 	const row = view.dom.querySelector(now === 'draft' ? '.cm-comment-pending' : `.cm-comment-line[data-comment-ids*="${CSS.escape(now)}"]`);
-	const seen = row?.getBoundingClientRect();
-	if (!row || !seen || seen.bottom <= box.top || seen.top >= box.bottom) return false;
+	if (!row) return false;
 	const thread = now === 'draft' ? undefined : view.state.field(commentRanges, false)?.find((range) => range.id === now);
 	let pos = thread ? view.state.doc.lineAt(thread.from).from : view.state.doc.lineAt(view.posAtDOM(row)).from;
 	// A table is one block to the editor: hold the drawn row clicked, not the table's top.
 	const table = drawnTableAt(view, pos);
+	// A suggested row has no place in the text: the row it follows is the one held.
+	const seen = (table && thread?.suggestion && tableRowAt(view, table, pos)?.rect) || row.getBoundingClientRect();
+	if (seen.bottom <= box.top || seen.top >= box.bottom) return false;
 	if (table) pos = tableRowAtHeight(view, table, seen.top + 2)?.pos ?? pos;
 	// Held inside the view: a row the open has already carried above the view's top edge is held at that edge. Places
 	// are measured from the keeper's frame edge (the document pane's top).

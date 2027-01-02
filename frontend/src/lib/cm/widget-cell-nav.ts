@@ -1,6 +1,6 @@
 import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { tableAt } from './widget-blocks';
+import { drawnRowIndex, tableAt } from './widget-blocks';
 import { clean, tableCells, tableGrid, type CellSpan } from './widget-cells';
 import { cellAtSpan, cellSource, cellWrite, openCellAt, type OpenCell } from './widget-cell-state';
 import { heldText, heldToSource, sourceOffset, sourceToHeld, writeCellEdit } from './widget-cell-row';
@@ -10,7 +10,7 @@ import { heldText, heldToSource, sourceOffset, sourceToHeld, writeCellEdit } fro
  * number when its header is empty. A header cell has no row of its own to name, so it is named as its column's header.
  */
 export function cellLabel(td: HTMLTableCellElement): string {
-	const row = td.parentElement instanceof HTMLTableRowElement ? td.parentElement.rowIndex : 0, col = td.cellIndex + 1;
+	const row = td.parentElement instanceof HTMLTableRowElement ? drawnRowIndex(td.parentElement) : 0, col = td.cellIndex + 1;
 	if (row === 0) return `Column ${col} header`;
 	const header = clean(td.closest('table')?.rows[0]?.cells[td.cellIndex]?.textContent ?? '');
 	return `${header || `Column ${col}`}, row ${row}`;

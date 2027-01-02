@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view';
-import { blockRange } from './widget-blocks';
+import { blockRange, drawnRowIndex } from './widget-blocks';
 import { cellClicked } from './widget-cell-click';
 import { cellToOpen, openCellAt } from './widget-cell-state';
 import { CellSwipe } from './widget-cell-swipe';
@@ -35,7 +35,7 @@ export class CellPresses {
 		const { widget, cell, row } = clicked;
 		const block = blockRange(host, widget);
 		if (!block) return;
-		const open = cellToOpen(host.state, block.from, row.rowIndex, cell.cellIndex);
+		const open = cellToOpen(host.state, block.from, drawnRowIndex(row), cell.cellIndex);
 		if (open) {
 			this.cell.opened({ x: event.clientX, y: event.clientY });
 			host.dispatch({ effects: openCellAt.of(open) });

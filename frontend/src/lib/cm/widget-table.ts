@@ -4,7 +4,7 @@ import { syntaxTree } from '@codemirror/language';
 import { renderMarkdown } from '$lib/markdown';
 import { imageContext, refreshMarkdownImages, type ImageContext } from './markdown-image';
 import { renderedFragment } from './rendered-images';
-import { blockSource, tableAt } from './widget-blocks';
+import { blockSource, drawnRows, tableAt } from './widget-blocks';
 import { BlockWidget, priorWidget, syntaxDecorationField } from './block-widget';
 import { tableGrid, type CellSpan } from './widget-cells';
 import { type OpenCell } from './widget-cell-state';
@@ -82,6 +82,7 @@ function transplant(el: HTMLElement, src: string, images: ImageContext | null, w
 	const fresh = renderTable(src, images).querySelector('table');
 	const drawn = el.querySelector('table');
 	if (!fresh || !drawn) return false;
+	const rows = drawnRows(drawn);
 	const held = new Map(tableGrid(was).map((span) => [`${span.row}:${span.col}`, span]));
 	// The delimiter row holds each column's alignment and no cell's text, so a change to it alone moves no cell's source:
 	// it is compared as its own line, and every drawn cell takes the new alignment attributes, the empty cells the renderer
@@ -93,7 +94,7 @@ function transplant(el: HTMLElement, src: string, images: ImageContext | null, w
 		const unchanged = before && !before.padded === !span.padded && drawnSource(was, before) === drawnSource(src, span);
 		const forced = force && span.row === force.row && span.col === force.col;
 		const next = fresh.rows[span.row]?.cells[span.col];
-		const now = drawn.rows[span.row]?.cells[span.col];
+		const now = rows[span.row]?.cells[span.col];
 		if (!next || !now) continue;
 		if (unchanged && !forced) continue;
 		// The open cell's editor is where the document's change came from, so it keeps its content.
@@ -104,7 +105,7 @@ function transplant(el: HTMLElement, src: string, images: ImageContext | null, w
 	if (realigned) {
 		for (const [row, tr] of Array.from(fresh.rows).entries()) {
 			for (const [col, next] of Array.from(tr.cells).entries()) {
-				const now = drawn.rows[row]?.cells[col];
+				const now = rows[row]?.cells[col];
 				if (now) { copyAttributes(now, next); copied = true; }
 			}
 		}

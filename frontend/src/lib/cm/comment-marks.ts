@@ -139,10 +139,10 @@ function spanBoxAt(current: EditorView, from: number, to: number, widget: Return
  * else the line that was pressed (`at`): its box in the viewport, with `regionTop` where the visible document starts, which together
  * tell the sheet how far up it may rise and where the text has to be put.
  */
-export function pressSpan(view: EditorView, range: { from: number; to: number }, at: number): { top: number; bottom: number; height: number; regionTop: number } | null {
+export function pressSpan(view: EditorView, range: { from: number; to: number; id?: string }, at: number): { top: number; bottom: number; height: number; regionTop: number } | null {
 	const length = view.state.doc.length;
-	const whole = spanBoxAt(view, Math.min(range.from, length), Math.min(range.to, length), widgetTarget(view, Math.min(range.from, length)));
-	const widget = widgetTarget(view, Math.min(at, length)), drawn = boxAt(view, Math.min(at, length), widget);
+	const whole = spanBoxAt(view, Math.min(range.from, length), Math.min(range.to, length), widgetTarget(view, Math.min(range.from, length), range.id));
+	const widget = widgetTarget(view, Math.min(at, length), range.id), drawn = boxAt(view, Math.min(at, length), widget);
 	// A table row or a diagram is one box with no lines of its own: it is measured in the document's lines, and past three of them only its top line is kept.
 	const line = widget && drawn ? { top: drawn.top, bottom: drawn.top + view.defaultLineHeight } : drawn;
 	if (!whole || !line) return null;
@@ -176,9 +176,9 @@ export function createSheetCoverage() {
 /** The frame watch of the jump that last moved the reader: one at a time, so a new jump retires the previous one. */
 const placedIn = new WeakMap<EditorView, () => void>();
 
-export function scrollToRange(view: EditorView, from: number, _to: number, origin: ScrollOrigin = 'navigation') {
+export function scrollToRange(view: EditorView, from: number, _to: number, origin: ScrollOrigin = 'navigation', id?: string) {
 	const target = Math.min(from, view.state.doc.length);
-	const widget = widgetTarget(view, target);
+	const widget = widgetTarget(view, target, id);
 	const quote = origin === 'quote-tap';
 	// A host can reserve more breathing room beneath its own controls without changing other document surfaces.
 	const requestedMargin = Number.parseFloat(getComputedStyle(view.dom).getPropertyValue('--comment-jump-margin'));

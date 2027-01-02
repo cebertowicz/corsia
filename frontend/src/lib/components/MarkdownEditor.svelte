@@ -149,8 +149,8 @@
 	import { cellEditorExtensions } from '$lib/cm/widget-cell-setup';
 
 	/** A card's label for a comment on a table's text or its quote from code, read from this editor's own syntax tree; undefined while the editor is not up. */
-	export function widgetLabel(from: number | undefined, to: number | undefined, quote: string): string | null | undefined {
-		return view ? cardQuoteLabel(view.state, from === undefined ? from : toShown(view.state, from), to === undefined ? to : toShown(view.state, to), quote.replace(/\r\n?/g, '\n')) : undefined;
+	export function widgetLabel(from: number | undefined, to: number | undefined, quote: string, insert?: string): string | null | undefined {
+		return view ? cardQuoteLabel(view.state, from === undefined ? from : toShown(view.state, from), to === undefined ? to : toShown(view.state, to), quote.replace(/\r\n?/g, '\n'), insert) : undefined;
 	}
 
 	/**

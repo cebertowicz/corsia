@@ -4,9 +4,10 @@ export { touchMovedBeyond, type WidgetSelection } from './widget-selection-types
 import { commentRanges } from './comment-marks';
 import { pendingCommentMark } from './pending-comment-mark';
 import { drawnCellImage, markChangedOpenable, openWidgetImage, openWidgetOnKey } from './widget-open';
-import { blockRange, DIAGRAM, TABLE, widgetOf } from './widget-blocks';
+import { ADDED, blockRange, DIAGRAM, TABLE, widgetOf } from './widget-blocks';
 import { selectionIn } from './widget-selection';
-import { CELL_EDITOR } from './widget-cell-state';
+import { CELL_EDITOR, openCellState } from './widget-cell-state';
+import { holdRowInView } from '$lib/documentReadingPlace';
 import { cellClicked } from './widget-cell-click';
 import { addCommentId, commentIdsAt, keepingSelection, paintTable, unpaint, type Mark } from './widget-paint';
 import { caretToWidget } from './widget-caret';
@@ -116,6 +117,8 @@ export function widgetComments(hooks: WidgetCommentHooks) {
 			const target = event.target as Element;
 			if (event.button !== 0 || event.shiftKey || event.detail > 1 || !widgetOf(this.view, target) || target.closest('a') || target.closest(CELL_EDITOR)) return;
 			const widget = widgetOf(this.view, target)!;
+			// A suggested row has no text of the document's to select; its click opens the card.
+			if (target.closest(`.${ADDED}`)) { event.preventDefault(); return; }
 			// A tap is read on its click; its mouse press must not focus the editor, which would collapse the selection the tap makes.
 			if (this.pointer === 'touch' || this.recentTouch()) { event.preventDefault(); return; }
 			if (widget.matches(DIAGRAM)) {
@@ -238,17 +241,19 @@ export function widgetComments(hooks: WidgetCommentHooks) {
 						return block ? [{ el, block, src: el.matches(TABLE) ? view.state.sliceDoc(block.from, block.to) : '' }] : [];
 					});
 					const pending = view.plugin(pendingCommentMark)?.range ?? null;
-					// An open suggestion with a quote is drawn in its cell as it is in body text; a pure insertion has no quote to strike and a card-only one is not drawn.
-					const marks: Mark[] = view.state.field(commentRanges).filter((range) => !range.point && (!range.suggestion || (range.suggestion.inline && range.from < range.to))).map((range) => ({ from: range.from, to: range.to, id: range.id, kind: range.focused ? 'focused' : 'placed', region: range.region, unread: !!range.unread, suggestion: range.suggestion && { insert: range.suggestion.insert, color: range.suggestion.color, busy: range.suggestion.busy } }));
+					// An open suggestion is drawn in its table as it is in body text; a card-only one is not drawn.
+					const marks: Mark[] = view.state.field(commentRanges).filter((range) => !range.point && (!range.suggestion || range.suggestion.inline)).map((range) => ({ from: range.from, to: range.to, id: range.id, kind: range.focused ? 'focused' : 'placed', region: range.region, unread: !!range.unread, suggestion: range.suggestion && { insert: range.suggestion.insert, color: range.suggestion.color, busy: range.suggestion.busy } }));
 					if (pending) marks.push({ ...pending, id: 'pending', kind: 'pending' });
 					return { widgets, marks };
 				},
 				write: ({ widgets, marks }) => {
 					for (const { el, block, src } of widgets) {
-						const mine = marks.filter((mark) => mark.from < block.to && mark.to > block.from);
+						const mine = marks.filter((mark) => mark.from === mark.to ? el.matches(TABLE) && mark.from > block.from && mark.from <= block.to : mark.from < block.to && mark.to > block.from);
 						const signature = JSON.stringify([block.from, src.length, mine]);
 						if (el.dataset.paintSignature !== signature) {
 							el.dataset.paintSignature = signature;
+							const open = this.view.state.field(openCellState, false);
+							if (open && el.querySelector(CELL_EDITOR)) holdRowInView(this.view, open.rowStart);
 							keepingSelection(el, () => {
 								unpaint(el);
 								if (el.matches(DIAGRAM)) {
