@@ -195,13 +195,13 @@ def activity_queue(db, user_id: str, *, project_id: str | None = None, view: str
                    draft_subjects: bool = True):
     """Compose and rank one authorized view's tasks; return uncapped rows, ranker and scope.
 
-    The ranker and its note see tasks only, without one its agent set aside: that waits in Later, not for an order.
+    The ranker and its note see tasks only, without one its agent has in Later now: that waits for its agent, not an order.
     """
-    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects, later_asks=False)
-    return rows, ranker, scope
+    rows, _, ranker, scope = activity_lists(db, user_id, project_id=project_id, view=view, draft_subjects=draft_subjects)
+    return public.without_set_aside(db, user_id, rows) if view == 'activity' else rows, ranker, scope
 
 
-def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True, later_asks: bool = True):
+def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str | None = None, draft_subjects: bool = True):
     """Return (ranked tasks, notifications newest first, ranker, scope), both lists uncapped."""
     from collections import Counter
     from loguru import logger
@@ -212,7 +212,7 @@ def activity_lists(db, user_id: str, *, project_id: str | None = None, view: str
 
     if project_id:
         public.check_operator_project(project_id, public.PlanActor(None, user_id, None, kind='user'), db=db)
-    later = later_asks and view == 'activity'  # its list has the Later section an agent's set-aside ask waits in
+    later = view == 'activity'  # its list has the Later section an agent's set-aside ask waits in
     annotated = public.annotate_attention(_authorized_raised(None, user_id, db=db, later_asks=later), db=db, later_asks=later)
     rows = [shape(row) for row in _queue_for(user_id, db=db, raw=True, annotated=annotated)]
     notifications: list[dict] = []
@@ -268,7 +268,7 @@ def _queue_response(user_id: str, project_id: str | None, view: str | None, *, d
         # Activity's tasks split into Today and Later at read; the badge counts Today only.
         # Orphans are counted only on a full unscoped read, where every kind is listed.
         every_key = None if project_id else [r['key'] for r in rows] + [n['key'] for n in notifications]
-        places = public.annotate_places(db, user_id, rows, ranker, every_key=every_key) if view == 'activity' else {}
+        places = public.annotate_places(db, user_id, rows, every_key=every_key) if view == 'activity' else {}
         response = {'current': rows[0] if rows else None, 'count': len(rows),
                     'items': rows[:QUEUE_ITEMS_CAP], 'ranker': ranker, **places}
         if view == 'activity':

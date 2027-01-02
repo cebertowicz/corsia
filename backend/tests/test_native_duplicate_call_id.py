@@ -248,8 +248,7 @@ async def test_real_stop_before_any_effect_ends_the_turn(
     )
     await asyncio.wait_for(ready.wait(), 10)
     receipt = await asyncio.wait_for(ws_mod._do_stop(
-        {"id": "owner-1"}, thread_id, state._active_turns.get(thread_id),
-        state._active_llm_tasks.get(thread_id), turn_ids[0],
+        {"id": "owner-1"}, thread_id, turn_ids[0],
     ), 30)
     await asyncio.wait_for(asyncio.gather(result.turn_task, return_exceptions=True), 30)
 

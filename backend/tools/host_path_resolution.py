@@ -29,6 +29,39 @@ def canonical(path: Path) -> Path:
     raise RuntimeError(f"Too many links in {path}")
 
 
+def links_followed(path: Path) -> frozenset[Path]:
+    """Every link the system follows on the way to ``path``, named by the folder that holds it.
+
+    A place that can't be read as a link is passed over, as ``canonical`` passes over it.
+    """
+    found: set[Path] = set()
+    pending = [absolute_unresolved(path)]
+    while pending:
+        written = without_prefix(pending.pop())
+        for entry in (written, *written.parents):
+            place = canonical(entry.parent) / entry.name
+            if place in found:
+                continue
+            try:
+                target = os.readlink(place)
+            except OSError:
+                continue
+            found.add(place)
+            pending.append(place.parent / target)
+    return frozenset(found)
+
+
+def is_missing(path: Path) -> bool:
+    """Whether nothing is at ``path``. A place that can't be looked at isn't known to be missing."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def absolute_unresolved(path: Path) -> Path:
     """Make ``path`` absolute without collapsing unresolved components."""
     expanded = path.expanduser()

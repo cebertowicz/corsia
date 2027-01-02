@@ -28,8 +28,10 @@ reason a server that could not see the folder when it started is not detected he
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
+from datetime import UTC, datetime
 
 log = logging.getLogger("llm.providers.omlx.cache_loss")
 
@@ -57,12 +59,31 @@ def reuse_looks_lost(server_id: str, payload: dict) -> bool:
     return prompt > 0 and cached * 2 < prompt
 
 
+# A restart erases which process was running, so a loss is logged with it, as the spawn record gives it.
+# The line draws no conclusion from it. A record that can't be read says why in its place; it never
+# holds up the restart.
+
+
+def _spawned(server_id: str) -> str:
+    """The process CORSIA last started for this server, from its spawn record."""
+    from infra.config import RUNTIME_DIR
+    from llm.providers.omlx_process import pid_path
+
+    try:
+        record = json.loads(pid_path(RUNTIME_DIR, server_id).read_text())
+        started = datetime.fromtimestamp(record["create_time"], UTC)
+        return f"{record['pid']} started {started.isoformat(timespec='seconds')}"
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        return f"unknown ({exc!r})"
+
+
 async def cache_out_of_reach(server_id: str) -> bool:
     """Whether oMLX lists cache files that it no longer finds in its folder; False when it can't be told."""
     from llm.providers.omlx_cache import get_cache_stats
     from llm.providers.omlx_settings import get_settings
 
     cfg = {"server_id": server_id}
+    before = await asyncio.to_thread(_spawned, server_id)
     stats = await get_cache_stats(cfg)
     if not stats.get("ok"):
         log.warning("oMLX %s reuses little of its cache and its cache list could not be read: %s",
@@ -93,8 +114,14 @@ async def cache_out_of_reach(server_id: str) -> bool:
     least = max(0, half * 2 - max(free_before, free_after))
     most = max(0, half * 2 - min(free_before, free_after))
     lost = least == 0 and most * 2 < listed
+    evidence = ""
+    if lost:
+        after = await asyncio.to_thread(_spawned, server_id)
+        process = before if after == before else f"{before} before this check, {after} after it"
+        evidence = f"; folder {folder}; process on record {process}"
     log.log(logging.WARNING if lost else logging.INFO,
-            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d", server_id, listed, least, most)
+            "oMLX %s reuses little of its cache: it lists %d bytes and finds %d to %d%s",
+            server_id, listed, least, most, evidence)
     return lost
 
 

@@ -177,6 +177,7 @@ class ManagedLifecycleMixin(ManagedRuntimeMixin):
         while self._transition_tasks:
             batch = tuple(self._transition_tasks)
             results = await asyncio.gather(*batch, return_exceptions=True)
+            await asyncio.sleep(0)  # let done callbacks run even if gather did not yield
             for task, result in zip(batch, results, strict=True):
                 # A failure that a later save made good meanwhile has left the set.
                 if task in self._transition_tasks and isinstance(result, BaseException):

@@ -180,7 +180,7 @@ def test_the_scoped_read_names_the_bound_account_and_every_permitted_one(account
     _spend_the_default(db, legacy, second)
     select_account("destination", "codex", account_id=second["id"], db=db)
 
-    payload = model_catalog_projection([], thread_id="destination")
+    payload = model_catalog_projection(thread_id="destination")
 
     assert "selection" not in payload
     row = {item["id"]: item for item in payload["models"]}["codex/test"]
@@ -196,7 +196,7 @@ def test_the_workspace_read_marks_the_default_as_the_selected_account(accounts):
     db.execute("UPDATE models SET context_window=200000 WHERE id='codex/test'")
     db.commit()
 
-    payload = model_catalog_projection([])
+    payload = model_catalog_projection()
     row = {item["id"]: item for item in payload["models"]}["codex/test"]
 
     assert "selection" not in payload

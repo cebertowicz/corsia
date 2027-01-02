@@ -7,6 +7,7 @@ import asyncio
 from loguru import logger
 
 from infra import state
+from infra.provider_write_evidence import mark_native_request
 from llm.router import chat_completion
 from llm.tool_input_stream import tool_input_sink
 
@@ -85,6 +86,14 @@ def _prepare_provider_call(turn_model, provider_params, on_step, thread_id):
     )
 
 
+async def _request_provider(**kwargs):
+    """Send one request; a task cancelled before it runs never gets here, so nothing is marked as sent."""
+    identity = state._current_turn_identity.get()
+    if identity is not None:
+        mark_native_request(identity.turn_id)
+    return await chat_completion(**kwargs)
+
+
 def _start_provider_call(
     agent,
     messages,
@@ -102,7 +111,7 @@ def _start_provider_call(
     callbacks,
 ):
     """Create the exact provider task for this Native iteration."""
-    return asyncio.create_task(chat_completion(
+    return asyncio.create_task(_request_provider(
         messages=messages,
         tools=role_tool_defs,
         model=routed_model,

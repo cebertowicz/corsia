@@ -150,12 +150,13 @@ def pane_disconnected(thread_id: str, connection_token: str) -> None:
 
 @dataclass(frozen=True)
 class PageAccess:
-    """What a command the guard let through must carry: its note, whether a snapshot hides field values, and
-    whether this is a document a saved login or item was filled in (its lines are then the SAVED_FILL ones)."""
+    """What a command the guard let through must carry: its note, whether a snapshot hides field values, whether
+    this is a document a saved login or item was filled in (its lines are then the SAVED_FILL ones), and the document checked."""
 
     note: str | None
     filled_field_visit: bool
     saved_fill: bool = False
+    visit: str = ""
 
 
 async def require_page_access(thread_id: str, probe: browser_pane_state.Probe, args: tuple[str, ...], *,
@@ -195,7 +196,7 @@ async def check_page_access(thread_id: str, probe: browser_pane_state.Probe, arg
             break
     if filled and not _filled_field_allows(args):
         raise BrowserSessionError(SAVED_FILL_REFUSED if saved else FILLED_FIELD_REFUSED)
-    return PageAccess(note, filled, saved)
+    return PageAccess(note, filled, saved, result.visit)
 
 
 

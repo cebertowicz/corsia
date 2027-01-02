@@ -1,1 +1,0 @@
-- When an agent runs several tools in a row, you can now open any of them in the chat to see its output. Before, only the first one's output loaded. The others showed what the tool was given and nothing else, with no error.

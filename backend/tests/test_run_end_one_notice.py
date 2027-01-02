@@ -7,7 +7,8 @@ from tests.test_run_end_settles_waiters import (
     _args, _blocked_events, _causes, _done, _outcomes, _start, _waited_on_from_another_plan, accept_workers_returned_step,
 )
 
-pytestmark = pytest.mark.asyncio
+# These tests read the queued wake. Driving it would start a real Turn that can outlive the test's event loop.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("held_wake_drives")]
 
 #: The optional step doesn't wait on the required one, so it stays open when that one fails.
 SIDE_BY_SIDE = (

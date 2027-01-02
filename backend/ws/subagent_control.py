@@ -162,8 +162,6 @@ async def handle_subagent_stop(
     from infra import state
     from ws.stop_control import StopReceipt, do_stop
 
-    turn_event = state._active_turns.get(child_thread_id)
-    llm_task = state._active_llm_tasks.get(child_thread_id)
     try:
         if not child_thread_id or not expected_turn_id:
             receipt = StopReceipt(child_thread_id or "", "no_active_turn")
@@ -171,8 +169,6 @@ async def handle_subagent_stop(
             receipt = await do_stop(
                 user,
                 child_thread_id,
-                turn_event,
-                llm_task,
                 expected_turn_id,
                 owns_thread_fn=owned_thread_fn,
             )
