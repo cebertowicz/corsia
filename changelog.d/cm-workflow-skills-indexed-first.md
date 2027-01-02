@@ -1,0 +1,1 @@
+- With more than 40 skills of your own installed, agents now keep seeing what each workflow is for, whatever its name, and their list of skills says which ones are workflows. Before, a workflow whose name came late in the alphabet could be listed by name only. With more than 40 workflows, the rest are still listed by name only, marked as workflows.
