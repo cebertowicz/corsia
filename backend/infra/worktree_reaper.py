@@ -1,10 +1,11 @@
 """Automatic cleanup of merged or idle linked worktrees under ``<repo>/.worktrees/``.
 
-``reap`` is the one entry point. Two existing triggers call it and it adds no
-loop of its own: the ``pr_merged`` router hook (``worktree_reaper_pr``) and a
-step in the nightly maintenance job (``reap_all_idle``). It runs in the
-backend process, never inside an agent sandbox. Every check fails closed and
-the first failed check records the skip reason; removal is quarantine-first
+``reap`` is the one entry point. A step in the nightly maintenance job
+(``reap_all_idle``) calls it, one pass at a time, and it adds no loop of its own.
+The ``pr_merged`` router hook (``worktree_reaper_pr``) only records what merged.
+It runs in the backend process, never inside an agent sandbox. Every check
+fails closed and the first failed check records the skip reason; removal is
+quarantine-first
 (``worktree_reaper_remove``). Each run emits one ``worktree_reaper.run_completed``
 product event per repository; that metric is the whole escalation.
 
@@ -209,8 +210,30 @@ def _skip_unchecked(report: RepoReport, rest: list[Candidate], now: float, reaso
                     _idle_days(candidate.idle_since, now))
 
 
+def _merge_in_force(
+    ctx: CheckContext, candidate: Candidate, merges: dict[str, MergedRecord],
+) -> MergedRecord | None:
+    """Return the merge that decides when a worktree leaves, or None for the ordinary idle rule.
+
+    A merge stops deciding once the worktree has a newer commit. It also doesn't decide,
+    after its day, while the branch has an open PR or the open PRs are unknown.
+    """
+    merge, entry = merges.get(str(candidate.path)), candidate.entry
+    if merge is None:
+        return None
+    if entry is None or entry.head != merge.head:
+        forget_pr_terminal(candidate.path)
+        return None
+    if ctx.now - merge.merged_at < SHORT_IDLE_THRESHOLD_SECONDS:
+        return merge
+    prs = ctx.open_pr_branches()
+    if prs is None or (entry.branch or "").removeprefix("refs/heads/") in prs:
+        return None
+    return merge
+
+
 def _walk_candidates(
-    repo: Path, report: RepoReport, ctx: CheckContext, mode: str,
+    repo: Path, report: RepoReport, ctx: CheckContext,
     merges: dict[str, MergedRecord], selected: list[Candidate],
 ) -> None:
     """Judge and remove candidates in idle order, rechecking under the lock."""
@@ -218,15 +241,7 @@ def _walk_candidates(
     while unchecked:
         candidate = unchecked.pop(0)
         idle_days = _idle_days(candidate.idle_since, ctx.now)
-        head = candidate.entry.head if candidate.entry else None
-        merge = merges.get(str(candidate.path))
-        if merge is not None and merge.head != head:
-            # Worked on since its merge: the ordinary idle rule has it from here.
-            forget_pr_terminal(candidate.path)
-            merge = None
-            if mode == "pr_terminal":
-                report.skip(candidate.name, candidate.owner_thread, "ahead_of_pr", idle_days)
-                continue
+        merge = _merge_in_force(ctx, candidate, merges)
         verdict = candidate_verdict(
             ctx, candidate, IDLE_THRESHOLD_SECONDS,
             merged_at=merge.merged_at if merge else None,
@@ -243,38 +258,25 @@ def _walk_candidates(
             return
 
 
-def reap(
-    policy: RepoPolicy,
-    *,
-    mode: str,
-    candidates: list[Path] | None = None,
-    probe: ProcessProbe | None = None,
-) -> RepoReport:
-    """Reap one repository once, every eligible worktree in it. ``mode`` is
-    ``idle`` or ``pr_terminal``.
+def reap(policy: RepoPolicy, *, probe: ProcessProbe | None = None) -> RepoReport:
+    """Reap one repository once: every eligible worktree, then quarantine and orphans.
 
-    ``candidates`` restricts the pass to those worktree paths (at a merge, every
-    worktree recorded as merged). The idle pass also sweeps quarantine and
-    orphans. Every report lists what is still quarantined.
+    The report lists what is still quarantined.
     """
     started = time.monotonic()
     repo = policy.path.resolve(strict=False)
-    report = RepoReport(repo=str(repo), trigger=mode)
+    report = RepoReport(repo=str(repo), trigger="idle")
     if (repo / ".git").is_symlink() or not (repo / ".git").is_dir():
         report.skip(repo.name, None, "repo_layout")
         report.elapsed = time.monotonic() - started
         return report
     ctx = CheckContext(repo, probe or ProcessProbe(), time.time(), generated_trees(repo))
-    found, orphans, _registrations = scan_repo(repo)
-    wanted = {path.resolve(strict=False) for path in candidates or []}
-    selected = [item for item in found if candidates is None or item.path in wanted]
+    selected, orphans, _registrations = scan_repo(repo)
     selected.sort(key=lambda item: item.idle_since)
     report.scanned = len(selected)
-    _walk_candidates(repo, report, ctx, mode, pr_terminal_records(), selected)
-    if mode == "idle":
-        report.quarantine_removed = sweep_quarantine(repo)
-    if mode == "idle":
-        _reap_orphans(repo, report, ctx, orphans)
+    _walk_candidates(repo, report, ctx, pr_terminal_records(), selected)
+    report.quarantine_removed = sweep_quarantine(repo)
+    _reap_orphans(repo, report, ctx, orphans)
     report.quarantine_entries = quarantine_entries(repo)
     report.elapsed = time.monotonic() - started
     return report
@@ -309,7 +311,7 @@ def reap_all_idle() -> list[RepoReport]:
         return [report]
     for policy in policies:
         try:
-            report = reap(policy, mode="idle", probe=probe)
+            report = reap(policy, probe=probe)
         except Exception as exc:
             logger.exception("worktree_reaper: idle pass failed for {}", policy.path)
             report = failed_report(str(policy.path), "idle", "repo_error", exc)

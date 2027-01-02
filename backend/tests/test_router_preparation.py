@@ -227,7 +227,7 @@ async def test_cancel_started_unit_joins_releases_notice_and_schedules_reap(
 
     monkeypatch.setattr(prep, "_prepare_route", blocked)
     monkeypatch.setattr(github_pr_notice, "release_notice", release_notice)
-    monkeypatch.setattr(router, "schedule_merged_pr_reap", schedule)
+    monkeypatch.setattr(router, "schedule_merged_pr_record", schedule)
     monkeypatch.setattr(router.delivery, "deliver_and_resolve_to_thread", deliver)
     payload = pr_payload("o/r", 1, action="closed" if merged else "opened")
     payload["pull_request"]["merged"] = merged
@@ -311,7 +311,7 @@ async def test_merged_reap_runs_on_loop_even_when_selection_raises(owned, monkey
         reaps.append(payload)
 
     monkeypatch.setattr(router, "_select_route", broken)
-    monkeypatch.setattr(router, "schedule_merged_pr_reap", reap)
+    monkeypatch.setattr(router, "schedule_merged_pr_record", reap)
     payload = pr_payload("o/r", 1, action="closed")
     payload["pull_request"]["merged"] = True
     with pytest.raises(RuntimeError, match="selection failed"):
@@ -350,13 +350,13 @@ async def test_real_route_branches_have_no_loop_writes(owned, monkeypatch, branc
         payload["pull_request"]["merged"] = True
         expected = router.RouteOutcome.ACCEPTED
         called = threading.Event()
-        monkeypatch.setattr(worktree_reaper_pr, "reap_merged_pr", lambda *a, **kw: called.set())
+        monkeypatch.setattr(worktree_reaper_pr, "record_merged_pr", lambda *a, **kw: called.set())
     result = await router.route_event(event, payload)
     assert result.outcome is expected
     if branch == "merged":
         loop = asyncio.get_running_loop()
         reaps = [task for task in background_tasks
-                 if task.get_name() == "worktree_reaper_pr:merged_pr_reap"
+                 if task.get_name() == "worktree_reaper_pr:merged_pr_record"
                  and task.get_loop() is loop]
         await asyncio.gather(*reaps)
         assert called.is_set(), "actual loop-owned reap task was not run"

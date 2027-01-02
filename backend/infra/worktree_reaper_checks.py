@@ -225,21 +225,6 @@ def changed_within_a_day(ctx: CheckContext, path: Path, *, moved: bool = False) 
     return "recent" if ctx.now - newest < SHORT_IDLE_THRESHOLD_SECONDS else None
 
 
-def _merged_skip_reason(
-    ctx: CheckContext, entry: WorktreeEntry | None, path: Path,
-) -> str | None:
-    """Return what keeps a clean merged worktree whose day is up by Git's own files."""
-    reason = changed_within_a_day(ctx, path)
-    if reason:
-        return reason
-    prs = ctx.open_pr_branches()
-    if prs is None:
-        return "pr_state_unknown"
-    if entry and (entry.branch or "").removeprefix("refs/heads/") in prs:
-        return "open_pr"
-    return ctx.probe.skip_reason(path)
-
-
 def _status_reason(ctx: CheckContext, candidate: Candidate, merged: bool) -> str | None:
     try:
         return status_at(ctx, candidate, candidate.path, merged)
@@ -298,16 +283,33 @@ def _is_recent(
     return ctx.is_recent(entry, idle, threshold_seconds, short_threshold_seconds)
 
 
+def _in_use_or(
+    ctx: CheckContext, candidate: Candidate, verdict: RemovalVerdict | None,
+    merged_at: float | None, *, fresh: bool = False,
+) -> str | RemovalVerdict | None:
+    """Return what still keeps a removable worktree, or ``verdict``.
+
+    A running turn keeps any worktree but a clean merged one, which a change inside
+    its day keeps instead.
+    """
+    if verdict is None and merged_at is not None:
+        return changed_within_a_day(ctx, candidate.path) or ctx.probe.skip_reason(candidate.path)
+    return (ctx.probe.skip_reason(candidate.path)
+            or ctx.thread_skip_reason(candidate.owner_thread, fresh=fresh)
+            or verdict)
+
+
 def candidate_verdict(
     ctx: CheckContext, candidate: Candidate, threshold_seconds: float,
     *, merged_at: float | None = None, short_threshold_seconds: float | None = None,
 ) -> str | RemovalVerdict | None:
     """Return a skip reason or removal verdict.
 
-    ``merged_at`` is when the worktree's PR merged, None when it did not. A clean
-    merged worktree leaves a full day after the later of the merge and the newest
-    change in it, whether or not its owner has a running turn. Uncommitted edits
-    and files never added to Git require the long idle clock even there.
+    ``merged_at`` is when the worktree's PR merged, None when no merge decides and
+    the ordinary idle rule applies. A clean merged worktree leaves a full day after
+    the later of the merge and the newest change in it, whether or not its owner has
+    a running turn. Uncommitted edits and files never added to Git require the long
+    idle clock even there.
     """
     reason = _entry_reason(candidate.entry)
     if reason:
@@ -329,11 +331,7 @@ def candidate_verdict(
     )
     if isinstance(verdict, str):
         return verdict
-    if verdict is None and merged_at is not None:
-        return _merged_skip_reason(ctx, candidate.entry, candidate.path)
-    return (ctx.probe.skip_reason(candidate.path)
-            or ctx.thread_skip_reason(candidate.owner_thread)
-            or verdict)
+    return _in_use_or(ctx, candidate, verdict, merged_at)
 
 
 def recheck_before_removal(
@@ -388,8 +386,4 @@ def recheck_before_removal(
     if isinstance(verdict, str):
         return verdict
     ctx.probe.refresh()
-    if verdict is None and merged_at is not None:
-        return _merged_skip_reason(ctx, entry, candidate.path)
-    return (ctx.probe.skip_reason(candidate.path)
-            or ctx.thread_skip_reason(candidate.owner_thread, fresh=True)
-            or verdict)
+    return _in_use_or(ctx, candidate, verdict, merged_at, fresh=True)

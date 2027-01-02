@@ -258,7 +258,7 @@ class TestRouterTerminalWrite:
             ),
         )
         monkeypatch.setattr(
-            router, "schedule_merged_pr_reap", lambda _payload: writes.append(("reap",))
+            router, "schedule_merged_pr_record", lambda _payload: writes.append(("reap",))
         )
 
     def _record(self, event: str, payload: dict[str, Any]) -> list[Any]:

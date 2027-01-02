@@ -12,11 +12,10 @@ from tests.test_worktree_reaper_gone_owner import _unfinished
 MISSING = "aaaaaaaa-1111-2222-3333-444455556666"
 
 
-@pytest.mark.parametrize("mode", ["idle", "pr_terminal"])
-def test_missing_full_id_is_removed_after_one_day(repo, mode):
+def test_missing_full_id_is_removed_after_one_day(repo):
     wt = _unfinished(repo, f"{MISSING}-task")
     _age_all(repo, wt, 2 * DAY)
-    report = worktree_reaper.reap(_policy(repo), mode=mode, probe=FakeProbe())
+    report = _run(repo)
     assert report.removed == 1 and not wt.exists()
     assert not (repo.parent / f"{repo.name}-salvage").exists()
     assert _git(repo, "for-each-ref", "refs/corsia-salvage/").strip() == ""
