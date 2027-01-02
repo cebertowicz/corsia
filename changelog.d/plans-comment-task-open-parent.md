@@ -1,0 +1,1 @@
+- You can send a document back with comments, or approve it with comments, when the larger piece of work it belongs to is already finished. Before, the answer failed each time you tried, and your comments didn't reach the agent.

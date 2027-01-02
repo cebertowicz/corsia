@@ -59,8 +59,8 @@ FIRST_PAGE = """<!doctype html><title>Sign in</title>
 <input id=user name=user type=email autocomplete=username>
 <button type=submit>Next</button>
 </form>"""
-# A page whose link loads the sign-in page: an agent batch can click it, then type on the page it loads.
-LINKS = """<!doctype html><title>Start</title><a id=go href=/login.html>Sign in</a>"""
+# A page whose link loads the two-step sign-in: an agent can click it, then type on the page it loads, which shows no password field yet.
+LINKS = """<!doctype html><title>Start</title><a id=go href=/two.html>Sign in</a>"""
 SECOND_PAGE = """<!doctype html><title>Sign in</title>
 <form method=post action=/login>
 <input id=pw name=pw type=password autocomplete=current-password>
@@ -376,9 +376,9 @@ async def test_an_agents_fill_on_the_username_means_no_offer(monkeypatch):
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("popup", [False, True])
-async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_offer_there(monkeypatch, popup):
+async def test_an_agent_that_loads_the_sign_in_page_then_types_means_no_offer_there(monkeypatch, popup):
     _skip_without_browser()
-    thread_id = f"login-capture-batch-{uuid4().hex}"
+    thread_id = f"login-capture-one-command-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-login-capture", instance_key=uuid4().hex)
     _quiet_password_steps(monkeypatch, [])
     browser_control.pane_connected(thread_id, "pane")
@@ -389,12 +389,12 @@ async def test_an_agent_batch_that_loads_the_sign_in_page_then_types_means_no_of
             if popup:
                 # The link opens a new page instead, and agent-browser runs the fill there.
                 await page_value(await owner.page_endpoint(thread_id), "document.getElementById('go').target = '_blank'")
-            # Wait inside the batch for the destination before typing into its document.
-            result = await owner.run(thread_id, ("batch", "--bail", "click #go", "wait --url **/login.html",
-                                                  f"fill #user {ACCOUNT}"), session="existing")
-            assert not result.startswith("Error:"), result
+            # One command at a time: click, wait for the destination, then type into its document.
+            for args in (("click", "#go"), ("wait", "--url", "**/two.html"), ("fill", "#user", ACCOUNT)):
+                result = await owner.run(thread_id, args, session="existing")
+                assert not result.startswith("Error:"), result
             endpoint = await owner.page_endpoint(thread_id)
-            assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/login.html {ACCOUNT}"
+            assert await page_value(endpoint, "location.pathname + ' ' + user.value") == f"/two.html {ACCOUNT}"
             with pytest.raises(BrowserSessionError, match="asks for a password"):
                 await owner.run(thread_id, ("snapshot", "-i"), session="existing")
             person = Person(owner, thread_id, endpoint)

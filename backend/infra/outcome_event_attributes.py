@@ -42,6 +42,7 @@ from core.size_rating import BASES, FACT_KEYS, SIZE_CLASSES, SIZE_EVENT
 from core.usage_fields import ENUMS as USAGE_ENUMS
 from core.usage_fields import PATTERNS as USAGE_PATTERNS
 from core.usage_fields import USAGE_EVENT
+from doceditor.health_record_attributes import INSTALL_WIDE_EVENTS  # noqa: F401 - re-exported for the KPI read
 from doceditor.health_record_attributes import attributes as document_health_attributes
 from host_access.credential_sanitizer import contains_credential, sanitize_credential_data
 from infra.ask_place_event_attributes import attributes as ask_place_attributes
