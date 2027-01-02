@@ -12,7 +12,7 @@ import pytest
 
 from host_access import browser_cdp, browser_own_address, browser_ports
 from host_access.browser_chrome import ChromeProcess
-from tests.browser_own_address_fixture import SENTINEL, ephemeral_pair, servers
+from tests.browser_own_address_fixture import SENTINEL, ephemeral_pair, only_tab, servers
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get("CORSIA_NATIVE_BROWSER_TEST") != "1", reason="explicit native-browser job only")]
@@ -106,7 +106,7 @@ async def session(tmp_path, monkeypatch):
         chrome = await ChromeProcess.launch(str(executable), profile=str(tmp_path / "profile"), headless=True,
                                             ua=None, record=(tmp_path, "session123456"))
         try:
-            page_endpoint = await asyncio.to_thread(browser_cdp._page_endpoint, chrome.endpoint)
+            page_endpoint = await asyncio.to_thread(only_tab, chrome.endpoint)
             async with browser_cdp.CdpClient(chrome.endpoint) as browser, browser_cdp.CdpClient(page_endpoint) as page:
                 await page.call("Page.navigate", url=f"http://127.0.0.1:{fixture.other}/page")
                 await asyncio.sleep(.5)

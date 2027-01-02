@@ -10,7 +10,7 @@ import pytest
 
 from host_access import browser_cdp, browser_ports, browser_own_address as own
 from host_access.browser_chrome import ChromeProcess
-from tests.browser_own_address_fixture import ephemeral_pair, servers
+from tests.browser_own_address_fixture import ephemeral_pair, only_tab, servers
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(
     os.environ.get("CORSIA_NATIVE_BROWSER_TEST") != "1", reason="explicit native-browser job only")]
@@ -23,7 +23,7 @@ async def _page(tmp_path, launch_number):
     chrome = await ChromeProcess.launch(str(executable), profile=str(tmp_path / "profile"), headless=True, ua=None,
                                         record=(tmp_path, f"session12345{launch_number}"))
     try:
-        endpoint = await asyncio.to_thread(browser_cdp._page_endpoint, chrome.endpoint)
+        endpoint = await asyncio.to_thread(only_tab, chrome.endpoint)
         async with browser_cdp.CdpClient(endpoint) as page:
             yield chrome, page
     finally:

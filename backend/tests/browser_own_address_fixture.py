@@ -9,6 +9,8 @@ import socket
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
+from host_access.browser_cdp_targets import page_targets
+
 SENTINEL = "OWN_ADDRESS_FIXTURE_OK"
 _GIF = base64.b64decode("R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==")
 _SERVICE_WORKER = (b"self.addEventListener('message',async e=>{try{const r=await fetch(e.data);"
@@ -65,6 +67,12 @@ async def _serve(reader, writer, requests):
         writer.close()
         with contextlib.suppress(ConnectionError):
             await writer.wait_closed()
+
+
+def only_tab(endpoint: str) -> str:
+    """The address of the one tab a just-launched Chrome has open."""
+    [tab] = page_targets(endpoint)
+    return tab["webSocketDebuggerUrl"]
 
 
 def ephemeral_pair():
