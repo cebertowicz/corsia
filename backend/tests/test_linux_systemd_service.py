@@ -222,3 +222,38 @@ def test_restart_refreshes_old_owned_template_after_stopping(service_env):
     assert result.returncode == 0, result.stderr
     assert "RestartSec=10s" in unit.read_text()
     assert Path(service_env["STUB_ACTIVE"]).exists()
+
+
+@pytest.mark.parametrize(("force", "probe", "expected"), [
+    ("true", 7, ""),
+    ("false", 7, "Safe update refused"),
+    ("true", 28, "refusing to race it"),
+])
+def test_prepared_update_with_the_service_stopped(service_env, force, probe, expected):
+    """Loads the files in the order scripts/corsia does on Linux."""
+    assert run_service(service_env, "service_install").returncode == 0
+    script = '''
+source "$SCRIPT_DIR/corsia.d/runtime.sh"
+source "$SCRIPT_DIR/corsia.d/systemd.sh"
+fail() { echo "$*"; }
+warn() { echo "$*"; }
+ok() { echo "$*"; }
+sleep() { :; }
+backend_pids() { :; }
+resolve_bind_host() { echo 127.0.0.1; }
+probe_backend_health() { return "$PROBE"; }
+wait_for_backend_health() { :; }
+prove_backend_replaced() { :; }
+print_backend_status() { :; }
+restart_prepared
+'''
+    checkout = Path(service_env["BACKEND_DIR"]).parent
+    result = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={**service_env, "SELF_CHECKOUT": str(checkout), "FORCE": force, "PROBE": str(probe)},
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.stderr == ""
+    assert expected in result.stdout
+    started = Path(service_env["STUB_ACTIVE"]).exists()
+    assert (result.returncode == 0, started) == ((False, False) if expected else (True, True))
