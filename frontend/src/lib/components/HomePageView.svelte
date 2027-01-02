@@ -199,3 +199,8 @@
 		return get(settingsNavigation).homeThread ? onCloseSettings() : onNewChat();
 	}}
 />
+
+<style>
+	/* Svelte marks a leaving gate inert. It fades over the arriving page instead of pushing it down the window. */
+	.auth-gate:global([inert]) { position: fixed; inset: 0; z-index: 1; }
+</style>
