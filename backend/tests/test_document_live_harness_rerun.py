@@ -66,7 +66,7 @@ async def test_stop_records_unknown_side_effects_then_late_land_and_rerun_preser
     try:
         await asyncio.wait_for(entered.wait(), 3)
         user_id = db.execute("SELECT user_id FROM threads WHERE id=?", (sid,)).fetchone()[0]
-        stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, None, None, identity.turn_id))
+        stop = asyncio.create_task(ws._do_stop({"id": user_id}, sid, identity.turn_id))
         done, _ = await asyncio.wait({stop}, timeout=.5)
         assert stop in done, "real harness Stop must detach the independent write immediately"
         assert stop.result().outcome == "stopped"

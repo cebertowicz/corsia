@@ -22,6 +22,7 @@ const SKILL_TEXT = `---\nname: demo\ndescription: A test skill.\n---\n\n${TEXT}`
 
 async function expectFirstCardAtColumnOrLine(page: Page, ids: string[]) {
 	const [first] = await geometry(page, ids);
+	expect(first.line, 'the first card has a line to measure').not.toBeNull();
 	const { top, aboveBottom } = await page.locator('.drawer-comments.in-margin').evaluate((column) => ({
 		top: column.getBoundingClientRect().top,
 		aboveBottom: column.previousElementSibling!.getBoundingClientRect().bottom,
@@ -96,7 +97,8 @@ test('@flow:doc-margin-cards every open thread is a card beside its text, a clus
 test('@flow:doc-margin-cards a picked card keeps its own line, the cards around it step aside, and the text pick selects the card', async ({ page, request }, info) => {
 	test.skip(info.project.name !== 'chromium-desktop', 'Desktop layout.');
 	test.setTimeout(120_000);
-	const doc = await open(page, request);
+	// Without the paragraph 3 suggestion, whose tall card sits above the cluster, the cards above bravo fit between the column's top and bravo's line.
+	const doc = await open(page, request, { items: ITEMS.filter((_, i) => i !== SUGGESTION) });
 	// Focusing a card adds its quote, replies and Reply field; the header (avatar, name, time) stays on its one row of the resting card.
 	const headRow = () => card(page, doc, BRAVO).locator('.ct-head').evaluate((head) => {
 		const top = (selector: string) => Math.round(head.querySelector(selector)!.getBoundingClientRect().top);
@@ -119,6 +121,29 @@ test('@flow:doc-margin-cards a picked card keeps its own line, the cards around 
 	await page.locator('.cm-comment-anchor', { hasText: 'Paragraph 1 of the plan' }).first().click();
 	await expect(card(page, doc, FIRST).locator('.ct.focused')).toHaveCount(1);
 	await expect(page.locator('[data-popover]')).toHaveCount(0);
+});
+
+test('@flow:doc-margin-cards where the cards above a picked card do not fit, it follows them down, and no card goes above the column', async ({ page, request }, info) => {
+	test.skip(info.project.name !== 'chromium-desktop', 'Desktop layout.');
+	test.setTimeout(120_000);
+	const doc = await open(page, request);
+	// The cards from the column's top down to bravo; `flush` when each touches the one above it, with placeCards' GAP between.
+	const stackToBravo = async () => {
+		const top = await page.locator('.drawer-comments.in-margin').evaluate((column) => column.getBoundingClientRect().top);
+		const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
+		const stack = rows.slice(0, rows.findIndex((row) => row.id === doc.ids[BRAVO]) + 1);
+		const bravo = stack[stack.length - 1];
+		return {
+			cards: stack.length,
+			flush: stack.every((row, i) => Math.abs(row.card!.top - (i ? stack[i - 1].card!.bottom + 8 : top)) <= 0.5),
+			belowItsLine: bravo.line !== null && bravo.card!.top > bravo.line,
+		};
+	};
+	// While the text is still laying out the cards can stand flush with nothing picked, so the slack at rest is seen before the pick: only the pick can close it.
+	await expect.poll(stackToBravo, { message: 'at rest the cards above bravo stand at their lines, with room between them' }).toEqual({ cards: 4, flush: false, belowItsLine: true });
+	await card(page, doc, BRAVO).locator('.ct-head').click({ position: { x: 14, y: 10 } });
+	await expect(card(page, doc, BRAVO).locator('.ct.focused')).toHaveCount(1);
+	await expect.poll(stackToBravo, { message: 'the cards above bravo stack from the column top, and bravo follows them, below its own line' }).toEqual({ cards: 4, flush: true, belowItsLine: true });
 	// Whichever card is picked, none is lifted above the column's top, where nothing could scroll to it.
 	for (let i = 0; i < doc.ids.length; i++) {
 		await card(page, doc, i).locator('.ct-head').click({ position: { x: 14, y: 10 } });
@@ -141,13 +166,17 @@ test('@flow:doc-margin-cards focusing a card below the visible column does not s
 		return column.scrollTop;
 	});
 	expect(columnScroll, 'the column itself did not scroll').toBe(0);
-	await expectFirstCardAtColumnOrLine(page, doc.ids);
-	const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
-	for (let i = 1; i < rows.length; i++) {
-		if (rows[i].line! >= rows[i - 1].card!.bottom + 8) {
-			expect(Math.abs(rows[i].card!.top - rows[i].line!), 'unblocked card stays beside its line').toBeLessThanOrEqual(12);
+	// The cards are placed a frame after the text moves a line, so the rule is read until it holds, within the test's own time.
+	await expect(async () => {
+		await expectFirstCardAtColumnOrLine(page, doc.ids);
+		const rows = (await geometry(page, doc.ids)).sort((a, b) => a.card!.top - b.card!.top);
+		expect(rows.map((row) => row.line), 'every card has a line to measure').not.toContain(null);
+		for (let i = 1; i < rows.length; i++) {
+			if (rows[i].line! >= rows[i - 1].card!.bottom + 8) {
+				expect(Math.abs(rows[i].card!.top - rows[i].line!), 'unblocked card stays beside its line').toBeLessThanOrEqual(12);
+			}
 		}
-	}
+	}).toPass();
 });
 
 test('@flow:doc-margin-cards from the text, Escape then Tab reaches the cards in document order with a focus ring, and Escape goes back', async ({ page, request }, info) => {

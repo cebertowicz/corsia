@@ -326,13 +326,15 @@ async def test_all_delegation_tools_refuse_limited_selector(deleg_db, monkeypatc
 
 @pytest.mark.asyncio
 async def test_model_catalog_tool_returns_the_agent_view_of_the_shared_projection(monkeypatch):
+    import api.models as api_models
     import llm.model_catalog_projection as projection
-    from tools.model_catalog import ModelCatalogTool
+    from tools import model_catalog
 
-    payload = {"models": [_row("m", "ready")], "active_local_threads": 2, "local_server_load": {}}
-    monkeypatch.setattr(projection, "model_catalog_projection", lambda _threads: payload)
+    payload = {"models": [_row("m", "ready")], "local_server_load": {}}
+    monkeypatch.setattr(api_models, "running_local_threads", lambda: 2)
+    monkeypatch.setattr(projection, "model_catalog_projection", lambda: payload)
 
-    assert json.loads(await ModelCatalogTool().execute()) == {
+    assert json.loads(await model_catalog.ModelCatalogTool().execute()) == {
         "models": [{"selector": "m", "status": "ready", "vision": False}],
         "not_loaded": [], "accounts": {}, "active_local_threads": 2, "local_server_load": {},
     }

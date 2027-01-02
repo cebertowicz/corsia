@@ -209,7 +209,6 @@ class TestDoStopCodexPath:
         ):
             _run(_do_stop(
                 {"id": "u-1"}, "sess-codex",
-                turn_event=None, llm_task=None,
                 expected_turn_id="turn-codex",
             ))
 
@@ -228,7 +227,6 @@ class TestDoStopCodexPath:
         ):
             _run(_do_stop(
                 {"id": "u-1"}, "sess-not-codex",
-                turn_event=None, llm_task=None,
                 expected_turn_id="turn-not-codex",
             ))
 
@@ -252,7 +250,6 @@ class TestDoStopCodexPath:
         ):
             receipt = _run(_do_stop(
                 {"id": "u-1"}, "sess-codex-transition",
-                turn_event=None, llm_task=None,
                 expected_turn_id="turn-codex",
             ))
 

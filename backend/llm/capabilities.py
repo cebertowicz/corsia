@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-
-from infra import state
-from infra.time import utc_now
-
 # No context_window_max here: there is no safe fallback for unknown models.
 _DEFAULT_CAPABILITIES = {
     "supports_vision": False,
@@ -62,34 +57,6 @@ def get_model_max_output_tokens(model: str, fallback: int) -> int:
             return int(catalog_max)
 
     return fallback
-
-
-def snapshot_active_threads(exclude_thread: str | None = None) -> list[dict]:
-    """Copy active in-memory thread facts on the event-loop thread."""
-    cutoff = utc_now() - timedelta(minutes=15)
-    return [
-        {"thread_id": thread_id, **info}
-        for thread_id, info in state._active_thread_models.items()
-        if thread_id != exclude_thread
-        and (info.get("ws_connected") or info["last_active"] > cutoff)
-    ]
-
-
-def get_active_local_threads(active_threads: list[dict]) -> list[dict]:
-    """Return active threads whose catalog target is managed oMLX.
-
-    Only the managed engine runs on this host, so only ``omlx@`` dispatch forms
-    are local-contention relevant. External providers (``external@``) are
-    user-run elsewhere and excluded (precise local/cloud classification arrives
-    with cost_intent in PR2)."""
-    from llm.catalog import get_model
-
-    active = []
-    for info in active_threads:
-        model = get_model(info.get("model_id", ""))
-        if model and str(model.get("litellm_model", "")).startswith("omlx@"):
-            active.append(info)
-    return active
 
 
 def provider_from_model(model: str) -> str:

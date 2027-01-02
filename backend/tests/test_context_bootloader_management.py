@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
 from pathlib import Path
 
 import pytest
 from auth_fixtures import OWNER_TOKEN
+
+from tests.project_ref_helpers import project_ref, select_workspace
 
 _TOKEN = OWNER_TOKEN
 
@@ -393,3 +396,50 @@ class TestContextBootloaderManagement:
                 json={"scope": "thread", "thread_id": sid, "path": bad},
             )
             assert resp.status_code == 400, f"{bad}: {resp.text}"
+
+
+def test_target_from_body_thread_root_workspace_and_project(monkeypatch, tmp_path):
+    """_target_from_body resolves the thread bootloader root to
+    .threads/{id}/context under the workspace (no project) and under the project
+    planning dir (project-scoped) — the same dir the dir-scan reader uses."""
+    import api.context_bootloader as cb
+    from infra import config
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT)")
+    workspace = tmp_path / "workspace"
+    project = workspace / "projects" / "corsia"
+    project.mkdir(parents=True)
+    monkeypatch.setattr(cb.config, "WORKSPACE", workspace)
+    select_workspace(monkeypatch, workspace)
+    conn.execute("INSERT INTO projects (id, name, path) VALUES ('p1', 'CORSIA', ?)", (project_ref("corsia"),))
+
+    # Workspace-scoped thread (no project).
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": None})
+    ws_target = cb._target_from_body({"scope": "thread", "thread_id": "sw"}, conn, "u")
+    assert ws_target.root == config.WORKSPACE / ".threads" / "sw" / "context"
+
+    # Project-scoped thread → under the project planning dir (projects/corsia).
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
+    pj_target = cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
+    assert pj_target.root == project / ".threads" / "sp" / "context"
+    conn.close()
+
+
+def test_target_from_body_rejects_unresolved_project_thread(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    import api.context_bootloader as cb
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT)")
+    conn.execute("INSERT INTO projects (id, name) VALUES ('p1', 'Missing')")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(cb.config, "WORKSPACE", workspace)
+    monkeypatch.setattr(cb, "get_thread_for_user", lambda thread_id, uid, db=None: {"project_id": "p1"})
+
+    with pytest.raises(HTTPException, match="unresolved"):
+        cb._target_from_body({"scope": "thread", "thread_id": "sp"}, conn, "u")
+    conn.close()

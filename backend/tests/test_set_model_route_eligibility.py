@@ -102,3 +102,49 @@ def test_the_same_model_is_accepted_where_the_project_allows_it(
 
     assert ask(client, model) is None
     assert _thread_models(deleg_db) == (model, None, None)
+
+
+@pytest.mark.parametrize("ask", [_by_route, _by_tool])
+@pytest.mark.parametrize("model", _MODELS)
+def test_a_held_chat_hears_the_hold_before_that_the_model_is_switched_off(
+    client, deleg_db, project_folder, quiet_effects, model, ask,  # noqa: F811
+) -> None:
+    _quiet_thread(deleg_db, cloud_off=True)
+    deleg_db.execute("UPDATE models SET enabled=0 WHERE id=?", (model,))
+    deleg_db.commit()
+
+    # "Hidden" would send the agent on to another cloud model, which the hold refuses too.
+    assert ask(client, model) == local_only_text(model, [], cause="project_cloud_off")
+    assert _thread_models(deleg_db) == (_LOCAL, None, None)
+
+
+def test_a_held_chat_is_still_told_when_the_tool_is_given_a_name_no_model_has(
+    client, deleg_db, project_folder, quiet_effects,  # noqa: F811
+) -> None:
+    _quiet_thread(deleg_db, cloud_off=True)
+
+    answer = _by_tool(client, "anthropic/never-listed")
+
+    assert answer is not None and answer.startswith("model 'anthropic/never-listed' is unknown")
+    assert _thread_models(deleg_db) == (_LOCAL, None, None)
+
+
+def test_a_chat_deleted_after_the_caller_found_it_is_refused_by_route_and_by_tool(
+    client, deleg_db, quiet_effects, monkeypatch,  # noqa: F811
+) -> None:
+    from tools.delegation_model import DelegateSetModelTool
+
+    # Each caller's own lookup found the chat; it is gone by the time the check reads it.
+    monkeypatch.setattr("api.delegation_model._authorize_switch", lambda *_args: {"actor_title": "", "project_id": None})
+    monkeypatch.setattr("tools.delegation._delegation_target_exists", lambda *_args: True)
+
+    response = client.post(
+        "/api/delegation/threads/gone/set-model",
+        params={"token": _TOKEN},
+        json={"model": _CLOUD, "from_thread_id": "sender-self"},
+    )
+    answer = asyncio.run(DelegateSetModelTool().execute("gone", _CLOUD, _thread_id="sender-self"))
+
+    assert response.status_code == 422, response.text
+    assert "account_thread_missing" in response.json()["detail"]
+    assert answer.startswith("Error: ") and "account_thread_missing" in answer

@@ -109,13 +109,18 @@ async def pages_before(runtime: Any, run: RunCommand, args: Sequence[str]) -> fr
     return None
 
 
-async def pick_page(runtime: Any, run: RunCommand, args: Sequence[str], *, needed: bool) -> tuple[frozenset[str] | None, str]:
-    """pages_before's list, always read first, then the page the command is for ("" when it needs none).
+async def pick_page(runtime: Any, run: RunCommand, args: Sequence[str], *, needed: bool) -> tuple[frozenset[str] | None, str, bool]:
+    """pages_before's list, always read first, then the page the command is for ("" when it needs none), and whether
+    a script command's page is at the address agent-browser gave (always True for any other command).
 
     One page target per command: the probe, a read's target and a write all act on the same page.
     """
     before = await pages_before(runtime, run, args)
-    return before, await browser_cdp.page_endpoint(run) if needed else ""
+    if not needed or not browser_fill_marks.runs_script(args):
+        return before, await browser_cdp.page_endpoint(run) if needed else "", True
+    missed: list[bool] = []
+    endpoint = await browser_cdp.page_endpoint(run, lambda: missed.append(True))
+    return before, endpoint, not missed
 
 
 async def agent_writes(thread_id: str, endpoint: str, args: Sequence[str], profile: str | None = None,

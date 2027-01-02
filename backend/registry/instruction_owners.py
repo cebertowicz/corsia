@@ -29,7 +29,7 @@ from pathlib import Path
 from loguru import logger
 
 from infra.conductor import WORKSPACE_SCOPE, get_scope_coordinator
-from registry.shared_principals import UI_PRINCIPAL, artifact_owner
+from registry.shared_principals import UI_PRINCIPAL, artifact_owner, project_folders
 
 _CONTEXT = "context"
 _ROLES = "roles"
@@ -242,23 +242,21 @@ def _candidates(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def _instruction_files(workspace: str | Path, *, db) -> list[Path]:
-    """Every instruction and standards file under the workspace and its projects, once each.
+def _instruction_files(workspace: str | Path, *, db) -> tuple[list[Path], dict[str, str]]:
+    """Every instruction and standards file under the workspace and its projects, and why any project is left out.
 
     The one list the owner passes walk: :func:`assign_missing_owners` gives these their default and
     ``instruction_owner_corrections`` checks the owners these already have.
     """
     from core.workspace_context_sources import workspace_context_configured_files, workspace_context_path
-    from core.workspace_layout import resolve_project_root
 
     root = Path(workspace).expanduser().resolve(strict=False)
     paths = _candidates(root)
     paths.extend(workspace_context_path(root, name) for name in workspace_context_configured_files(db=db, workspace=root))
-    for row in db.execute("SELECT id FROM projects").fetchall():
-        project_root = resolve_project_root(root, str(row["id"]), db=db)
-        if project_root is not None:
-            paths.extend(_candidates(project_root.resolve(strict=False)))
-    return list(dict.fromkeys(paths))
+    projects, unresolved = project_folders(workspace=root, db=db)
+    for project_root, _project_id in projects:
+        paths.extend(_candidates(project_root.resolve(strict=False)))
+    return list(dict.fromkeys(paths)), unresolved
 
 
 def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
@@ -271,7 +269,10 @@ def assign_missing_owners(workspace: str | Path, *, db) -> tuple[int, int]:
     """
     root = Path(workspace).expanduser().resolve(strict=False)
     registered = failed = 0
-    for path in _instruction_files(workspace, db=db):
+    paths, left_out = _instruction_files(workspace, db=db)
+    if left_out:
+        logger.warning("instruction file owners: projects left out until the next start: {}", left_out)
+    for path in paths:
         try:
             if ensure_owner(path, workspace=root, db=db) is not None:
                 registered += 1

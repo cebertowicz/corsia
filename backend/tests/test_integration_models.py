@@ -15,11 +15,6 @@ class TestModelsEndpoint:
         assert "models" in data
         assert isinstance(data["models"], list)
 
-    def test_models_active_local_threads_field(self, integration_client):
-        data = integration_client.get("/api/models").json()
-        assert "active_local_threads" in data
-        assert isinstance(data["active_local_threads"], int)
-
     def test_models_local_server_load_field(self, integration_client):
         """An install with no local seat reads it as no seats, never as a made-up count."""
         data = integration_client.get("/api/models").json()

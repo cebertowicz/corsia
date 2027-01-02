@@ -51,7 +51,7 @@ async def test_post_start_failure_reports_outcome_and_holds_call(monkeypatch, ca
         if case == "timeout":
             raise TimeoutError("reload timeout")
 
-    async def stop(_cfg):
+    async def stop(_cfg, _keep_reason):
         calls.append("stop")
         return {"ok": True}
 

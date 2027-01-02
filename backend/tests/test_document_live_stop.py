@@ -85,7 +85,7 @@ async def test_started_stop_settles_caller_and_keeps_lane_owned_late_result(tmp_
             owner = cc_runtime._LIVE.get("thread-1") if harness == "claude-code" else codex_runtime._LIVE.get("thread-1")
             owner.tool_names["call"] = "lane_probe"
             monkeypatch.setattr(PROCESS_OWNER, "terminate_turn", AsyncMock())
-            join = asyncio.create_task(ws._do_stop({"id": "user-1"}, "thread-1", None, None, identity.turn_id))
+            join = asyncio.create_task(ws._do_stop({"id": "user-1"}, "thread-1", identity.turn_id))
             receipt = await asyncio.wait_for(join, 5)
             assert receipt.outcome == "stopped"
             assert not release.is_set()

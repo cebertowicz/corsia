@@ -61,7 +61,6 @@ _CHAT_HISTORY = frozenset({
 _CHAT_CHANGES = frozenset({
     ("POST", f"{_CHAT}/checkpoints"),
     ("POST", f"{_CHAT}/checkpoints/{{checkpoint_id}}/cancel"),
-    ("POST", f"{_CHAT}/system-message"),
     ("POST", f"{_CHAT}/messages/{{message_id}}/comments/{{cid}}/viewed"),
     ("PATCH", "/api/agents/{thread_id}"),
     ("DELETE", "/api/agents/{thread_id}"),

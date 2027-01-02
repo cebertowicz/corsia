@@ -28,7 +28,7 @@ from subagents.codex_runtime_terminal import (
     publish_claimed_terminal as _publish_claimed_terminal,
 )
 from subagents.codex_runtime_state import (
-    _LIVE, _LiveCodex, dead_generation_ready_for_settlement, mark_provider_context_untrusted,
+    _LIVE, _LiveCodex, dead_generation_ready_for_settlement, finalize_live, mark_provider_context_untrusted,
     retire_exited_generation as _retire_exited_generation,
 )
 from subagents.codex_runtime_broadcast import _default_broadcast, _surface_exit_error
@@ -67,6 +67,7 @@ async def _start_live_turn(
     def _unbind_turn(identity: TurnIdentity) -> None:
         if live.corsia_turn == identity:
             live.corsia_turn = None
+            finalize_live(thread_id, live)  # Stop finds a handle by its Turn; left here, it refuses all later input
         if (
             live.session is not None
             and getattr(live.session, "corsia_turn_identity", None) == identity
@@ -143,25 +144,6 @@ async def _end_owned_turn(
                 terminal_type=terminal_type, db=db, stop_error=error,
             )
     return terminal
-
-
-async def _finish_rejected_input(
-    thread_id: str,
-    live: _LiveCodex,
-    identity: TurnIdentity | None,
-    error: str,
-    bcast,
-) -> TurnTerminalResult:
-    """Terminalize and publish one definitively rejected provider input."""
-    return await _end_owned_turn(
-        thread_id,
-        live,
-        identity,
-        "error",
-        error=error,
-        bcast=bcast,
-        source="codex-app-server:input-rejected",
-    )
 
 
 async def _finish_unverified_input_delivery(

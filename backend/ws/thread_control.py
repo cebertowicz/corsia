@@ -72,9 +72,6 @@ def cleanup_ws(user_id: str, ws: WebSocket) -> None:
             clients.remove(ws)
             if not clients:
                 del state._ws_thread_clients[sid]
-    for info in state._active_thread_models.values():
-        if info.get("ws_connected"):
-            info["ws_connected"] = False
 
 
 async def _send_subagent_meta(
