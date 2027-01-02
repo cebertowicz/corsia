@@ -59,6 +59,10 @@ def test_app_folder_name_is_one_value_across_the_app_launcher_and_backend():
     launcher_folder = re.findall(r"^CORSIA_APP_FOLDER=(\S+)$", launcher, re.M)
 
     assert rust_folder == launcher_folder == [paths.APP_FOLDER] == ["CORSIA"]
+    # The app reads the launcher's start log from the same place the launcher writes it.
+    rust_name = re.findall(r'^pub\(crate\) const SERVICE_START_LOG: &str = "([^"]*)";$', rust, re.M)
+    assert rust_name == ["service-start.log"]
+    assert f'start_log="$HOME/Library/Logs/$CORSIA_APP_FOLDER/{rust_name[0]}"' in launcher.splitlines()
     # Start fresh moves a source install's data from the folder the backend gives it.
     rust_source_state = re.findall(
         r'^pub\(crate\) const SOURCE_STATE_DIRECTORY: &str = "([^"]*)";$', rust, re.M

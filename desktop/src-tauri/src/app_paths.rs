@@ -23,6 +23,9 @@ pub(crate) const STATE_DIRECTORY: &str = "state";
 /// A source install's default state folder, inside the app folder. Held equal to the
 /// backend's `SOURCE_STATE_DIRECTORY` by a parity test.
 pub(crate) const SOURCE_STATE_DIRECTORY: &str = "source-state";
+/// The launcher's record of a start that has not opened `service.log` yet. Held equal
+/// to `desktop/scripts/corsia-service` by a parity test.
+pub(crate) const SERVICE_START_LOG: &str = "service-start.log";
 pub(crate) const UPDATE_LOCK_FILE: &str = "update.lock";
 
 pub fn app_dir_for_home(home: &Path) -> PathBuf {
@@ -70,6 +73,11 @@ pub(crate) fn log_path(home: &Path, state: &Path, name: &str) -> Result<PathBuf,
     let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
     let key: String = digest[..6].iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(home.join("Library").join("Logs").join(APP_FOLDER).join(key).join(name))
+}
+
+/// One per person, whichever state folder the start goes on to open.
+pub(crate) fn service_start_log_path(home: &Path) -> PathBuf {
+    home.join("Library").join("Logs").join(APP_FOLDER).join(SERVICE_START_LOG)
 }
 
 pub(crate) fn home_for_app_dir(app_dir: &Path) -> Result<&Path, String> {
