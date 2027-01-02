@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Sequence
 
 from host_access import browser_cdp, browser_cli, browser_control, browser_dom_write, browser_field_values, browser_identity as identity
-from host_access import browser_agent_verbs, browser_editable_text, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
+from host_access import browser_agent_verbs, browser_editable_text, browser_file_chooser, browser_fill_marks, browser_grant_cleanup, browser_history, browser_login_capture, browser_login_ready, browser_own_open, browser_pane_state, browser_saved_fills, browser_script_review, browser_session_reap, browser_step_lifecycle, browser_upload, browser_wrapped_click
 from host_access.browser_session_state import BrowserSessionCleanupError, BrowserSessionError, BrowserSetupError, nothing_sent
 from host_access.browser_url import _javascript_url
 from tools.private_runtime_files import BROWSER_STAGING_DIR, private_runtime_path
@@ -86,6 +86,15 @@ def _script_config(config: dict) -> bool:
     return configured or any(os.environ.get(key) for key in env) or "--load-extension" in launch_args
 
 
+def _reviewed_script(args: Sequence[str], *, pane: bool, trusted_navigation: bool, config: dict) -> bool:
+    """An agent's eval of one script text, the one script form a saved sign-in admits after its review.
+
+    Other eval forms (a base64 or stdin script, extra arguments) and launch-time script configuration stay refused.
+    """
+    return (len(args) == 2 and args[0] == "eval" and not args[1].startswith("-") and not pane and
+            not trusted_navigation and not _script_config(config))
+
+
 def _saved_command(args: Sequence[str], *, pane: bool, single_dash_fill: bool = False, upload_dir: os.PathLike[str] | None = None) -> bool:
     """Admit only command shapes produced by the public browser callers (uploads: staged copies in ``upload_dir``)."""
     command = args[0]
@@ -148,6 +157,11 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
             args, None if navigation_url is None or pane or _javascript_url(navigation_url) else navigation_url)
         await browser_grant_cleanup.lift_stranded_fence(owner, runtime, pane=pane)
         browser_grant_cleanup.require_unfenced(runtime, pane=pane)
+        reviewed = (runtime.record.saved_sign_in and _reviewed_script(args, pane=pane, trusted_navigation=trusted_navigation, config=config) and
+                    not browser_saved_fills.saved_fill_session(thread_id, runtime.record.session))
+        if reviewed:
+            # Before the action lock: a review can take tens of seconds, and the person's pane shares the lock.
+            await browser_script_review.check(thread_id, args[1])
     owner._queued_actions += 1
     try:
         await runtime.action_lock.acquire()
@@ -157,11 +171,12 @@ async def run(owner: Any, thread_id: str, args: Sequence[str], *, lease_id: str 
         with nothing_sent():
             browser_grant_cleanup.require_unfenced(runtime, pane=pane)
             # Decided here because a saved fill may have held the lock, and set the limit, while this command waited.
-            if (saved_sign_in := runtime.record.saved_sign_in) or browser_saved_fills.saved_fill_session(thread_id, runtime.record.session):
+            filled = browser_saved_fills.saved_fill_session(thread_id, runtime.record.session)
+            if (saved_sign_in := runtime.record.saved_sign_in) or filled:
                 upload_dir = browser_upload.staging_dir(owner.socket_dir, thread_id) if args[0] == "upload" else None
-                if (scripted := _script_config(config)) or not (trusted_navigation or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
+                if (scripted := _script_config(config)) or not (trusted_navigation or reviewed and not filled or _saved_command(args, pane=pane, single_dash_fill=owner._native.version == "0.31.2", upload_dir=upload_dir)):
                     raise BrowserSessionError(browser_agent_verbs.refusal(args, read_tools=saved_sign_in and not scripted, launch_scripts=scripted and not pane) or (_SCRIPT_REFUSAL if saved_sign_in else browser_saved_fills.SAVED_FILL_SESSION_REFUSED))
-        rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url)
+        rendered = await _run_action(owner, runtime, thread_id, args, lease_id, timeout, pane, open_url, blank=reviewed)
         if (show_window or pane) and not rendered.startswith("Error:"):
             # A connected pane already shows the page, so only an agent's share reveals it.
             await _share(runtime, thread_id, reveal=not pane)
@@ -194,7 +209,7 @@ async def _start_again(owner: Any, runtime: Any, *, lease_id: str | None, show_w
 
 
 async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[str],
-                      lease_id: str | None, timeout: float, pane: bool, open_url: str | None = None) -> str:
+                      lease_id: str | None, timeout: float, pane: bool, open_url: str | None = None, *, blank: bool = False) -> str:
     command = partial(_command, owner, runtime, lease_id)
     opening_unlaunched_session = args[0] == "open" and runtime.record.binding is None
     guarded = not pane and not opening_unlaunched_session
@@ -260,6 +275,12 @@ async def _run_action(owner: Any, runtime: Any, thread_id: str, args: Sequence[s
         if hidden is None:
             return _noted(browser_control.SAVED_FILL_SNAPSHOT_WITHHELD if access.saved_fill else browser_control.FILLED_FIELD_SNAPSHOT_WITHHELD, access.note)
         result = hidden
+    if blank:
+        # Behind the review, a reviewed script's output never shows the page's sign-in cookies or passwords.
+        checked = await browser_script_review.blank_result(endpoint, result)
+        if checked is None:
+            return _noted(browser_script_review.WITHHELD, access.note)
+        result = checked
     rendered = owner._model_result(result, runtime.record)
     if saved_sign_in and not pane:
         rendered = browser_agent_verbs.saved_result(args, rendered, unfinished)

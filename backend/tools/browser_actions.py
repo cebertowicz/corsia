@@ -194,8 +194,10 @@ class BrowserEvalTool(Tool):
     name = "browser_eval"
     description = (
         "Run JavaScript in the current browser page and return the result. "
-        "It is refused in a browser session with a saved sign-in (on macOS, the shared browser agents normally "
-        "get), so don't plan on it there. Read a page with browser_snapshot (its text, controls and "
+        "In a browser session with a saved sign-in (on macOS, the shared browser agents normally get), a script runs "
+        "only after a check that it can't reach a password, card or sign-in token. The check can take a minute or more, "
+        "a script that runs can stop saved logins from being filled there, and scripts are refused once a saved login or "
+        "saved item was filled, so don't plan on it there. Read a page with browser_snapshot (its text, controls and "
         "refs; its list_tabs option gives each tab's title and URL) or browser_screenshot (what it shows, a canvas or chart "
         "included), and act on it with browser_click, browser_fill or browser_input. "
         "These actions work alongside the person; password pages are for the person to handle.\n\n"

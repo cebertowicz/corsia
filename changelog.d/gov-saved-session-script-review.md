@@ -1,0 +1,1 @@
+- An agent can now run a script on a page in a browser session with a saved sign-in, once a check confirms the script can't reach a password, card or sign-in token; before, every script there was refused. Once a saved login or saved item has been filled in that session, scripts are still refused.

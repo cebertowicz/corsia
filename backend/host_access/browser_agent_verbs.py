@@ -19,8 +19,10 @@ MAX_SCROLL = 7680
 KEY_REFUSAL = ("press takes one of these keys only: Enter, Tab, Shift+Tab, Escape, ArrowUp, ArrowDown, "
                "ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, Backspace, Delete. "
                "Type text with browser_fill.")
-# browser_eval's refusal on a saved sign-in names the tools that read the page instead, so an agent doesn't stall.
-EVAL_REFUSAL = ("browser_eval is unavailable in a browser session with a saved sign-in: your scripts don't run here. "
+# For a script a saved sign-in refuses with no review (browser_session_commands._reviewed_script). It names the tools
+# that read the page instead, so an agent doesn't stall.
+EVAL_REFUSAL = ("This script didn't run. In a browser session with a saved sign-in, browser_eval runs a script only after a "
+                "check, and never once a saved login or saved item was filled in the session or when the script starts with '-'. "
                 "To read the page, use browser_snapshot (its text, controls and their refs; its list_tabs option "
                 "gives each tab's title and URL) or browser_screenshot (what the page shows, a canvas or chart included). "
                 "To act on it, use browser_click, browser_fill or browser_input.")

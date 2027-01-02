@@ -123,9 +123,9 @@ async def test_a_listed_key_refused_for_launch_scripts_gets_the_script_refusal(s
     await saved.owner.shutdown()
 
 
-async def test_eval_on_a_saved_sign_in_is_refused_with_the_tools_that_read_the_page(saved):
+async def test_an_eval_a_saved_sign_in_never_reviews_is_refused_with_the_tools_that_read_the_page(saved):
     with pytest.raises(BrowserSessionError) as refused:
-        await saved.owner.run("a", ["eval", "document.title"])
+        await saved.owner.run("a", ["eval", "-1 + 2"])
     assert str(refused.value) == verbs.EVAL_REFUSAL
     for tool in ("browser_snapshot", "browser_screenshot", "browser_click", "browser_fill", "browser_input"):
         assert tool in verbs.EVAL_REFUSAL
@@ -146,7 +146,7 @@ async def test_eval_with_launch_scripts_names_no_tool_since_every_command_is_ref
 def test_the_eval_tool_tells_agents_not_to_plan_on_it():
     from tools.browser_actions import BrowserEvalTool
     description = BrowserEvalTool.description
-    assert "don't plan on it" in description and "saved sign-in" in description
+    assert "don't plan on it" in description and "saved sign-in" in description and "only after a check" in description
     assert description.index("browser_snapshot") < description.index("Where it does run")
 
 
