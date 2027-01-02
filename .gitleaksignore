@@ -6,3 +6,6 @@ bba20e27f5e33ec46fce37cdbcc09eb7f36978da:backend/tests/test_doc_feedback_migrati
 
 # Two folder names in a test, not a key: the word "credentials" followed by the name of a made-up folder.
 371c56993dcab9ac43ee494bfd7d42c036da5303:backend/tests/test_host_path_system_names.py:generic-api-key:279
+
+# The same two folder names, in the commit that reached dev.
+dbd9074ce213b44dad60dd942eee1776043711cf:backend/tests/test_host_path_system_names.py:generic-api-key:298
