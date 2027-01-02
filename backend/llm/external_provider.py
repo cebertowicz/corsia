@@ -128,6 +128,23 @@ def _capability_overrides(server: dict) -> dict:
     }
 
 
+def model_list_entries(body: object) -> list[dict]:
+    """The entries of a decoded model-list body that carry a model id.
+
+    An empty body lists nothing. A body of another shape raises, so discovery
+    fails rather than reading it as an endpoint that dropped every model.
+    """
+    if not body:
+        return []
+    entries = (body.get("data") or []) if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("The reply is not a model list")
+    return [
+        m for m in entries
+        if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]
+    ]
+
+
 async def fetch_external_models(
     api_base: str, dialect: str, api_key: str | None
 ) -> dict[str, int | None]:
@@ -140,13 +157,8 @@ async def fetch_external_models(
     async with httpx.AsyncClient(timeout=5.0) as client:
         resp = await client.get(models_probe_url(api_base, dialect=dialect), headers=headers)
         resp.raise_for_status()
-        data = resp.json() or {}
-    listed: dict[str, int | None] = {}
-    for m in (data.get("data") or []):
-        mid = m.get("id") if isinstance(m, dict) else None
-        if isinstance(mid, str) and mid:
-            listed[mid] = reported_window(m)
-    return listed
+        body = resp.json()
+    return {m["id"]: reported_window(m) for m in model_list_entries(body)}
 
 
 def _external_discovery_config(

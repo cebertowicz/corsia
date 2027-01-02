@@ -20,7 +20,7 @@ from llm.server_observation import record_reachable, record_unreachable
 async def sweep_external(client: httpx.AsyncClient, server: dict) -> None:
     """Probe ``/models``; online on a list, or on no list when ids are declared."""
     from llm import network_discovery as nd
-    from llm.external_provider import auth_headers
+    from llm.external_provider import auth_headers, model_list_entries
 
     sid = server["id"]
     port = server["port"]
@@ -52,10 +52,8 @@ async def sweep_external(client: httpx.AsyncClient, server: dict) -> None:
                 online = True
                 if fastest_latency is None or dt < fastest_latency:
                     fastest_latency = dt
-                for m in ([] if unlisted else (resp.json().get("data") or [])):
-                    mid = m.get("id")
-                    if isinstance(mid, str) and mid:
-                        observed.add(mid)
+                if not unlisted:
+                    observed.update(m["id"] for m in model_list_entries(resp.json()))
         except (httpx.HTTPError, OSError, ValueError):
             pass
 

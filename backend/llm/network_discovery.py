@@ -273,7 +273,10 @@ async def _sweep_all_servers() -> None:
     async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS) as client:
         for server in servers:
             if server.get("status") != "disabled":
-                await _sweep_one(client, server)
+                try:
+                    await _sweep_one(client, server)
+                except Exception as e:
+                    log.warning("Health sweep of %s failed: %s", server["id"], e)
 
 
 async def sweep_now(server: dict) -> dict:
