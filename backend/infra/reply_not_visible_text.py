@@ -4,8 +4,9 @@ from __future__ import annotations
 
 NO_REPLY = "NO_REPLY"
 
-#: Longest quote of the hidden words a nudge carries. The agent wrote those words and
-#: only needs to recognise them; a long reply quoted whole doubles it in the wake.
+#: Longest quote of the hidden words a nudge carries. The agent wrote those words, and its own
+#: history still holds them whole, so the quote only has to say which ones are meant: 200
+#: characters is the opening sentence or two, about 50 tokens. A judgment, not a measurement.
 QUOTE_LIMIT = 200
 
 
