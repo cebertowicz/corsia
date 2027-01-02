@@ -206,6 +206,29 @@ describe('BrowserFileChooser', () => {
 		expect(closed).toBe(0);
 	});
 
+	it('shows the reference of a failure of CORSIA\'s own under the error line, and drops it when the next try has none', async () => {
+		const failed = 'Something went wrong in CORSIA. Try again.';
+		for (const onPhone of [false, true]) {
+			phone.value = onPhone;
+			attach.mockRejectedValueOnce(new BrowserPaneApiError(500, failed, 'K7Q2ZD'));
+			open();
+			pick([new File(['x'], 'a.pdf')]);
+			await settle();
+			const line = document.querySelector<HTMLElement>('[role=alert]')!;
+			expect(line.textContent).toBe(failed);
+			expect(line.nextElementSibling?.textContent).toBe('Reference: K7Q2ZD');
+			expect(document.activeElement).toBe(button('Choose file'));
+			for (const next of [new BrowserPaneApiError(422, 'This field takes one file'), new TypeError('Failed to fetch')]) {
+				attach.mockRejectedValueOnce(next);
+				pick([new File(['x'], 'a.pdf')]);
+				await settle();
+				expect(document.querySelector('[role=alert]')).toBeTruthy();
+				expect(document.body.textContent).not.toContain('Reference');
+			}
+			again();
+		}
+	});
+
 	it('says to check the connection in the button\'s own words, and puts focus back on it', async () => {
 		attach.mockRejectedValue(new TypeError('Failed to fetch'));
 		open();
