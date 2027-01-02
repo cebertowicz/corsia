@@ -148,9 +148,11 @@ describe.each(Object.entries(TEXTS))('beside %s', (_name, text) => {
 });
 
 /** Names holding markdown that is hidden, or drawn as nothing, so what is left in the text says little about what is left on screen. */
-const NAMES = ['*x*', '***x***', '**`x`**', '~~x~~', '*x* y', '*x*~~y~~', '![](https://a.b)x', 'x![](https://a.b)', 'x *![](https://a.b)*', '![](https://a.b "T")x', `${PICTURE}x`, 'x ', ' x', '\\*', '<b>x</b>'];
+const NAMES = ['*x*', '***x***', '**`x`**', '~~x~~', '*x* y', '*x*~~y~~', '![](https://a.b)x', 'x![](https://a.b)', 'x *![](https://a.b)*', '![](https://a.b "T")x', `${PICTURE}x`, 'x ', ' x', '\\*', '<b>x</b>',
+	// Marks that are drawn until the letter beside them goes, and then are not.
+	'*![](https://a.b)*x', 'x**![](https://a.b)**', '~~![](https://a.b)~~x'];
 
-/** Deletes every stretch of a link's name: the link goes when all that was drawn of it did, and never stays with nothing drawn. */
+/** Deletes every stretch of a link's name: the link stays while something drawn of it is left that the text without the stretch still draws, and goes otherwise. */
 function expectNoneUnseen(name: string, open: (text: string) => EditorView) {
 	const text = `See [${name}](b.md) now`, start = text.indexOf('[') + 1, end = start + name.length, web = text.indexOf('https');
 	// One place inside a picture's address stands for the rest of them.
@@ -159,9 +161,10 @@ function expectNoneUnseen(name: string, open: (text: string) => EditorView) {
 		const view = open(text), label = `${text}, ${from} to ${to}`;
 		const stays = onScreen(view).some(({ at, letter }) => at >= start && at < end && (at < from || at >= to) && text[at] === letter && !/[\s"]/.test(letter)) || (pictures(view) > 0 && from > text.indexOf(PICTURE));
 		view.dispatch({ changes: { from, to }, userEvent: 'delete.selection' });
-		const after = shown(view);
-		if (!stays) expect(view.state.doc.toString(), label).toBe('See  now');
-		else expect(after.replace(/^See | now$/g, '').trim() || pictures(view), label).toBeTruthy();
+		const saved = view.state.doc.toString(), drawn = (rest: EditorView) => shown(rest).replace(/^See | now$/g, '').trim() || pictures(rest);
+		if (saved !== 'See  now') expect(drawn(view), label).toBeTruthy();
+		else if (stays) expect(drawn(open(text.slice(0, from) + text.slice(to))), label).toBeFalsy();
+		if (!stays) expect(saved, label).toBe('See  now');
 	}
 }
 

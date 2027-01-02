@@ -1,5 +1,5 @@
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState, Prec, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
+import { type ChangeSet, EditorSelection, EditorState, Prec, Transaction, type Extension, type SelectionRange } from '@codemirror/state';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { hiddenSyntax } from './markdown-hidden';
@@ -147,6 +147,25 @@ function withoutHeld(state: EditorState, from: number, to: number, renames: bool
 }
 
 /**
+ * The links a delete reached and left with nothing drawn, as they stand after it. Taking letters can change what the marks around
+ * them mean, so this reads the text the delete leaves. Text that was no link before, such as code, is not taken for becoming one.
+ */
+function leftUnseen(before: EditorState, after: EditorState, set: ChangeSet): Array<{ from: number; to: number }> {
+	const unseen: Array<{ from: number; to: number }> = [];
+	set.iterChangedRanges((from, to) => syntaxTree(before).iterate({
+		from, to,
+		enter: ({ node }) => {
+			if (node.from >= to || node.to <= from || !heldParts(before, node).length) return;
+			const at = set.mapPos(node.from, 1), link = heldAt(after, at, (part) => part.opens && part.from === at)?.link;
+			if (!link || !nothingDrawn(after, link)) return;
+			if (!unseen.some((other) => other.from === link.from)) unseen.push({ from: link.from, to: link.to });
+			return false;
+		},
+	}));
+	return unseen;
+}
+
+/**
  * A delete, or typing over a selection, never takes part of an address: it takes the whole link or leaves the address as it is.
  * A word being composed can be emptied on its way to the next letter, so that keeps the link as typing over its name does.
  */
@@ -166,8 +185,13 @@ const addressKeptWhole = EditorState.transactionFilter.of((tr) => {
 		if (insert.length) changes.push({ from: at, to: at, insert });
 		changes.push(...taken);
 	});
+	let set = changed ? state.changes(changes) : tr.changes;
+	if (changes.every(({ insert }) => !insert?.length) && !tr.isUserEvent('input.type.compose')) {
+		const after = changed ? state.update({ changes: set, filter: false }).state : tr.state, unseen = leftUnseen(state, after, set);
+		if (unseen.length) { set = set.compose(after.changes(unseen)); changed = true; }
+	}
 	if (!changed) return tr;
-	const set = state.changes(changes), first = changes[0];
+	const first = changes[0];
 	const head = first ? set.mapPos(first.from, first.insert ? 1 : -1) : main.head;
 	const event = tr.annotation(Transaction.userEvent);
 	return { changes: set, selection: { anchor: head }, effects: tr.effects, scrollIntoView: tr.scrollIntoView, ...(event ? { userEvent: event } : {}) };

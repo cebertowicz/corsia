@@ -250,6 +250,8 @@ describe('a delete that leaves nothing of a link on screen', () => {
 		['all it draws, beside a picture with no description', 'See [![](https://a.b)x](b.md) now', selected('x'), 'See | now'],
 		['all it draws, beside such a picture in italics', 'See [x *![](https://a.b)*](b.md) now', selected('x'), 'See | now'],
 		['the last letter beside such a picture', 'See [![](https://a.b)x|](b.md) now', times(1, 'Backspace'), 'See | now'],
+		['the letter that kept the marks around such a picture drawn', 'See [*![](https://a.b)*x](b.md) now', selected('x'), 'See | now'],
+		['that letter, with a delete key', 'See [*![](https://a.b)*x|](b.md) now', times(1, 'Backspace'), 'See | now'],
 		['all but a space', 'See [x ](b.md) now', selected('x'), 'See | now'],
 		['a name in italics, its marks left out of the selection', 'See [*shop*](b.md) now', selected('shop'), 'See | now'],
 		['a name in bold code', 'See [**`shop`**](b.md) now', selected('shop'), 'See | now'],
@@ -274,13 +276,18 @@ describe('a delete that leaves nothing of a link on screen', () => {
 		}
 	});
 
-	it('comes back whole on one undo', () => {
-		const view = mount(`See ${LINK} now`, history());
-		press(view, 'See ['.length, 'See [shop'.length);
-		key(view, 'Backspace');
+	it('keeps what was read as code when its mark is deleted, though it is then a picture with nothing to draw', () => {
+		const view = mount('See x`![](https://a.b)` now');
+		selected('`')(view);
+		expect(view.state.doc.toString()).toBe('See x![](https://a.b)` now');
+	});
+
+	it.each([[LINK, 'shop'], ['[*![](https://a.b)*x](b.md)', 'x']])('comes back whole on one undo: %s', (link, name) => {
+		const view = mount(`See ${link} now`, history());
+		selected(name)(view);
 		expect(view.state.doc.toString()).toBe('See  now');
 		undo(view);
-		expect(view.state.doc.toString()).toBe(`See ${LINK} now`);
+		expect(view.state.doc.toString()).toBe(`See ${link} now`);
 	});
 
 	it('takes a link that was already empty, from either side or from inside it', () => {
