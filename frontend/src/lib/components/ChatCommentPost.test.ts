@@ -562,7 +562,7 @@ describe('a chat opened with kept comments in it', () => {
 			setup(send); await openBox(); await post(words);
 			expect(posts()).toHaveLength(1);
 			unmount(component as never); component = null; host.remove();
-			return { posts, key, answer, back: async () => { setup(send, 1440, { m1: text }); await settle(); } };
+			return { posts, key, out, answer, back: async () => { setup(send, 1440, { m1: text }); await settle(); } };
 		}
 
 		for (const [passage, text] of [['on its passage', 'text more'], ['with its passage changed', 'rewritten words']]) {
@@ -592,6 +592,22 @@ describe('a chat opened with kept comments in it', () => {
 				expect(box()).toBeNull();
 				await answer('refused');
 				expect(keptCommentDrafts.get(key)?.body).toBe(words);
+			});
+		}
+
+		// Its second try is stored first and its box closes; the press's own answer comes after that, and is not about what is typed now.
+		for (const late of ['stored', 'refused', 'lost'] as const) for (const when of ['after', 'before'] as const) {
+			it(`stored by its second try, its first answer (${late}) arriving ${when} new words are typed there leaves those words and says nothing`, async () => {
+				const { key, out, back } = await left('text more'); await back();
+				expect(out).toHaveLength(2);
+				out[1].stored(); await settle(); await unsentComments.settled(); await settle();
+				await vi.waitFor(() => { flushSync(); expect(box()).toBeNull(); });
+				if (when === 'before') { out[0][late](); await settle(); await settle(); }
+				await openBox(); type('New words');
+				if (when === 'after') { out[0][late](); await settle(); await settle(); }
+				expect(keptCommentDrafts.get(key)?.body).toBe('New words');
+				expect(box()?.value).toBe('New words');
+				expect(refusal()).toBeUndefined();
 			});
 		}
 
