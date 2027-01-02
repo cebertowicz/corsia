@@ -360,17 +360,22 @@ async def test_a_sign_in_outlives_its_browser_closing_and_a_copys_reaches_the_pr
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_saved_sign_in_selects_an_option_and_submits_with_enter(tmp_path, monkeypatch):
-    """F1: on a session with a saved sign-in, select, scroll, hover and press act in the page; a key off the list is refused."""
+    """F1: on a session with a saved sign-in, select, scroll, hover and press act in the page; a script the
+    reviewer rejects and a key off the list are refused."""
     if os.environ.get("CORSIA_BROWSER_E2E") != "1":
         pytest.skip("set CORSIA_BROWSER_E2E=1 in the isolated host browser environment")
-    from host_access import browser_session_launch
+    from host_access import browser_script_review, browser_session_launch
 
     async def saved_profile(_thread_id, *, fallback=False):
         # Linux refuses a saved profile at admission, so the job's browser would run without one. The record
         # still carries it, and that is what puts a session behind the saved-sign-in command rules.
         return str(tmp_path / "profile"), None
 
+    async def rejects(_thread_id, _script):
+        return "reject", "made-up reason"
+
     monkeypatch.setattr(browser_session_launch, "resolve_profile", saved_profile)
+    monkeypatch.setattr(browser_script_review, "_review", rejects)  # CI has no reviewer model to ask
     thread_id = f"verbs-{uuid4().hex}"
     owner = BrowserSessionOwner(namespace="corsia-verbs-e2e", instance_key=uuid4().hex)
     try:
@@ -378,8 +383,9 @@ async def test_a_saved_sign_in_selects_an_option_and_submits_with_enter(tmp_path
             assert not (await owner.run(thread_id, ("open", f"{origin}/choice.html"))).startswith("Error:")
             record = owner._sessions[thread_id].record
             assert record.profile or record.copy_of
-            with pytest.raises(BrowserSessionError, match="use browser_snapshot"):
-                await owner.run(thread_id, ("eval", "1"), session="existing")
+            with pytest.raises(BrowserSessionError, match="could reach a password, card or sign-in token"):
+                await owner.run(thread_id, ("eval", "document.title = 'script ran'"), session="existing")
+            assert "script ran" not in await owner.run(thread_id, ("get", "title"), session="existing")
             assert await owner.run(thread_id, ("select", "#choice", "b"), session="existing") == "Done."
             assert await owner.run(thread_id, ("hover", "#hover"), session="existing") == "Done."
             assert await owner.run(thread_id, ("scroll", "down", "300"), session="existing") == "Done."
