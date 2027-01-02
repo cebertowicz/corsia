@@ -23,6 +23,7 @@ const SRC = resolve(__dirname, '../..');
  */
 const NOT_AN_OVERLAY: Record<string, string> = {
 	'lib/components/HomeShell.svelte': 'the app root every pane sits inside',
+	'lib/components/HomePageView.svelte': 'the sign-in or setup page itself as it fades out, drawn at the app root with no pane around it',
 	'lib/components/Header.svelte': 'the header band; its overflow sheet hangs from it above the panes',
 	'lib/components/PaneShell.svelte': 'the right pane itself on a phone',
 	'lib/components/InputBar.css': 'the composer floater on a phone',
