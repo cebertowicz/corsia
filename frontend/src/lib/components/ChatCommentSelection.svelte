@@ -51,7 +51,7 @@
 	let typed = $state<{ target: string | number; text: string } | null>(null);
 	const rootDraft = $derived(threadId && draft ? chatCommentDrafts.root(threadId, draft.messageId, draft.anchor) : undefined);
 	const draftKey = $derived(threadId && draft ? chatCommentDrafts.rootKey(threadId, draft.messageId, draft.anchor) : '');
-	// A box on a draft that posted on its own closes, as when its own press posts.
+	// A box on a draft that posted without it closes, as when its own press posts.
 	$effect(() => { if (draftKey && chatCommentDrafts.postedOnItsOwn(draftKey)) untrack(() => { chatCommentDrafts.closedOn(draftKey); requestClose(); }); });
 	let buttonWidth = $state(0);
 	let narrow = $state(false);
@@ -328,14 +328,14 @@
 		});
 		const root = messageRoot();
 		if (root) observer.observe(root, { childList: true, subtree: true, characterData: true });
-		return () => { for (const cleanup of dotCleanups) cleanup(); chatCommentPlacement.forget(recorded); recorded = []; observer?.disconnect(); window.removeEventListener('resize', update); document.removeEventListener('selectionchange', readSelection); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click); document.removeEventListener('keydown', keydown); window.removeEventListener('keydown', releaseOnEscape); document.removeEventListener('chat-comment-reply', replyClick); };
+		return () => { draft = null; for (const cleanup of dotCleanups) cleanup(); chatCommentPlacement.forget(recorded); recorded = []; observer?.disconnect(); window.removeEventListener('resize', update); document.removeEventListener('selectionchange', readSelection); document.removeEventListener('pointerdown', press, true); document.removeEventListener('click', click); document.removeEventListener('keydown', keydown); window.removeEventListener('keydown', releaseOnEscape); document.removeEventListener('chat-comment-reply', replyClick); };
 	});
 	function replyInThread(note: string, inputId: string): Promise<void> {
 		// The row this thread opened on may have been replaced or removed while the reply was being typed.
 		return sendCommentReply($messages.find(item => item.id === viewing?.messageId && item.thread_id === threadId), viewedComment, note, onSendReply, inputId);
 	}
 	async function submit(note: string) {
-		const currentDraft = draft;
+		const currentDraft = draft, key = draftKey;
 		if (!currentDraft || !threadId) return;
 		// The box stays, read-only, until the server stores the comment, then closes; a refusal keeps it open with its cause.
 		// Pressed, it keeps where it goes, so a post that fails for a reason that passes goes on its own.
@@ -344,7 +344,7 @@
 		if (stored && draft === currentDraft && !closing) {
 			afterClose = () => { close(); focusPosted(currentDraft, note); };
 			closing = true;
-		}
+		} else if (stored) chatCommentDrafts.wentOnItsOwn(key); // This box was left: one opened on the draft since closes.
 	}
 	/**
 	 * A posted comment has no box left to hold focus, so focus moves on to the comment: to its reply field where its

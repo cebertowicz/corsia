@@ -193,3 +193,63 @@ test.describe('a pressed chat comment that did not post comes back in place', ()
 		});
 	}
 });
+
+// Pressed, then left for another chat and back while that press's own post is still out: only the server's answer settles it.
+test.describe('a chat comment whose own post is still out when its chat is opened again', () => {
+	async function switchTo(page: Page, chat: Chat) {
+		if (page.viewportSize()!.width < 768) await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+		await sidebarThread(page, chat.title).click();
+		for (const id of chat.ids) await expect(page.locator(`[data-message-id="${id}"]`)).toBeVisible();
+	}
+	/** The kept passage no longer reads as the message does, as if the message had changed: another window's write, which this one follows. */
+	const changePassage = (page: Page) => page.evaluate(() => {
+		for (const name of Object.keys(localStorage)) {
+			if (!name.startsWith('corsia:commentDraft:v1:') || !name.includes(':chat:')) continue;
+			const draft = JSON.parse(localStorage.getItem(name)!);
+			draft.place.prefix = `Earlier: ${draft.place.prefix}`;
+			const oldValue = localStorage.getItem(name), newValue = JSON.stringify(draft);
+			localStorage.setItem(name, newValue);
+			window.dispatchEvent(new StorageEvent('storage', { key: name, oldValue, newValue, storageArea: localStorage }));
+		}
+	});
+
+	for (const width of [393, 1440] as const) for (const passage of ['kept', 'changed'] as const) for (const answer of ['stored', 'refused'] as const) {
+		if (passage === 'kept' && answer === 'refused') continue;
+		test(`its passage ${passage}: no refusal before the answer, and once ${answer} it ${answer === 'stored' ? 'closes' : 'says why and keeps the words'} ${width}`, async ({ page, request }) => {
+			await page.setViewportSize({ width, height: width === 393 ? 852 : 900 });
+			const name = `${passage} ${answer} ${width}`;
+			const chat = await seedChat(request, `Crew plan ${name}`, [UPPER]), other = await seedChat(request, `Other plan ${name}`, [LOWER]);
+			const note = 'Which sign-in sheet: the paper one or the form?';
+			await openChat(page, chat);
+			const posts = await held(page, chat, answer === 'refused');
+			await selectPhrase(page, chat.ids[0], UPPER_QUOTE);
+			await commentEditor(page).fill(note);
+			await submit(page).click();
+			await expect(submit(page)).toHaveText('Posting…');
+			const dialog = page.getByRole('dialog', { name: 'New comment' });
+			if (width === 393) { await dialog.getByRole('button', { name: 'Close', exact: true }).click(); await expect(commentBox(page)).toHaveCount(0); }
+			await switchTo(page, other);
+			await expect(commentBox(page)).toHaveCount(0);
+			if (passage === 'changed') await changePassage(page);
+			await switchTo(page, chat);
+
+			await expect(commentEditor(page)).toHaveValue(note, { timeout: 15_000 });
+			await shot(page, `chat-own-post-${passage}-${answer}-back`);
+			await expect.soft(dialog.getByRole('alert')).toHaveCount(0);
+			await expect.soft(submit(page)).toBeDisabled({ timeout: 2_000 });
+
+			posts.release();
+			if (answer === 'stored') {
+				await expect(placed(page, chat.ids[0], UPPER_QUOTE)).toHaveCount(1, { timeout: 15_000 });
+				await page.waitForTimeout(1_000);
+				await shot(page, `chat-own-post-${passage}-${answer}-after`);
+				await expect(commentBox(page)).toHaveCount(0);
+			} else {
+				await expect(dialog.getByRole('alert')).toContainText('isn’t in the chat', { timeout: 15_000 });
+				await shot(page, `chat-own-post-${passage}-${answer}-after`);
+				await expect(commentEditor(page)).toHaveValue(note);
+			}
+			expect(new Set([...posts.through, ...posts.refused]).size).toBe(1);
+		});
+	}
+});

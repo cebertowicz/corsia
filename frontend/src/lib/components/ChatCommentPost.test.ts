@@ -540,6 +540,73 @@ describe('a chat opened with kept comments in it', () => {
 		});
 	});
 
+	// The person pressed Comment, left, and came back while that press's own post is out: only the server's answer settles
+	// it, and the box opened since closes once it is stored, as the box that pressed would have.
+	describe('one pressed in a box that was left, its own post still out', () => {
+		const words = 'Pressed, then left';
+		const submit = () => host.querySelector<HTMLButtonElement>('[role="dialog"] button.submit');
+		const refusal = () => host.querySelector('[role="alert"]')?.textContent;
+		/** Press Comment and leave with the post out; `back` opens the chat again, its message now reading `text`. */
+		async function left(text: string) {
+			const out: Record<'stored' | 'refused' | 'lost', () => void>[] = [];
+			const posts = chatRoute(() => new Promise((resolve, reject) => out.push({
+				stored: () => resolve({ ok: true, json: async () => ({ messages: [] }) }),
+				refused: () => resolve({ ok: false, status: 400, json: async () => ({ detail: 'comment_quote_gone' }) }),
+				lost: () => reject(new TypeError('Failed to fetch')),
+			})));
+			async function answer(how: 'stored' | 'refused' | 'lost') {
+				for (let pass = 0; pass < 3; pass++) { for (const post of out.splice(0)) post[how](); await settle(); }
+				await unsentComments.settled(); await settle();
+			}
+			const key = chatCommentDrafts.rootKey('thread', 'm1', anchor);
+			setup(send); await openBox(); await post(words);
+			expect(posts()).toHaveLength(1);
+			unmount(component as never); component = null; host.remove();
+			return { posts, key, answer, back: async () => { setup(send, 1440, { m1: text }); await settle(); } };
+		}
+
+		for (const [passage, text] of [['on its passage', 'text more'], ['with its passage changed', 'rewritten words']]) {
+			it(`${passage}, shows no refusal before the answer and closes once it is stored`, async () => {
+				const { posts, key, back, answer } = await left(text); await back();
+				expect(box()?.value).toBe(words);
+				expect(submit()?.disabled).toBe(true);
+				expect(refusal()).toBeUndefined();
+				await answer('stored');
+				await vi.waitFor(() => { flushSync(); expect(box()).toBeNull(); });
+				expect(keptCommentDrafts.get(key)).toBeUndefined();
+				expect(new Set(posts().map(sent => sent.input_id)).size).toBe(1);
+			});
+
+			it(`${passage}, says why once the server refuses it, and keeps the words`, async () => {
+				const { key, back, answer } = await left(text); await back();
+				expect(refusal()).toBeUndefined();
+				await answer('refused');
+				expect(refusal()).toBe(commentFailure('comment_quote_gone', null, 'comment', 'sent', 'thread').text);
+				expect(box()?.value).toBe(words);
+				expect(keptCommentDrafts.get(key)?.body).toBe(words);
+			});
+
+			it(`${passage}, Cancel before the answer only closes the box: a refusal still has the words`, async () => {
+				const { key, back, answer } = await left(text); await back();
+				host.querySelector<HTMLButtonElement>('[role="dialog"] button.cancel')!.click(); await settle();
+				expect(box()).toBeNull();
+				await answer('refused');
+				expect(keptCommentDrafts.get(key)?.body).toBe(words);
+			});
+		}
+
+		it('with its passage changed and its answer lost, goes again rather than being refused here: the server may hold it', async () => {
+			const { posts, back, answer } = await left('rewritten words');
+			await answer('lost');
+			await back();
+			expect(submit()?.textContent).toBe(SENDING);
+			expect(refusal()).toBeUndefined();
+			await answer('stored');
+			await vi.waitFor(() => { flushSync(); expect(box()).toBeNull(); });
+			expect(new Set(posts().map(sent => sent.input_id)).size).toBe(1);
+		});
+	});
+
 	it('one whose passage no longer reads as kept, opened with its post not out, is refused here and never goes, even once connected', async () => {
 		const posts = chatRoute();
 		const key = kept(upperAt, 'Its passage changed', true);

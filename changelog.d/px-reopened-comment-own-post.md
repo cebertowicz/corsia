@@ -1,0 +1,1 @@
+- A comment in a chat, reopened while its own post is still out, no longer shows a refusal or stays open after it posts.
