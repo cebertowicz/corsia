@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from host_access import browser_cdp, browser_cdp_frames, browser_cli, browser_saved_fills
-from host_access.browser_session_state import BrowserSessionError, BrowserSessionRecord
+from host_access.browser_session_state import COMMAND_TIMEOUT, BrowserSessionError, BrowserSessionRecord
 from infra.product_events import emit_product_event
 
 log = logging.getLogger(__name__)
@@ -47,8 +47,7 @@ WITHHELD = ("Error: The script ran, but its result was withheld because it could
 HIDDEN = "[hidden]"
 # Shorter cookie values (flags, counters, consent states) are not sign-in tokens and would blank common text.
 _MIN_COOKIE_CHARS = 8
-# Bounds reading the page's values after the script ran, which happens under the session's action lock.
-_SECRETS_TIMEOUT = 10.0
+# Verdicts kept in memory, each reason at most 2,000 characters; a script whose verdict was dropped is reviewed again.
 _CACHE_SIZE = 1_000
 _CACHE: OrderedDict[str, tuple[str, str]] = OrderedDict()
 _OBJECT_GROUP = "corsia-script-output-check"
@@ -178,10 +177,11 @@ async def blank_result(endpoint: str, result: browser_cli.CommandResult) -> brow
     """The script's raw output with the page's secrets hidden; None when they couldn't be read.
 
     The raw output is blanked before it is rendered, so a value cut by the rendered output's length limit
-    can't leave part of itself behind.
+    can't leave part of itself behind. The read holds the session's action lock, so a page that stops answering
+    gets the time any browser command gets.
     """
     try:
-        secrets = await asyncio.wait_for(page_secrets(endpoint), _SECRETS_TIMEOUT)
+        secrets = await asyncio.wait_for(page_secrets(endpoint), COMMAND_TIMEOUT)
     except Exception as exc:
         log.warning("browser script output check failed (%s)", type(exc).__name__)
         return None

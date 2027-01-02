@@ -1,4 +1,5 @@
 """An agent's script in a saved-sign-in session runs only after a credential-only review; its output is blanked."""
+import asyncio
 import json
 
 import pytest
@@ -395,6 +396,26 @@ async def test_unreadable_page_values_withhold_the_output(synthetic_browser, mon
 
     monkeypatch.setattr(review, "page_secrets", unreadable)
     assert await synthetic_browser.owner.run("a", ["eval", "document.title"]) == review.WITHHELD
+    await synthetic_browser.owner.shutdown()
+
+
+async def test_a_page_that_stops_answering_withholds_the_output(synthetic_browser, monkeypatch, reviewer):
+    stdout = json.dumps({"success": True, "data": {"result": COOKIE}})
+    _saved_eval_result(monkeypatch, synthetic_browser, reviewer, sessions.CommandResult(0, stdout, ""), set())
+
+    stopped = []
+
+    async def silent(_endpoint):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(True)
+            raise
+
+    monkeypatch.setattr(review, "page_secrets", silent)
+    monkeypatch.setattr(review, "COMMAND_TIMEOUT", 0.01)
+    assert await synthetic_browser.owner.run("a", ["eval", "document.title"]) == review.WITHHELD
+    assert stopped == [True]
     await synthetic_browser.owner.shutdown()
 
 
